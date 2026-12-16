@@ -27,12 +27,14 @@ Usage:
   ./backend/build.py ...             # backend-only entry point
 
 FlightForge (private, optional; docs/motor-provider.md "Installing FlightForge"):
-  beside the station builds (default, --backend-only, docker), fetch FlightForge at its pinned commit
-  over SSH, build it for the station at lower priority (nice 10, ionice idle, half the cores; --remote
-  HOST builds it there too) and, after the station's install, install it with its motors and CEA
-  tables into data/flightforge; without access it says why and the build goes on
+  beside the station builds (default, --backend-only, docker), fetch FlightForge's newest v1.x.y
+  release tag (the major the station supports; never a branch) over SSH, build it for the station at
+  lower priority (nice 10, ionice idle, half the cores; --remote HOST builds it there too) and, after
+  the station's install, install it with its motors and CEA tables into data/flightforge; without
+  access or a release it says why, keeps an installed FlightForge, and the build goes on
   ./build.py flightforge [--remote HOST] [pi_build]  # only this step
   ./build.py no_flightforge [...]    # skip it (or GS26_FLIGHTFORGE=off)
+  ./build.py flightforge_ref=REF [...]  # test a tag, commit or branch instead (or GS26_FLIGHTFORGE_REF)
   GS26_FLIGHTFORGE=required ./build.py [...]  # exit 1 when FlightForge is not installed
   not installed: a block at the end says why and how to fix it; data/flightforge/INSTALL_STATUS.json
 

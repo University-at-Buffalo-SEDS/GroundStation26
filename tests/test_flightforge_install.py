@@ -84,7 +84,9 @@ class OptionalStepTests(unittest.TestCase):
             env = {ff.REPO_ENV: str(root / "no-such-repo.git"), "XDG_CACHE_HOME": str(root / "cache")}
             env.pop(ff.CHECKOUT_ENV, None)
             messages = []
-            with patch.dict(os.environ, env, clear=False):
+            # No clone of this machine's own is asked (no network).
+            with patch.dict(os.environ, env, clear=False), patch.object(ff.Path, "home", return_value=root / "home"):
+                os.environ.pop(ff.REF_ENV, None)
                 os.environ.pop(ff.CHECKOUT_ENV, None)
                 os.environ.pop(ff.SWITCH_ENV, None)
                 self.assertFalse(ff.install(root / "repo", say=messages.append))
@@ -119,8 +121,9 @@ class OptionalStepTests(unittest.TestCase):
             self.assertEqual(commit, first)
             self.assertEqual((checkout / "build.py").read_text(), "one")
 
-    def test_the_pin_is_a_full_commit_and_no_url_holds_a_credential(self) -> None:
-        self.assertRegex(ff.PIN, r"^[0-9a-f]{40}$")
+    def test_no_hand_bumped_pin_and_no_url_holds_a_credential(self) -> None:
+        self.assertFalse(hasattr(ff, "PIN"), "the newest release is installed, not a pinned commit")
+        self.assertEqual(ff.FLIGHTFORGE_MAJOR, 1)
         self.assertTrue(ff.REPO_URL.startswith("git@github.com:"))
         self.assertNotRegex(ff.REPO_URL, r"//[^/@]+:[^/@]+@")
 
@@ -133,7 +136,7 @@ class NothingPrivateIsPublishedTests(unittest.TestCase):
             self.assertEqual(probe.returncode, 0, "data/flightforge must be ignored by git")
 
     def test_the_install_goes_under_data_by_default(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ff, "fetch", side_effect=ff.Skip("no")):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ff, "resolve_release", side_effect=ff.Skip("no")):
             os.environ.pop(ff.INSTALL_DIR_ENV, None)
             os.environ.pop(ff.CHECKOUT_ENV, None)
             os.environ.pop(ff.SWITCH_ENV, None)
@@ -154,7 +157,8 @@ class ReviewFixTests(unittest.TestCase):
                     ff.fetch(Path(tmp) / "co", url, ref, lambda _: None)
             self.assertFalse(marker.exists())
             self.assertFalse((Path(tmp) / "co").exists())
-        for ok in [ff.PIN, "05c17e6", "dev", "release/v1.2"]:
+        for ok in ["0123456789abcdef0123456789abcdef01234567", "05c17e6", "dev", "release/v1.2", "v1.4.0",
+                   "refs/tags/v1.10.0"]:
             ff.check_source("git@example.invalid:x.git", ok)
 
     def _fake_build(self, root: Path, embed: str) -> Path:
@@ -191,7 +195,8 @@ class ReviewFixTests(unittest.TestCase):
                 write(data / ff.MANIFEST, text)
                 self.assertEqual(ff.read_manifest(data), {})
             write(data / ff.MANIFEST, "[]")
-            with patch.object(ff, "fetch", return_value="a" * 40), \
+            with patch.object(ff, "resolve_release", return_value=("a" * 40, "v1.0.0")), \
+                    patch.object(ff, "fetch", return_value="a" * 40), \
                     patch.object(ff, "build_program", side_effect=ff.Skip("built nothing")):
                 os.environ.pop(ff.CHECKOUT_ENV, None)
                 os.environ.pop(ff.SWITCH_ENV, None)

@@ -77,6 +77,7 @@ pub(crate) fn record(offer: &Offer, model: &str, burn: Option<&Predicted>) -> Va
             "model": model,
             "program_version": offer.program_version,
             "program_commit": offer.program_commit,
+            "program_release": offer.program_release,
             "api_version": offer.api_version,
             "motor_file": p.motor_file,
             "grain": p.grain,

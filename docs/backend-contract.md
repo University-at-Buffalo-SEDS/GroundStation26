@@ -7,8 +7,10 @@ Full description: [motor-provider.md](motor-provider.md).
 - `GET /api/station/simulator` (public, read-only, `no-store`):
   `{provider, inactive_reason, label, program_version, api_version,
   capabilities, model: {provider, label, program_version, program_commit,
-  api_version, reason}, motor_provider: {provider, label, reason,
-  program_version, program_commit, api_version}}`. `provider` is the app's one sidebar entry: `flightforge`
+  program_release, api_version, reason}, motor_provider: {provider, label, reason,
+  program_version, program_commit, program_release, api_version}}`.
+  `program_release` is the FlightForge release tag installed (e.g. `v1.4.0`),
+  null for a commit or branch installed for testing and for the built-in model. `provider` is the app's one sidebar entry: `flightforge`
   only when the station serves FlightForge's own pages (`capabilities`
   lists `worker_rpc`, the worker protocol the FlightForge page uses), else
   `station` (the built-in Simulator); the app never shows both.

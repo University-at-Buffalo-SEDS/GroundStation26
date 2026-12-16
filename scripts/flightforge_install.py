@@ -11,19 +11,25 @@ says why and goes on, and the station uses its built-in model.
 
 What it does:
 
-1. Fetches University-at-Buffalo-SEDS/SEDS-FlightForge (private) at the pinned
-   commit (`PIN` below, or `GS26_FLIGHTFORGE_REF`) over SSH with the
-   machine's own SSH setup (key, agent, ~/.ssh/config): no credential is in
-   this repository or this script. The checkout lives outside the repository
+1. Fetches University-at-Buffalo-SEDS/SEDS-FlightForge (private) at its newest
+   release of the major version this station supports (`FLIGHTFORGE_MAJOR`,
+   read from the backend's station API version: the newest `v1.x.y` tag in
+   semver order, pre-releases only with `GS26_FLIGHTFORGE_PRERELEASE=1`;
+   `resolve_release`), or at `GS26_FLIGHTFORGE_REF` (a tag, commit or branch,
+   for testing), over SSH with the machine's own SSH setup (key, agent,
+   ~/.ssh/config): no credential is in this repository or this script. With
+   no such release, or when the tags cannot be listed, it stops with one plain
+   reason and an installed FlightForge stays as it is; it never takes a branch
+   instead. The checkout lives outside the repository
    (`~/.cache/gs26-flightforge`), or `GS26_FLIGHTFORGE_CHECKOUT_DIR` names an
    existing checkout, used as it is. A clone of FlightForge already on the
    machine (`local_clones`) comes first: the program is built from a detached
    `git worktree` of it (`~/.cache/gs26-flightforge/worktree`, no copy of its
-   objects); the clone fetches the pin with its own remote and settings (its
-   core.sshCommand, e.g. a deploy key) only when it lacks it, and nothing is
-   fetched or checked out when the worktree is at the pin already. The clone's
-   branches and working tree are never touched. Without a clone, the pin is
-   fetched into the installer's own cache (`~/.cache/gs26-flightforge/
+   objects); the clone fetches the release with its own remote and settings
+   (its core.sshCommand, e.g. a deploy key) only when it lacks it, and nothing
+   is fetched or checked out when the worktree is at it already. The clone's
+   branches and working tree are never touched. Without a clone, the release
+   is fetched into the installer's own cache (`~/.cache/gs26-flightforge/
    SEDS-FlightForge`), which a later build from a worktree removes.
 2. Builds `flightforge` for the station: with `--remote HOST` on HOST through
    FlightForge's own `build.py --remote` (Ubuntu 24.04 glibc, which the
@@ -54,10 +60,13 @@ from pathlib import Path
 from typing import Callable, Optional
 
 REPO_URL = "git@github.com:University-at-Buffalo-SEDS/SEDS-FlightForge.git"
-# FlightForge dev: station API 1 (minor 1) and the computed CEA table.
-PIN = "bc0ad58470af5ea5695779c7c9b0e3990fe59de8"
+# The backend's station API version: the FlightForge major version this station supports, declared there once.
+BACKEND_API_SOURCE = Path(__file__).resolve().parents[1] / "backend" / "src" / "motor_provider" / "flightforge.rs"
 REPO_ENV = "GS26_FLIGHTFORGE_REPO"
-REF_ENV = "GS26_FLIGHTFORGE_REF"
+REF_ENV = "GS26_FLIGHTFORGE_REF"  # a tag, commit or branch instead of the newest release (testing)
+PRERELEASE_ENV = "GS26_FLIGHTFORGE_PRERELEASE"  # 1: a vX.Y.Z-rc.N tag counts as a release too
+# A release tag: vMAJOR.MINOR.PATCH with an optional -PRERELEASE (semver 2.0, no build metadata).
+RELEASE_TAG = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
 CHECKOUT_ENV = "GS26_FLIGHTFORGE_CHECKOUT_DIR"
 INSTALL_DIR_ENV = "GS26_FLIGHTFORGE_INSTALL_DIR"
 SWITCH_ENV = "GS26_FLIGHTFORGE"  # "off": skip; "required": the build fails when it is not installed
@@ -66,7 +75,7 @@ MANIFEST = "INSTALLED.json"
 # The last attempt's result, installed or not (state, reason, commit, time): no private data.
 STATUS = "INSTALL_STATUS.json"
 CLONE_NAME = "SEDS-FlightForge"
-# The origin of a clone that may give the pinned commit.
+# The origin of a clone that may give the release.
 CLONE_ORIGIN = re.compile(r"[/:]University-at-Buffalo-SEDS/SEDS-FlightForge(?:\.git)?/?$", re.IGNORECASE)
 # Where a motor's bare CEA table name is looked for in the checkout.
 CEA_DIRS = ("data/cea-private", "data/cea", "original/cache/cea")
@@ -74,6 +83,20 @@ CEA_DIRS = ("data/cea-private", "data/cea", "original/cache/cea")
 CONTAINER_GLIBC = (2, 41)
 # A commit (7-40 hex digits) or a plain ref name; never an option.
 SAFE_REF = re.compile(r"^(?:[0-9a-f]{7,40}|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$")
+
+
+def declared_major(source: Path = BACKEND_API_SOURCE) -> int:
+    """The FlightForge major version this station supports: the backend's `API_VERSION`, the station API
+    major it speaks and refuses any other of. 0 when it cannot be read (then nothing is installed)."""
+    try:
+        text = source.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    found = re.search(r"^pub const API_VERSION: u64 = ([1-9][0-9]*);$", text, re.M)
+    return int(found.group(1)) if found else 0
+
+
+FLIGHTFORGE_MAJOR = declared_major()
 
 # Beside the station build, FlightForge's build gets less of the machine than the station's.
 NICE = 10
@@ -146,6 +169,8 @@ ERROR_LINE = re.compile(r"^\s*(error(\[\w+\])?:|fatal:|Error:|\S+: error:|thread
 NO_MARKERS_NOTE = ("this FlightForge prints no progress (an older version): sources, compile and copy "
                    "show as one step")
 INSTALLED, CURRENT, SKIPPED, FAILED = "installed", "current", "skipped", "failed"
+# Not updated, and an earlier install stays in use (it failed before the install step).
+KEPT = "kept"
 
 # What to do, in one line, after each kind of failure (shown at the end of the build).
 FIX_ACCESS = ("give this machine read access to University-at-Buffalo-SEDS/SEDS-FlightForge: `ssh -T git@github.com` "
@@ -153,6 +178,8 @@ FIX_ACCESS = ("give this machine read access to University-at-Buffalo-SEDS/SEDS-
               f"passphrase), or keep a clone at ~/Documents/Git/{CLONE_NAME} that can `git fetch`")
 FIX_RUN_ALONE = ("run `./build.py flightforge` (with the same --remote HOST) and read the FlightForge output; "
                  "`ls ~/.cache/groundstation26/builds/runs/*/flightforge.log` keeps the last runs")
+FIX_NO_RELEASE = (f"publish a FlightForge release: a v{FLIGHTFORGE_MAJOR}.x.y tag on University-at-Buffalo-SEDS/"
+                  f"SEDS-FlightForge, or test another one with {REF_ENV}=<tag, commit or branch>")
 FIX_PERMISSION = "sudo chown -R $USER data/flightforge, then `./build.py flightforge`"
 FIX_SWITCH = f"unset {SWITCH_ENV} (or drop no_flightforge) and run `./build.py flightforge`"
 
@@ -165,6 +192,10 @@ class Outcome:
     fix: str = ""
     # The build's first error line: shown by the view and the not-installed block, never recorded.
     detail: str = ""
+    # The release tag installed ("" for a commit or branch asked for in REF_ENV, or a given checkout).
+    tag: str = ""
+    # KEPT: the earlier install that stays in use, "TAG (COMMIT)" or "COMMIT".
+    kept: str = ""
 
     @property
     def installed(self) -> bool:
@@ -264,23 +295,35 @@ def check_source(url: str, ref: str) -> None:
                    f"{REF_ENV} is no commit or plain ref name")
 
 
-def fetch(checkout: Path, url: str, ref: str, say: Callable[[str], None] = print) -> str:
-    """The checkout at `ref`; returns its commit. Raises Skip when it cannot be fetched."""
+def _same_commit(ref: str, sha: str, fetched: str) -> None:
+    """A release's commit (`ref`, 40 hex) fetched by its tag (`fetched`) must be the one the tag named."""
+    if fetched != ref and re.fullmatch(r"[0-9a-f]{40}", ref) and sha != ref:
+        raise Skip(f"FlightForge was not installed: {fetched} gave commit {sha[:12]}, but it named {ref[:12]} "
+                   "a moment before.", f"{fetched.removeprefix('refs/tags/')} changed while it was fetched",
+                   FIX_RUN_ALONE)
+
+
+def fetch(checkout: Path, url: str, ref: str, say: Callable[[str], None] = print, fetch_ref: str = "") -> str:
+    """The checkout at `ref`; returns its commit. Raises Skip when it cannot be fetched.
+
+    `fetch_ref` (a release's `refs/tags/TAG`) is what is fetched when `ref` (its commit) is not here yet."""
     check_source(url, ref)
+    fetched = fetch_ref or ref
+    check_source(url, fetched)
     if (checkout / ".git").exists() and _at(checkout, ref):
         say(f"FlightForge: {ref[:12]} is already checked out in {checkout}; nothing fetched")
         return ref
     env = _git_env()
     if not (checkout / ".git").exists():
         checkout.parent.mkdir(parents=True, exist_ok=True)
-        say(f"FlightForge: fetching the private repository ({url}) at {ref}")
+        say(f"FlightForge: fetching the private repository ({url}) at {fetched}")
         r = _run(["git", "clone", "--filter=blob:none", "--no-checkout", "--", url, checkout], env=env)
         if r.returncode != 0:
             shutil.rmtree(checkout, ignore_errors=True)
             raise _fetch_hint(url, r.stderr)
     else:
         _run(["git", "-C", checkout, "remote", "set-url", "--", "origin", url], env=env)
-    r = _run(["git", "-C", checkout, "fetch", "--filter=blob:none", "--", "origin", ref], env=env)
+    r = _run(["git", "-C", checkout, "fetch", "--filter=blob:none", "--", "origin", fetched], env=env)
     if r.returncode != 0 and _run(["git", "-C", checkout, "cat-file", "-e", f"{ref}^{{commit}}"]).returncode != 0:
         raise _fetch_hint(url, r.stderr)
     target = ref if r.returncode != 0 else "FETCH_HEAD"
@@ -288,6 +331,7 @@ def fetch(checkout: Path, url: str, ref: str, say: Callable[[str], None] = print
     if commit.returncode != 0:
         raise Skip(f"FlightForge: {ref} is not a commit of the repository.", "the commit is not in the repository")
     sha = commit.stdout.strip()
+    _same_commit(ref, sha, fetched)
     r = _run(["git", "-C", checkout, "checkout", "--force", "--detach", sha, "--"], env=env)
     if r.returncode != 0:
         raise Skip(f"FlightForge: checking out {ref} failed: {r.stderr.strip()[-300:]}", "checking out the commit failed")
@@ -334,15 +378,19 @@ def _our_worktree(worktree: Path, clone: Path) -> bool:
     return mine is not None and mine == _common_dir(clone)
 
 
-def worktree_from_clone(clone: Path, url: str, ref: str, say: Callable[[str], None] = print) -> tuple[Path, str]:
+def worktree_from_clone(clone: Path, url: str, ref: str, say: Callable[[str], None] = print,
+                        fetch_ref: str = "") -> tuple[Path, str]:
     """A detached worktree of a local FlightForge clone at `ref` (worktree_dir()); returns it and the commit.
 
     The clone shares its objects, so nothing is copied. Nothing is fetched when the clone has the
     full commit already, and nothing is checked out when the worktree is at it. Otherwise the clone
     fetches `ref` from its own origin with its own settings (its core.sshCommand, e.g. a deploy key;
     an https credential helper) and normal negotiation; that changes only its FETCH_HEAD and objects.
-    The clone's branches and working tree are never touched. Raises Skip when it cannot give the commit."""
+    The clone's branches and working tree are never touched. Raises Skip when it cannot give the commit.
+    `fetch_ref` (a release's `refs/tags/TAG`) is what is fetched when the clone lacks `ref` (its commit)."""
     check_source(url, ref)
+    fetched = fetch_ref or ref
+    check_source(url, fetched)
     origin = _run(["git", "-C", clone, "remote", "get-url", "origin"])
     if origin.returncode != 0 or not CLONE_ORIGIN.search(origin.stdout.strip()):
         raise Skip(f"FlightForge: {clone} is no clone of {CLONE_NAME}.", "no FlightForge clone")
@@ -354,17 +402,18 @@ def worktree_from_clone(clone: Path, url: str, ref: str, say: Callable[[str], No
     target = ref
     present = _run(["git", "-C", clone, "cat-file", "-e", f"{ref}^{{commit}}"]).returncode == 0
     if not (present and re.fullmatch(r"[0-9a-f]{40}", ref)):
-        say(f"FlightForge: fetching {ref} into the local clone {clone} with its own remote")
-        r = _run(["git", "-C", clone, "fetch", "--no-tags", "--", "origin", ref], env=_git_env(clone))
+        say(f"FlightForge: fetching {fetched} into the local clone {clone} with its own remote")
+        r = _run(["git", "-C", clone, "fetch", "--no-tags", "--", "origin", fetched], env=_git_env(clone))
         if r.returncode != 0:
             last = (r.stderr or "").strip().splitlines()[-1:] or [""]
-            raise Skip(f"FlightForge: the local clone {clone} could not fetch {ref} ({last[0][:200]}).",
+            raise Skip(f"FlightForge: the local clone {clone} could not fetch {fetched} ({last[0][:200]}).",
                        "the local clone could not fetch it", FIX_ACCESS)
         target = "FETCH_HEAD"
     found = _run(["git", "-C", clone, "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"])
     if found.returncode != 0:
         raise Skip(f"FlightForge: {ref} is not a commit of the local clone {clone}.", "the commit is not in the clone")
     sha = found.stdout.strip()
+    _same_commit(ref, sha, fetched)
     env = _git_env(clone)
     if not ours:
         if worktree.is_symlink() or worktree.is_file():
@@ -385,15 +434,116 @@ def worktree_from_clone(clone: Path, url: str, ref: str, say: Callable[[str], No
     return worktree, sha
 
 
-def fetch_any(repo_root: Path, url: str, ref: str, say: Callable[[str], None] = print) -> tuple[Path, str]:
+def fetch_any(repo_root: Path, url: str, ref: str, say: Callable[[str], None] = print,
+              fetch_ref: str = "") -> tuple[Path, str]:
     """The checkout to build and its commit: a worktree of a local clone (its own credentials, no
     copy), else the installer's own cache fetched from `url`. The cache's failure is raised."""
     for clone in local_clones(repo_root):
         try:
-            return worktree_from_clone(clone, url, ref, say)
+            return worktree_from_clone(clone, url, ref, say, fetch_ref)
         except Skip as why:
             say(str(why))
-    return default_cache(), fetch(default_cache(), url, ref, say)
+    return default_cache(), fetch(default_cache(), url, ref, say, fetch_ref)
+
+
+def release_key(tag: str, major: int, prerelease: bool = False) -> Optional[tuple]:
+    """A release tag's place in semver order (larger is newer); None for any other tag, a tag of
+    another major, or a pre-release unless `prerelease`. Numbers compare as numbers (v1.10.0 is newer
+    than v1.9.0), a release is newer than its pre-releases, and pre-release parts compare by semver's
+    rules (numeric parts as numbers and before text parts, a longer list after its prefix)."""
+    found = RELEASE_TAG.fullmatch(tag)
+    if not found or int(found.group(1)) != major:
+        return None
+    pre = found.group(4)
+    if pre is not None and not prerelease:
+        return None
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")) if pre else ()
+    return int(found.group(2)), int(found.group(3)), pre is None, parts
+
+
+def newest_release(tags, major: int, prerelease: bool = False) -> Optional[str]:
+    """The newest release tag of `major` among `tags` (release_key), None when there is none."""
+    keyed = [(release_key(t, major, prerelease), t) for t in tags]
+    keyed = [(k, t) for k, t in keyed if k is not None]
+    return max(keyed)[1] if keyed else None
+
+
+def parse_tag_list(text: str) -> dict[str, str]:
+    """`git ls-remote --tags` lines: tag name -> the commit it names (an annotated tag's `^{}` line wins)."""
+    tags: dict[str, str] = {}
+    for line in text.splitlines():
+        sha, _, ref = line.strip().replace("\t", " ").partition(" ")
+        ref = ref.strip()
+        if not ref.startswith("refs/tags/") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            continue
+        name = ref[len("refs/tags/"):]
+        if name.endswith("^{}"):
+            tags[name[:-3]] = sha
+        else:
+            tags.setdefault(name, sha)
+    return tags
+
+
+def prerelease_wanted() -> bool:
+    return os.environ.get(PRERELEASE_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _no_release(where: str, major: int, prerelease: bool) -> Skip:
+    kinds = "release or pre-release" if prerelease else "release"
+    return Skip(f"FlightForge was not installed: {where} has no FlightForge {major} {kinds} (no v{major}.x.y tag). "
+                "No branch is installed instead.",
+                f"no FlightForge {major} release (no v{major}.x.y tag)", FIX_NO_RELEASE)
+
+
+def list_release_tags(repo_root: Path, url: str, major: int,
+                      say: Callable[[str], None] = print) -> dict[str, str]:
+    """The repository's v`major`.* tags (tag -> commit), asked with `git ls-remote`: through each local
+    clone's own origin and settings first, then `url` with the machine's SSH setup. Raises Skip
+    (one plain reason) when none of them answers."""
+    check_source(url, "HEAD")
+    pattern = f"refs/tags/v{major}.*"
+    for clone in local_clones(repo_root):
+        origin = _run(["git", "-C", clone, "remote", "get-url", "origin"])
+        if origin.returncode != 0 or not CLONE_ORIGIN.search(origin.stdout.strip()):
+            continue
+        r = _run(["git", "-C", clone, "ls-remote", "--tags", "--", "origin", pattern], env=_git_env(clone))
+        if r.returncode == 0:
+            say(f"FlightForge: listed the release tags through the local clone {clone}")
+            return parse_tag_list(r.stdout)
+        last = ((r.stderr or "").strip().splitlines()[-1:] or [""])[0][:200]
+        say(f"FlightForge: the local clone {clone} could not list the release tags ({last}).")
+    r = _run(["git", "ls-remote", "--tags", "--", url, pattern], env=_git_env())
+    if r.returncode != 0:
+        last = ((r.stderr or "").strip().splitlines()[-1:] or [""])[0][:200]
+        raise Skip(f"FlightForge was not installed: its release tags could not be fetched ({last}). The station "
+                   f"uses its built-in model. This machine needs SSH read access to {url} (see "
+                   "docs/motor-provider.md); no branch is installed instead.",
+                   "its release tags could not be fetched (no SSH access?)", FIX_ACCESS)
+    return parse_tag_list(r.stdout)
+
+
+def resolve_release(repo_root: Path, url: str, say: Callable[[str], None] = print,
+                    major: Optional[int] = None) -> tuple[str, str]:
+    """What to install: (ref, tag). Without REF_ENV the newest v`major`.x.y release (its commit and
+    tag); with it that tag, commit or branch (the tag is "" unless it is a release tag). Raises Skip
+    with one plain reason when there is no such release or the tags cannot be listed: never a branch."""
+    major = FLIGHTFORGE_MAJOR if major is None else major
+    override = os.environ.get(REF_ENV, "").strip()
+    if override:
+        check_source(url, override)
+        say(f"FlightForge: {override} asked for in {REF_ENV} (not the newest release)")
+        return override, override if RELEASE_TAG.fullmatch(override) else ""
+    if major < 1:
+        raise Skip(f"FlightForge was not installed: the station's FlightForge major version (API_VERSION in "
+                   f"{BACKEND_API_SOURCE.name}) could not be read.", "the supported FlightForge version is unknown",
+                   FIX_RUN_ALONE)
+    prerelease = prerelease_wanted()
+    tags = list_release_tags(repo_root, url, major, say)
+    tag = newest_release(tags, major, prerelease)
+    if tag is None:
+        raise _no_release("the FlightForge repository", major, prerelease)
+    say(f"FlightForge: newest {major}.x release {tag} (commit {tags[tag][:12]})")
+    return tags[tag], tag
 
 
 def prune_old_cache(checkout: Path, say: Callable[[str], None] = print) -> None:
@@ -751,10 +901,12 @@ def _prune(data_dir: Path, previous: dict, motors: list, files: dict, say: Calla
 
 
 def install_data(checkout: Path, program: Optional[Path], data_dir: Path, commit: str,
-                 target: str, say: Callable[[str], None] = print, counts: Optional[dict] = None) -> list[str]:
+                 target: str, say: Callable[[str], None] = print, counts: Optional[dict] = None,
+                 tag: str = "") -> list[str]:
     """Copies the program, the motors and the files they name into data_dir.
 
-    `counts`, when given, receives how many motors and data files were installed."""
+    `counts`, when given, receives how many motors and data files were installed; `tag` is the release
+    tag installed (recorded with the commit; "" for a commit or branch asked for)."""
     motors, files, problems = plan(checkout)
     data_dir.mkdir(parents=True, exist_ok=True)
     _prune(data_dir, read_manifest(data_dir), motors, files, say)
@@ -778,12 +930,12 @@ def install_data(checkout: Path, program: Optional[Path], data_dir: Path, commit
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
     (data_dir / MANIFEST).write_text(json.dumps({
-        "commit": commit, "target": target, "installed_at": int(time.time()),
+        "commit": commit, "tag": tag or None, "target": target, "installed_at": int(time.time()),
         "motors": [m.name for m in motors], "files": sorted(str(r) for r in files.values()),
     }, indent=1) + "\n", encoding="utf-8")
     if counts is not None:
         counts.update(motors=len(motors), files=len(files), problems=len(problems))
-    say(f"FlightForge {commit[:12]} installed in {data_dir} ({len(motors)} motors, {len(files)} data files)")
+    say(f"FlightForge {named(tag, commit)} installed in {data_dir} ({len(motors)} motors, {len(files)} data files)")
     for problem in problems:
         say(f"FlightForge: {problem}; the station lists that motor with its problem.")
     return problems
@@ -823,7 +975,7 @@ def _emit_installed(what: str, path: Path) -> None:
 
 
 # The station API request the backend sends first (backend/src/motor_provider/flightforge.rs).
-DESCRIBE = {"api": "flightforge.station", "version": 1, "op": "describe"}
+DESCRIBE = {"api": "flightforge.station", "version": FLIGHTFORGE_MAJOR, "op": "describe"}
 VERIFY_TIMEOUT_S = 20
 
 
@@ -919,7 +1071,8 @@ def write_status(data_dir: Path, outcome: Outcome) -> Outcome:
         staged = data_dir / (STATUS + ".new")
         staged.write_text(json.dumps({
             "state": outcome.state, "installed": outcome.installed, "reason": outcome.text,
-            "commit": outcome.commit, "fix": outcome.fix, "time": int(time.time()),
+            "commit": outcome.commit, "tag": outcome.tag or None, "kept": outcome.kept or None,
+            "fix": outcome.fix, "time": int(time.time()),
             "time_text": time.strftime("%Y-%m-%d %H:%M:%S %z"),
         }, indent=1) + "\n", encoding="utf-8")
         os.replace(staged, data_dir / STATUS)
@@ -934,11 +1087,15 @@ def not_installed_block(outcome: Optional[Outcome], log: Optional[Path] = None, 
         return ""
     if outcome is None:
         outcome = Outcome(FAILED, "not installed: it ended without a result", fix=FIX_RUN_ALONE)
-    reason = outcome.text.removeprefix("not installed: ")
-    lines = [f"FlightForge NOT installed: {reason}.",
-             *([f"  First error: {outcome.detail}"] if outcome.detail else []),
-             f"  Fix: {outcome.fix or FIX_RUN_ALONE}.",
-             "  The station uses its built-in model until FlightForge is installed."]
+    if outcome.state == KEPT:
+        reason = outcome.text.removeprefix("not updated: ").removesuffix(f"; kept {outcome.kept}")
+        head, after = f"FlightForge NOT updated: {reason}.", f"  The installed FlightForge {outcome.kept} stays in use."
+    else:
+        reason = outcome.text.removeprefix("not installed: ")
+        head, after = (f"FlightForge NOT installed: {reason}.",
+                       "  The station uses its built-in model until FlightForge is installed.")
+    lines = [head, *([f"  First error: {outcome.detail}"] if outcome.detail else []),
+             f"  Fix: {outcome.fix or FIX_RUN_ALONE}.", after]
     if log is not None:
         lines.append(f"  Log: {log}")
     if outcome.state == SKIPPED:
@@ -952,8 +1109,9 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
              docker: bool, step: Callable[[str], None], env: Optional[dict], low_priority: bool,
              before_install: Callable[[], None]) -> Outcome:
     given = os.environ.get(CHECKOUT_ENV)
-    commit = ""
+    commit = tag = ""
     detail = ""
+    installing = False
     try:
         check_container_glibc(docker, pi, remote)
         step(FETCH)
@@ -963,11 +1121,15 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
                 raise Skip(f"FlightForge was not installed: {CHECKOUT_ENV} is not a FlightForge checkout.",
                            f"{CHECKOUT_ENV} is not a FlightForge checkout")
             commit = _run(["git", "-C", checkout, "rev-parse", "HEAD"]).stdout.strip() or "unknown"
+            tag = _run(["git", "-C", checkout, "describe", "--tags", "--exact-match", "HEAD"]).stdout.strip()
+            tag = tag if RELEASE_TAG.fullmatch(tag) else ""
         else:
-            checkout, commit = fetch_any(repo_root, os.environ.get(REPO_ENV) or REPO_URL,
-                                         os.environ.get(REF_ENV) or PIN, say)
-        say(f"FlightForge: fetched commit {commit[:12]}")
-        _emit("version", name="flightforge", value=commit[:8])
+            url = os.environ.get(REPO_ENV) or REPO_URL
+            ref, tag = resolve_release(repo_root, url, say)
+            fetch_ref = f"refs/tags/{tag}" if tag and re.fullmatch(r"[0-9a-f]{40}", ref) else ""
+            checkout, commit = fetch_any(repo_root, url, ref, say, fetch_ref)
+        say(f"FlightForge: fetched {named(tag, commit)}")
+        _emit("version", name="flightforge", value=f"{tag} {commit[:8]}" if tag else commit[:8])
         target = PI_TARGET if (pi or remote) else platform.machine()
         previous = read_manifest(data_dir)
         program = None
@@ -981,7 +1143,8 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
         before_install()  # build.py shows the time it waits as the Wait for station build step
         step(INSTALL)
         counts: dict = {}
-        install_data(checkout, program, data_dir, commit, target, say, counts)
+        installing = True
+        install_data(checkout, program, data_dir, commit, target, say, counts, tag=tag)
         parts = installed_parts(data_dir, counts)
         for what, path in parts:
             _emit_installed(what, path)
@@ -991,8 +1154,9 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
         step(VERIFY)
         answered = verify(data_dir, commit, target, say)
         if current:
-            return Outcome(CURRENT, f"up to date {commit[:12]}{answered} · data refreshed: {_counted(counts)}", commit)
-        return Outcome(INSTALLED, f"installed {commit[:12]}{answered} · {_counted(counts)}", commit)
+            return Outcome(CURRENT, f"up to date {named(tag, commit)}{answered} · data refreshed: {_counted(counts)}",
+                           commit, tag=tag)
+        return Outcome(INSTALLED, f"installed {named(tag, commit)}{answered} · {_counted(counts)}", commit, tag=tag)
     except Skip as why:
         say(str(why))
         reason, fix, detail = why.short, why.fix, why.detail
@@ -1003,4 +1167,25 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
     except (OSError, ValueError, TypeError, AttributeError) as e:
         say(f"FlightForge was not installed: {e}. The station uses its built-in model.")
         reason, fix = str(e)[:100] or e.__class__.__name__, FIX_RUN_ALONE
-    return Outcome(FAILED, f"not installed: {reason}", commit, fix or FIX_RUN_ALONE, detail=detail)
+    kept = "" if installing else kept_install(data_dir)
+    if kept:
+        say(f"FlightForge: not updated; the installed FlightForge {kept} stays in use.")
+        return Outcome(KEPT, f"not updated: {reason}; kept {kept}", commit, fix or FIX_RUN_ALONE, detail=detail,
+                       tag=tag, kept=kept)
+    return Outcome(FAILED, f"not installed: {reason}", commit, fix or FIX_RUN_ALONE, detail=detail, tag=tag)
+
+
+def named(tag: str, commit: str) -> str:
+    """A release as results name it: "v1.4.0 (0123456789ab)", or the commit alone without a tag."""
+    return f"{tag} ({commit[:12]})" if tag else commit[:12]
+
+
+def kept_install(data_dir: Path) -> str:
+    """The earlier install that stays in use when this attempt fails before installing ("TAG (COMMIT)"),
+    "" when there is none (no program, or no record of what it is)."""
+    previous = read_manifest(data_dir)
+    commit = previous.get("commit")
+    if not (data_dir / "flightforge").is_file() or not isinstance(commit, str) or not commit:
+        return ""
+    tag = previous.get("tag") if isinstance(previous.get("tag"), str) else ""
+    return named(tag if RELEASE_TAG.fullmatch(tag) else "", commit)

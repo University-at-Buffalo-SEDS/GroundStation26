@@ -20,6 +20,7 @@ pub fn offer(inactive_reason: Option<String>) -> Offer {
         inactive_reason,
         program_version: None,
         program_commit: None,
+        program_release: None,
         api_version: None,
         motors,
         unavailable,

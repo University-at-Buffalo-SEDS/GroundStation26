@@ -322,6 +322,19 @@ fn refusals_and_broken_answers_are_errors_that_name_the_program() {
             "{name}: {why}"
         );
     }
+    // A FlightForge of another major: refused at the station's check, the built-in model with the reason.
+    let other_major = check(&fake(
+        "major-offer",
+        "X",
+        r#"cat >/dev/null; echo '{"api":"flightforge.station","version":2,"minor":0,"ok":true,"program":{"version":"2.0.0"},"motors":[]}'"#,
+    ));
+    assert_eq!(other_major.provider, BUILT_IN);
+    let why = other_major.inactive_reason.unwrap();
+    assert!(
+        why.starts_with("FlightForge is installed but not usable")
+            && why.contains("speaks station API version 2; this station needs 1"),
+        "{why}"
+    );
     // FlightForge installed but not answering: the built-in model, with the reason.
     let offer = check(&fake("broken-offer", "X", "cat >/dev/null; echo hello"));
     assert_eq!(offer.provider, BUILT_IN);
@@ -658,6 +671,27 @@ fn the_offer_names_the_installed_flightforge_commit() {
     )
     .unwrap();
     assert_eq!(check(&fake).program_commit.as_deref(), Some("0123456789ab"));
+    assert_eq!(check(&fake).program_release, None, "a commit asked for");
+    // The release the installer recorded, beside the commit.
+    std::fs::write(
+        fake.data_dir.join(INSTALLED_MANIFEST),
+        r#"{"commit": "0123456789abcdef0123", "tag": "v1.4.0", "target": "x"}"#,
+    )
+    .unwrap();
+    let offer = check(&fake);
+    assert_eq!(offer.program_release.as_deref(), Some("v1.4.0"));
+    let body = simulator_body(&offer);
+    assert_eq!(body["model"]["program_release"], "v1.4.0");
+    assert_eq!(body["motor_provider"]["program_release"], "v1.4.0");
+    for (tag, want) in [
+        ("v1.10.0-rc.1", Some("v1.10.0-rc.1")),
+        ("dev", None),
+        ("v1.4", None),
+        ("v1.4.0-", None),
+        ("v1.4.0 <b>", None),
+    ] {
+        assert_eq!(release_tag(tag).as_deref(), want, "{tag}");
+    }
     // FlightForge's own answer wins when it names one.
     let dir = fake.program.parent().unwrap().to_path_buf();
     let describe = std::fs::read_to_string(dir.join("describe.json")).unwrap();

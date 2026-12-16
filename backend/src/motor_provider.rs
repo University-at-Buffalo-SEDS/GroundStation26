@@ -116,6 +116,9 @@ pub struct Offer {
     /// The FlightForge commit installed (its answer's `program.commit`, else
     /// the installer's manifest), when known.
     pub program_commit: Option<String>,
+    /// The FlightForge release installed (the installer's manifest `tag`, e.g.
+    /// "v1.4.0"), when it installed a release.
+    pub program_release: Option<String>,
     /// The station API version FlightForge speaks.
     pub api_version: Option<u64>,
     pub motors: Vec<OfferedMotor>,
@@ -149,6 +152,7 @@ pub fn check(cfg: &Config) -> Offer {
             inactive_reason: Some(FLIGHTFORGE_REASON.into()),
             program_version: Some(d.program_version),
             program_commit: d.program_commit.or_else(|| installed_commit(cfg)),
+            program_release: installed_release(cfg),
             api_version: Some(flightforge::API_VERSION),
             unavailable: d.problem.clone(),
             motors: d.motors,
@@ -162,9 +166,41 @@ pub fn check(cfg: &Config) -> Offer {
 /// The commit the station's FlightForge installer recorded beside the program
 /// (`INSTALLED.json` in the data folder, written by scripts/flightforge_install.py).
 pub(crate) fn installed_commit(cfg: &Config) -> Option<String> {
+    short_commit(installed_manifest(cfg)?["commit"].as_str()?)
+}
+
+/// The release tag the installer recorded (`tag`, e.g. "v1.4.0"); None when it
+/// installed a commit or branch asked for, or the tag is not a release tag.
+pub(crate) fn installed_release(cfg: &Config) -> Option<String> {
+    release_tag(installed_manifest(cfg)?["tag"].as_str()?)
+}
+
+fn installed_manifest(cfg: &Config) -> Option<Value> {
     let text = std::fs::read_to_string(cfg.data_dir.join(INSTALLED_MANIFEST)).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    short_commit(v["commit"].as_str()?)
+    serde_json::from_str(&text).ok()
+}
+
+/// A release tag as results name it: `vMAJOR.MINOR.PATCH` with an optional
+/// `-PRERELEASE` of letters, digits, dots and hyphens; None for anything else.
+pub(crate) fn release_tag(text: &str) -> Option<String> {
+    let t = text.trim();
+    let rest = t.strip_prefix('v')?;
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let ok_core = numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.len() <= 9 && n.chars().all(|c| c.is_ascii_digit()));
+    let ok_pre = pre.is_none_or(|p| {
+        !p.is_empty()
+            && p.len() <= 40
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    });
+    (ok_core && ok_pre).then(|| t.to_owned())
 }
 
 /// The installer's manifest in FlightForge's data folder.
@@ -624,6 +660,7 @@ pub fn simulator_model(offer: &Offer) -> Value {
         "label": offer.label,
         "program_version": offer.program_version,
         "program_commit": offer.program_commit,
+        "program_release": offer.program_release,
         "api_version": offer.api_version,
         "reason": reason,
     })
@@ -681,6 +718,7 @@ pub fn simulator_body(offer: &Offer) -> Value {
             "reason": offer.inactive_reason,
             "program_version": offer.program_version,
             "program_commit": offer.program_commit,
+            "program_release": offer.program_release,
             "api_version": offer.api_version,
         },
     })

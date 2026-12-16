@@ -61,17 +61,17 @@ The station build installs FlightForge itself (`scripts/flightforge_install.py`)
 build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with or without
 `--remote HOST`), in a process of its own, it:
 
-1. gets the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at the commit pinned
-   in the script (`PIN`). A clone of FlightForge already on the machine comes first: beside the
+1. gets the private repository `University-at-Buffalo-SEDS/SEDS-FlightForge` at its newest release
+   of the major version this station supports (see **Which FlightForge** below). A clone of FlightForge already on the machine comes first: beside the
    station checkout (`../SEDS-FlightForge`), `~/Documents/Git/SEDS-FlightForge` or
    `~/SEDS-FlightForge`, if its `origin` is University-at-Buffalo-SEDS/SEDS-FlightForge. The program is
    built from a detached `git worktree` of that clone in `~/.cache/gs26-flightforge/worktree`, which
-   shares the clone's objects (nothing is copied). Only when the clone lacks the pinned commit does it
-   run `git fetch origin <pin>`, with its own remote and settings: its `core.sshCommand` (on the Pi the
+   shares the clone's objects (nothing is copied). Only when the clone lacks the release's commit does
+   it run `git fetch origin refs/tags/<tag>`, with its own remote and settings: its `core.sshCommand` (on the Pi the
    deploy key `~/.ssh/flightforge_deploy`), an HTTPS credential helper, normal negotiation. That changes
    only its `FETCH_HEAD` and objects, never its branches or working tree. When the worktree is at the
-   pin already (no tracked file changed), nothing is fetched or checked out: the fetch step takes well
-   under 5 s. Without a usable clone the pin is fetched over SSH with the machine's own key or agent
+   release already (no tracked file changed), nothing is fetched or checked out: the fetch step takes
+   well under 5 s apart from listing the tags. Without a usable clone the release is fetched over SSH with the machine's own key or agent
    (`~/.ssh/config`, `core.sshCommand`, never a prompt; `GS26_FLIGHTFORGE_REPO` may name a host alias)
    into the installer's own cache `~/.cache/gs26-flightforge/SEDS-FlightForge`. After a successful
    install from a worktree, that old full cache is removed (only that folder; the build says so);
@@ -79,13 +79,36 @@ build (`./build.py`, `./build.py --backend-only`, `./build.py docker`, each with
    `build.py --remote` (Ubuntu 24.04 glibc, which the station's Debian container runs); for the Pi on
    an x86-64 computer with its `build.py pi`; otherwise natively. It builds into its own target folder
    (`~/.cache/gs26-flightforge/target`, whatever `CARGO_TARGET_DIR` says) and installs the program only
-   if it names the pinned commit. The same commit for the same target is not built again;
+   if it names the release's commit. The same commit for the same target is not built again;
 3. once the station's own build and install are done, installs the program as `data/flightforge/flightforge`, each motor folder as
    `data/flightforge/motors/NAME`, every CEA table a motor names (`surface`, also in its grains) into
    `data/flightforge/cea/`, and each print file at the relative path the motor names it by. It writes
-   `data/flightforge/INSTALLED.json` (commit, target, motors, files). Motors and files that an earlier
-   install recorded and the pinned FlightForge no longer ships are removed; nothing else in the folder
+   `data/flightforge/INSTALLED.json` (commit, `tag` (the release, null for a commit or branch asked
+   for), target, motors, files). Motors and files that an earlier install recorded and this FlightForge
+   no longer ships are removed; nothing else in the folder
    is touched.
+
+**Which FlightForge.** The station supports one FlightForge major version, declared once: the
+backend's station API version (`API_VERSION` in `backend/src/motor_provider/flightforge.rs`, now 1),
+which the installer reads (`FLIGHTFORGE_MAJOR`). The build lists the repository's `v1.*` tags (`git
+ls-remote --tags`, through a local clone's own origin first) and installs the newest `vMAJOR.MINOR.PATCH`
+tag by semver order, not string order (`v1.10.0` is newer than `v1.9.0`). Pre-release tags
+(`v1.5.0-rc.1`) are skipped unless `GS26_FLIGHTFORGE_PRERELEASE=1`; a release is newer than its
+pre-releases. There is no pinned commit to bump: a new FlightForge release is installed by the next
+build. The commit the tag names is fetched and checked (a tag that moved while it was fetched is
+refused).
+
+To test another FlightForge (its dev branch, a commit, an older tag), give `flightforge_ref=REF`
+(`./build.py flightforge flightforge_ref=dev`) or `GS26_FLIGHTFORGE_REF=REF`; nothing else ever installs
+a branch. With no release of the supported major, or when the tags cannot be listed (no access, no
+network), the build says so in one line and installs nothing; it never falls back to a branch. An
+earlier install stays as it is and in use, and the block at the end says so (see below).
+
+The station checks again when it starts FlightForge: it sends `describe` with its API version and
+refuses an answer of another major ("FlightForge is installed but not usable: FlightForge
+(flightforge) speaks station API version 2; this station needs 1. ..."); it then uses its built-in
+model, and the Simulator page shows that reason once. The installer's Verify step makes the same
+check before it reports success.
 
 **What runs when.** The fetch starts with the build (it uses only the network and the disk). The
 FlightForge build starts as soon as the fetch is done and runs beside the station's frontend and
@@ -124,12 +147,12 @@ same rows, times, sizes and estimates ("about N min left", "last time") as the B
 
 | Row | `--remote HOST` | pi / native |
 | --- | --- | --- |
-| Fetch source | the worktree or cache at the pin; the header shows `flightforge <8 hex>` | same |
+| Fetch source | lists the release tags, then the worktree or cache at the release; the header shows `flightforge v1.4.0 <8 hex>` (the commit alone for a commit or branch asked for) | same |
 | Container/toolchain | one `ssh HOST docker image inspect` (shared login, never a prompt) for FlightForge's compiler image, named after its Dockerfile hash: "compiler image ready", or "preparing compiler (once)" while HOST makes it (Ubuntu 24.04, apt, rustup; some minutes, first use only) | (none) |
 | Sync source | the sources sent to HOST, with their size (about 3 MB; no CEA tables, motors or print files) | (none) |
 | Compile | "N/M crates, compiling CRATE, last time X" from cargo's JSON messages | same, labelled Compile (pi) or (native) |
 | Copy back | the program coming back, with its size | (none) |
-| Check commit | the program names the pinned commit | same |
+| Check commit | the program names the release's commit | same |
 | Wait for station build | the time its install waits for the station's own install (skipped when there is nothing to wait for) | same |
 | Install motors and CEA data | the summary lists the program, the motors folder and the CEA data with path and size | same |
 | Verify | the installed program answers the station's `describe` (FlightForge version and station API, as the station starts it) and names the commit; a program built for another computer is only checked for the commit | same |
@@ -140,9 +163,11 @@ which `scripts/flightforge_install.py` (`BuildProgress`) feeds into the same eve
 builds. An older FlightForge without these lines still installs: its build shows as one Compile row
 (the log and the row's note say so), with Preparing compiler from its "Preparing the compiler on the
 remote computer" line. Its heading and the summary at the end say what it came to, with the commit,
-version, sizes and counts only (never a motor value or table content): `installed <12 hex> ·
-FlightForge V · API N · N motors, M data files`, `up to date <12 hex> · ... · data refreshed: ...` (the
-build rows show as skipped), `skipped: GS26_FLIGHTFORGE=off`, or `not installed: <reason>`. A section that failed says
+version, sizes and counts only (never a motor value or table content): `installed v1.4.0 (<12 hex>) ·
+FlightForge V · API N · N motors, M data files`, `up to date v1.4.0 (<12 hex>) · ... · data refreshed: ...`
+(the build rows show as skipped), `skipped: GS26_FLIGHTFORGE=off`, `not updated: <reason>; kept v1.4.0
+(<12 hex>)` (an earlier install stays in use), or `not installed: <reason>`. Without a release tag
+(a commit or branch asked for) the commit stands alone. A section that failed says
 "optional: the rest of the build is not affected"; the build still finishes and exits 0, and the
 full reason is in the FlightForge log; a failed build adds its first error line to the summary and
 to the block at the end (not to `INSTALL_STATUS.json`). The Install row says what went in and its size
@@ -178,17 +203,29 @@ FlightForge NOT installed: the private repository could not be fetched (no SSH a
   Log: ~/.cache/groundstation26/builds/runs/<run>/flightforge.log
 ```
 
+When an earlier install is there and this attempt failed before installing (no release, no access,
+a failed build), the block says it stays in use instead:
+
+```text
+FlightForge NOT updated: no FlightForge 1 release (no v1.x.y tag).
+  Fix: publish a FlightForge release: a v1.x.y tag on University-at-Buffalo-SEDS/SEDS-FlightForge, ...
+  The installed FlightForge v1.4.0 (bc0ad58470af) stays in use.
+```
+
 A skip that was asked for (`no_flightforge`, `GS26_FLIGHTFORGE=off`) is one line. Every attempt
-writes `data/flightforge/INSTALL_STATUS.json` (`state`: installed, current or failed; `installed`;
-`reason`; `commit`; `fix`; `time`), with no motor or table data, so it can be checked later:
+writes `data/flightforge/INSTALL_STATUS.json` (`state`: installed, current, kept or failed;
+`installed`; `reason`; `commit`; `tag`, the release tag or null; `kept`, the earlier install still in
+use or null; `fix`; `time`), with no motor or table data, so it can be checked later:
 `cat data/flightforge/INSTALL_STATUS.json`. With `GS26_FLIGHTFORGE=required` the build exits 1 when
-FlightForge is not installed (after the station build, which is kept). The view's runs keep the full
+FlightForge is not installed or not updated (after the station build, which is kept). The view's runs keep the full
 FlightForge output: `~/.cache/groundstation26/builds/runs/*/flightforge.log` (the last 10 runs).
 
 Why it may not be installed, and what to do:
 
 | What the block says | What to do |
 |---|---|
+| no FlightForge 1 release (no v1.x.y tag) | a FlightForge release needs a `v1.x.y` tag; to test a branch on purpose, `flightforge_ref=dev` |
+| its release tags could not be fetched | as for "the private repository could not be fetched" below; `git -C ~/Documents/Git/SEDS-FlightForge ls-remote --tags origin` must work |
 | the private repository could not be fetched | `ssh -T git@github.com` as the user who runs `build.py` (not root: `sudo ./build.py` has no keys) must greet you without a prompt; a key with a passphrase needs `ssh-add` first; or use the deploy key below; or keep a clone that can `git fetch` at `~/Documents/Git/SEDS-FlightForge` |
 | the local clone could not fetch it either | `git -C ~/Documents/Git/SEDS-FlightForge fetch origin` must work |
 | its build failed | `./build.py flightforge --remote USER@BUILD_HOST` shows FlightForge's own output; HOST needs Docker and the user in its `docker` group |
@@ -199,7 +236,8 @@ Why it may not be installed, and what to do:
 | Variable | Meaning |
 |---|---|
 | `GS26_FLIGHTFORGE_REPO` | Another SSH URL, e.g. a `~/.ssh/config` host alias for a deploy key |
-| `GS26_FLIGHTFORGE_REF` | Another commit (hex) or plain ref name than the pin; anything else is refused |
+| `GS26_FLIGHTFORGE_REF` | A tag, commit (hex) or branch to install instead of the newest release, for testing (also `flightforge_ref=REF`); anything else is refused |
+| `GS26_FLIGHTFORGE_PRERELEASE` | `1`: pre-release tags (`v1.5.0-rc.1`) count when the newest release is chosen |
 | `GS26_FLIGHTFORGE_CHECKOUT_DIR` | Use this FlightForge checkout as it is (no fetch) |
 | `GS26_FLIGHTFORGE_INSTALL_DIR` | Install somewhere else than `data/flightforge` |
 | `GS26_FLIGHTFORGE` | `off`: skip it; `required`: the build exits 1 when FlightForge is not installed |
@@ -294,10 +332,11 @@ Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
  "inactive_reason": "The Simulator page's runs fly FlightForge's motor model. This station does not serve FlightForge's own pages (its worker API) yet.",
  "program_version": "0.1.0", "api_version": 1, "capabilities": ["predict_burn", "simulator_runs"],
  "model": {"provider": "flightforge", "label": "FlightForge 0.1.0", "program_version": "0.1.0",
-           "program_commit": "0123456789ab", "api_version": 1, "reason": null},
+           "program_commit": "0123456789ab", "program_release": "v1.4.0", "api_version": 1, "reason": null},
  "motor_provider": {"provider": "flightforge", "label": "FlightForge 0.1.0",
                     "reason": "FlightForge predicts the burns of the burn report, the live motor prediction, the saved-fire reruns and the Simulator page's runs.",
-                    "program_version": "0.1.0", "program_commit": "0123456789ab", "api_version": 1}}
+                    "program_version": "0.1.0", "program_commit": "0123456789ab", "program_release": "v1.4.0",
+                    "api_version": 1}}
 ```
 
 - `provider` is the sidebar entry: `flightforge` only when the station serves FlightForge's own pages,
@@ -308,7 +347,9 @@ Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
   when FlightForge's burn runs the Simulator page, "Simulator" otherwise (one entry, never both);
   `title` is the page's title ("Simulator · FlightForge", else "Simulator").
 - `model` is that model: `provider`, `label`, `program_version`, `program_commit` (FlightForge's
-  `program.commit`, else the installer's `INSTALLED.json` commit, else null), `api_version`, and
+  `program.commit`, else the installer's `INSTALLED.json` commit, else null), `program_release` (the
+  release tag the installer recorded, e.g. `v1.4.0`; null for a commit or branch asked for or the
+  built-in model), `api_version`, and
   `reason`: null with FlightForge and when FlightForge is not installed; with an installed FlightForge
   that cannot be used, why, said once ("FlightForge is installed but not usable: .... The Simulator
   runs the built-in model."). The app shows it on the Simulator page only, never as an alert.

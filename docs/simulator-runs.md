@@ -68,7 +68,7 @@ grain does not resolve), the model is listed as unavailable with the reason
 and the planner's model stays the default.
 
 `catalog.model` is the model the page runs: `{provider, label,
-program_version, program_commit, api_version, reason}`. With FlightForge,
+program_version, program_commit, program_release, api_version, reason}`. With FlightForge,
 `reason` is null, and also when FlightForge is not installed (nothing
 mentions it then); with an installed FlightForge that cannot be used it says
 why, once and plainly. The sidebar entry gets the same from `GET
@@ -77,13 +77,15 @@ else "Simulator"; `title` "Simulator · FlightForge"; `model`).
 
 Every plan and run records what made its motor (`motor_provider`, also at the
 top of the run document): for FlightForge `{provider: "flightforge", label,
-model, program_version, program_commit, api_version, motor_file: {name,
+model, program_version, program_commit, program_release, api_version, motor_file: {name,
 sha256}, grain, grain_source}`; otherwise `{provider: "built-in", label,
 model, reason}` (`reason`: why an installed FlightForge's model was not
 flown; null when FlightForge is not installed or another model was chosen
 while it was offered).
 `program_commit` is FlightForge's `program.commit` when its answer names
-one, else the commit the installer recorded in `INSTALLED.json`, else null.
+one, else the commit the installer recorded in `INSTALLED.json`, else null;
+`program_release` is the release tag recorded there (e.g. `v1.4.0`), null
+when a commit or branch was installed for testing.
 `inputs_summary` names the FlightForge version, motor file and grain.
 
 ### The radio

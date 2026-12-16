@@ -39,7 +39,7 @@ keeps the old program. On failure: the failed step, the error output and the
 path of the full log. If one build fails, the other one still finishes first.
 
 **The summary stays until Enter** when something in it is worth reading: a failed build (any
-part), `FlightForge NOT installed` (not when it was skipped on purpose with `no_flightforge` or
+part), `FlightForge NOT installed` or `FlightForge NOT updated` (not when it was skipped on purpose with `no_flightforge` or
 `GS26_FLIGHTFORGE=off`) or `RESTART STILL NEEDED`. build.py then asks `... press Enter to close`
 below the summary and exits with the same code once Enter is pressed (non-zero after a failure,
 0 after a warning). A build with nothing to read, and argument errors, exit at once as before. It

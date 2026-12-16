@@ -1261,6 +1261,13 @@ def main() -> None:
             flightforge_only = True
         elif arg in {"no_flightforge", "no-flightforge", "--no-flightforge"}:
             flightforge_wanted = False
+        elif arg.startswith(("flightforge_ref=", "--flightforge-ref=")):
+            # Test another FlightForge than the newest release: a tag, commit or branch.
+            value = raw_arg.split("=", 1)[1].strip()
+            if not value:
+                print("Error: flightforge_ref= requires a tag, commit or branch.", file=sys.stderr)
+                print_usage()
+            os.environ[_flightforge_install().REF_ENV] = value
         elif arg == "rrls":
             rrls_mode = True
             force_no_pi = True
@@ -1507,7 +1514,7 @@ def _run_flightforge(session, repo_root: Path, pi: bool, remote: Optional[str], 
                              low_priority=low_priority, before_install=before_install)
             # The first error line goes to the view only, never into INSTALL_STATUS.json.
             events.result(outcome.text + (f"; first error: {outcome.detail}" if outcome.detail else ""))
-            if outcome.state == ff.FAILED:
+            if outcome.state in (ff.FAILED, ff.KEPT):
                 raise _FlightForgeNotInstalled(outcome.text)
     except _FlightForgeNotInstalled:
         pass  # the view shows it; never a failed station build
@@ -1584,7 +1591,9 @@ def _flightforge_report(result: dict):
         if block:
             print("\n" + block, flush=True)
             outcome = result.get("outcome")
-            if outcome is None or outcome.state != ff.SKIPPED:  # asked-for skips are no news
+            if outcome is not None and outcome.state == ff.KEPT:
+                build_end.note("FlightForge NOT updated")
+            elif outcome is None or outcome.state != ff.SKIPPED:  # asked-for skips are no news
                 build_end.note("FlightForge NOT installed")
 
     try:
