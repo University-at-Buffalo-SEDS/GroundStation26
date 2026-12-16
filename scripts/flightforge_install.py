@@ -49,7 +49,7 @@ from typing import Callable, Optional
 
 REPO_URL = "git@github.com:University-at-Buffalo-SEDS/SEDS-FlightForge.git"
 # FlightForge dev: station API 1 (minor 1) and the computed CEA table.
-PIN = "05c17e635bd83d2a4afac4934f7132105f65a80e"
+PIN = "0535db05797d8888def49ff7d1d2d368e16a0fe9"
 REPO_ENV = "GS26_FLIGHTFORGE_REPO"
 REF_ENV = "GS26_FLIGHTFORGE_REF"
 CHECKOUT_ENV = "GS26_FLIGHTFORGE_CHECKOUT_DIR"
