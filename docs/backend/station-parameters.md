@@ -76,6 +76,7 @@ targets (it does not mirror the primary's GSE settings), with the supercharge st
 | `fill_dump_empty_mass_kg` | Empty: mass at or below (card Fill and dump test) | kg | 0-1 | 0.10 | The fill and dump test's empty rule ([fill-dump-test.md](fill-dump-test.md)); ends its recording only, never moves a valve |
 | `fill_dump_empty_pressure_psi` | Empty: tank pressure at or below | psi | 0-50 | 5 | As above |
 | `fill_dump_empty_hold_s` | Empty: held for (integer) | s | 5-120 | 10 | As above |
+| `fill_dump_fault_mass_kg` | Sensor fault: mass below | kg | -5-0 | -0.5 | A fill mass below this is a load-cell fault, never empty; the test holds its state and shows the fault |
 | `fc_heading_reference_deg` | FC heading reference (section `flight`, card Vehicle attitude) | ° | 0-360 | 0 | The vehicle attitude's compass heading: the bearing the FC's +X faces when it calibrates on the pad (the FC has no magnetometer); the maps and watches point the rocket by it ([vehicle-attitude.md](../vehicle-attitude.md)) |
 
 The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle

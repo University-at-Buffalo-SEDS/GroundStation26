@@ -78,6 +78,12 @@ pub enum TelemetryCommand {
     StartFillDumpTest,
     OpenDumpForTest,
     EndFillDumpTest,
+    /// An admitted Start or Open Dump and Vent bound to its own request's
+    /// operator; never accepted from a client.
+    #[serde(skip)]
+    FillDumpRequest {
+        request: std::sync::Arc<crate::gse::fill_dump::Request>,
+    },
     /// Integrated ground test only (docs/integrated-ground-test.md). Enter
     /// is deserializable so the refusal names it, but only the ticketed
     /// `/api/igt/confirm` flow sends it. (IgtLivePyro and IgtDryRun are
@@ -181,42 +187,29 @@ const NORMAL_CLIENT_COMMANDS: &[&str] = &[
     "Turbocharge",
     "FcSdRetry",
 ];
-/// The normal list plus the fill and dump test.
-const TESTING_CLIENT_COMMANDS: &[&str] = &[
-    "Postinit",
-    "Launch",
-    "Dump",
-    "Abort",
-    "NormallyOpen",
-    "Pilot",
-    "Igniter",
-    "RetractPlumbing",
-    "Nitrogen",
-    "NitrogenClose",
-    "Nitrous",
-    "NitrousClose",
-    "ResetSim",
-    "ContinueFillSequence",
-    "ToggleAvBayUnderglow",
-    "ToggleFlightBuzzer",
-    "ResetTClock",
-    "ReinitSensors",
-    "ReinitBarometer",
-    "ReinitIMU",
-    "DisableIMU",
-    "KalmanStop",
-    "KalmanReset",
-    "StartFill",
-    "PauseFill",
-    "CancelFill",
-    "ValveSelfTest",
-    "NitrogenTest",
-    "Turbocharge",
-    "StartFillDumpTest",
-    "OpenDumpForTest",
-    "EndFillDumpTest",
-    "FcSdRetry",
-];
+/// The fill and dump test's controls (test fire, testing and HITL only).
+const FILL_DUMP_CLIENT_COMMANDS: &[&str] = &crate::gse::fill_dump::COMMANDS;
+/// Joins two command lists at compile time.
+const fn joined<const N: usize>(a: &[&'static str], b: &[&'static str]) -> [&'static str; N] {
+    assert!(a.len() + b.len() == N);
+    let mut out = [""; N];
+    let mut i = 0;
+    while i < a.len() {
+        out[i] = a[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < b.len() {
+        out[i + j] = b[j];
+        j += 1;
+    }
+    out
+}
+const TESTING_CLIENT_COMMAND_ARRAY: [&str;
+    NORMAL_CLIENT_COMMANDS.len() + FILL_DUMP_CLIENT_COMMANDS.len()] =
+    joined(NORMAL_CLIENT_COMMANDS, FILL_DUMP_CLIENT_COMMANDS);
+/// The normal list plus the fill and dump test (derived, so it cannot drift).
+const TESTING_CLIENT_COMMANDS: &[&str] = &TESTING_CLIENT_COMMAND_ARRAY;
 const IGT_CLIENT_COMMANDS: &[&str] = &[
     "Postinit",
     "Launch",

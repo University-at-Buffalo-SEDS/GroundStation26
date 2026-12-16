@@ -192,7 +192,9 @@ without inventing an override or dropping valid evidence.
 Test fire, testing and HITL offer **Fill and dump test**: the confirmed Start
 closes Dump and Vent and begins the normal fill; the run holds full until the
 operator presses **Open Dump and Vent** (the Cancel fill path), then records to
-empty. It never arms and sends nothing else. See
+empty. It never arms and sends nothing else. While it runs, the other GSE
+sequences (self-test, nitrogen test, Turbocharge, Auto Cold Flow, and a Start
+fill it does not own) are refused with "Fill and dump test running". See
 [fill-dump-test.md](fill-dump-test.md).
 
 ### Tank overpressure protection degraded

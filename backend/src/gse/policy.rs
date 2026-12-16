@@ -62,6 +62,11 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     if let Some(reason) = overpressure::degraded_refusal(&rt, cmd) {
         return Some(reason);
     }
+    if let Some(reason) =
+        fill_dump::sequence_refusal(&rt.fill_dump, crate::sequences::command_name(cmd))
+    {
+        return Some(reason.into());
+    }
     if let Some(reason) = supply_refusal(state, &rt, cmd) {
         return Some(reason.into());
     }

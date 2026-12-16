@@ -82,7 +82,13 @@ fn run_noisy(c: &mut Controller, from: u64, to: u64, mass: f32, psi: f32) {
     let mut i = 0u32;
     while now <= to && !c.state().terminal() {
         let noise = if i % 2 == 0 { 0.0 } else { 0.004 };
-        c.tick(obs(now, EngineView::Relieving, mass + noise, psi));
+        let psi_noise = if i % 2 == 0 { 0.0 } else { 0.05 };
+        c.tick(obs(
+            now,
+            EngineView::Relieving,
+            mass + noise,
+            psi + psi_noise,
+        ));
         now += 100;
         i += 1;
     }
@@ -106,10 +112,97 @@ fn start_refuses_bad_target_and_rule() {
 fn default_rule_is_point_one_kg_five_psi_ten_seconds() {
     let rule = EmptyRule::default();
     assert_eq!(
-        (rule.mass_kg, rule.pressure_psi, rule.hold_ms),
-        (0.10, 5.0, 10_000)
+        (
+            rule.mass_kg,
+            rule.pressure_psi,
+            rule.hold_ms,
+            rule.fault_mass_kg
+        ),
+        (0.10, 5.0, 10_000, -0.5)
     );
     assert!(rule.validate().is_ok());
+    for fault_mass_kg in [0.1, -5.1, f32::NAN] {
+        let bad = EmptyRule {
+            fault_mass_kg,
+            ..EmptyRule::default()
+        };
+        assert!(bad.validate().is_err(), "{fault_mass_kg}");
+    }
+}
+
+#[test]
+fn large_negative_mass_with_a_floating_pt_is_a_fault_not_empty() {
+    // A faulty cell at -3 kg and the floating VB PT reading about 0 psi
+    // (with noise on both) must never be declared empty.
+    for build in [dumping as fn() -> Controller, aborted] {
+        let mut c = build();
+        let mut now = 64_100;
+        let mut i = 0u32;
+        let mut warnings = 0;
+        while now < 300_000 {
+            let n = if i % 2 == 0 { 0.0 } else { 0.01 };
+            let notices = c.tick(obs(now, EngineView::Relieving, -3.0 + n, 0.2 + n));
+            warnings += notices
+                .iter()
+                .filter(|n| matches!(n, Notice::Warning(t) if t.contains("fault limit")))
+                .count();
+            now += 100;
+            i += 1;
+        }
+        assert!(!c.state().terminal(), "{:?}", c.state());
+        assert!(matches!(
+            c.sensor_fault(),
+            Some(SensorFault::MassBelowLimit { limit_kg, .. }) if limit_kg == -0.5
+        ));
+        assert!(
+            c.sensor_fault()
+                .unwrap()
+                .text()
+                .contains("Empty is not declared")
+        );
+        assert_eq!(warnings, 1, "the fault is announced once");
+        assert!(!c.drift_prompt());
+        // Just above the limit is a plausible reading again: the fault clears
+        // and a normal hold can complete.
+        run_noisy(&mut c, 300_000, 320_000, -0.4, 0.2);
+        assert_eq!(c.sensor_fault(), None);
+        assert_eq!(c.state(), State::Empty);
+    }
+    // The limit is a rule value.
+    let rule = EmptyRule {
+        fault_mass_kg: -2.0,
+        ..EmptyRule::default()
+    };
+    let mut c = Controller::start(0, TARGET, rule).unwrap();
+    c.tick(obs(200, EngineView::Idle, 0.0, 0.0));
+    c.tick(obs(1_000, EngineView::Filling, 0.0, 0.0));
+    c.fill_completed(2_000, Some(TARGET), Some(700.0));
+    c.open_dump(3_000).unwrap();
+    run_noisy(&mut c, 3_100, 30_000, -1.5, 0.2);
+    assert_eq!(c.state(), State::Empty);
+}
+
+#[test]
+fn frozen_pressure_is_never_empty() {
+    // Noisy mass inside the rule, but the pressure is bit-identical over the
+    // whole hold: a dead or floating transducer.
+    let mut c = dumping();
+    let mut now = 64_000;
+    let mut i = 0u32;
+    while now < 200_000 {
+        let n = if i % 2 == 0 { 0.0 } else { 0.004 };
+        c.tick(obs(now, EngineView::Relieving, 0.02 + n, 0.0));
+        now += 100;
+        i += 1;
+    }
+    assert_eq!(c.state(), State::Dumping);
+    assert!(c.pressure_frozen());
+    assert!(!c.mass_frozen());
+    assert_eq!(c.sensor_fault(), Some(SensorFault::PressureFrozen));
+    // Once the pressure moves again a fresh hold can complete.
+    run_noisy(&mut c, 200_000, 215_000, 0.02, 0.5);
+    assert_eq!(c.state(), State::Empty);
+    assert_eq!(c.sensor_fault(), None);
 }
 
 #[test]
@@ -285,7 +378,7 @@ fn aborted_recording_reaches_empty_or_is_ended() {
             now,
             EngineView::Fault,
             if i % 2 == 0 { 0.02 } else { 0.03 },
-            1.0,
+            if i % 2 == 0 { 1.0 } else { 1.1 },
         );
         o.abort = true;
         c.tick(o);

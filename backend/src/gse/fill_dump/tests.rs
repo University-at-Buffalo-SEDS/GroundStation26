@@ -11,7 +11,13 @@ const ALL_MODES: [Mode; 5] = [
     Mode::IntegratedGroundTest,
 ];
 
-fn principal() -> crate::auth::AuthPrincipal {
+fn authority(token: Option<&str>, principal: crate::auth::AuthPrincipal) -> StartAuthority {
+    StartAuthority {
+        token: token.map(str::to_owned),
+        principal,
+    }
+}
+pub(super) fn principal() -> crate::auth::AuthPrincipal {
     crate::auth::AuthPrincipal {
         roles: Vec::new(),
         username: Some("operator".into()),
@@ -28,7 +34,7 @@ fn principal() -> crate::auth::AuthPrincipal {
     }
 }
 /// Moves the held sequence clock and refreshes every reading.
-fn advance(state: &AppState, ms: u64, vent_dump_open: bool, mass: f32, psi: f32) {
+pub(super) fn advance(state: &AppState, ms: u64, vent_dump_open: bool, mass: f32, psi: f32) {
     let mut rt = state.gse.lock().unwrap();
     let next = rt.now() + ms;
     rt.test_now_ms = Some(next);
@@ -37,12 +43,12 @@ fn advance(state: &AppState, ms: u64, vent_dump_open: bool, mass: f32, psi: f32)
     rt.observe_mass(Some(mass));
     rt.observe_pressure(Some(psi));
 }
-fn test_state(state: &AppState) -> Option<State> {
+pub(super) fn test_state(state: &AppState) -> Option<State> {
     state.gse.lock().unwrap().fill_dump.state()
 }
 /// Puts a run straight into `Closing` with no fill authority, as the Start
 /// leaves it (the fill itself is the existing, separately tested path).
-fn begin(state: &AppState) {
+pub(super) fn begin(state: &AppState) {
     let mut rt = state.gse.lock().unwrap();
     let now = rt.now();
     rt.fill_dump.run = Some(Run {
@@ -50,6 +56,7 @@ fn begin(state: &AppState) {
         id: run_id(1_765_800_000_000),
         started_utc_ms: 1_765_800_000_000,
         operator: Some("operator".into()),
+        dump_operator: None,
         mode: "testing".into(),
         authority: None,
         fill_spawned: false,
@@ -57,7 +64,7 @@ fn begin(state: &AppState) {
         warnings: Vec::new(),
     });
 }
-fn pending(state: &AppState, key: u8) -> Option<bool> {
+pub(super) fn pending(state: &AppState, key: u8) -> Option<bool> {
     state.get_pending_umbilical_valve_state(key)
 }
 
@@ -167,7 +174,7 @@ async fn start_is_refused_outside_its_modes_and_while_busy() {
 async fn start_without_the_operators_authority_sends_nothing() {
     let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Hitl);
     let state = crate::state::tests::test_app_state().await;
-    start_under_dispatch(&state);
+    start_under_dispatch(&state, None);
     assert_eq!(test_state(&state), None);
     assert_eq!(pending(&state, 1), None);
     assert_eq!(pending(&state, 2), None);
@@ -193,9 +200,8 @@ async fn confirmed_start_requests_only_the_vent_and_dump_close() {
             samples: 50,
         });
     }
-    stage_authority(&state, None, &principal());
     advance(&state, 10, true, 0.0, 0.0);
-    start_under_dispatch(&state);
+    start_under_dispatch(&state, Some(authority(None, principal())));
     assert_eq!(
         test_state(&state),
         Some(State::Closing),
@@ -250,7 +256,7 @@ async fn closed_reports_missing_for_ten_seconds_fail_and_send_nothing_more() {
 }
 
 /// Drives a run to HoldFull through the station hooks.
-fn to_hold(state: &Arc<AppState>) {
+pub(super) fn to_hold(state: &Arc<AppState>) {
     state.gse.lock().unwrap().test_now_ms = Some(1_000);
     begin(state);
     advance(state, 200, false, 0.0, 0.0);
@@ -267,7 +273,7 @@ fn to_hold(state: &Arc<AppState>) {
     drop(rt);
     assert_eq!(test_state(state), Some(State::HoldFull));
 }
-async fn hitl_state() -> Arc<AppState> {
+pub(super) async fn hitl_state() -> Arc<AppState> {
     crate::state::tests::test_app_state().await
 }
 
@@ -348,7 +354,8 @@ async fn manual_dump_at_the_hold_then_empty_leaves_dump_and_vent_alone() {
     let mut i = 0;
     while test_state(&state) == Some(State::Dumping) && i < 400 {
         let mass = if i % 2 == 0 { 0.02 } else { 0.03 };
-        advance(&state, 100, true, mass, 1.0);
+        let psi = if i % 2 == 0 { 1.0 } else { 1.1 };
+        advance(&state, 100, true, mass, psi);
         observe(&state);
         i += 1;
     }
@@ -518,3 +525,6 @@ async fn a_running_test_blocks_the_mode_switch_and_end_while_the_fill_starts() {
     handle_under_dispatch(&state, &TelemetryCommand::EndFillDumpTest);
     assert_eq!(test_state(&state), Some(State::StartingFill));
 }
+
+#[path = "guard_tests.rs"]
+mod guard_tests;

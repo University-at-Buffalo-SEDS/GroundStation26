@@ -116,6 +116,7 @@ pub fn command_name(cmd: &TelemetryCommand) -> &'static str {
         TelemetryCommand::Turbocharge => "Turbocharge",
         TelemetryCommand::StartFillDumpTest => "StartFillDumpTest",
         TelemetryCommand::OpenDumpForTest => "OpenDumpForTest",
+        TelemetryCommand::FillDumpRequest { request } => request.command_name(),
         TelemetryCommand::EndFillDumpTest => "EndFillDumpTest",
         TelemetryCommand::GroundStationLaunch => "GroundStationLaunch",
         TelemetryCommand::ToggleButtonInterlock => "ToggleButtonInterlock",

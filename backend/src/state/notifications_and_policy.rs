@@ -480,6 +480,7 @@ impl AppState {
         }
         let cmd = match cmd {
             TelemetryCommand::FillWithRecording { .. } => &TelemetryCommand::StartFill,
+            TelemetryCommand::FillDumpRequest { request } => request.plain(),
             other => other,
         };
         if !crate::rrls::is_rrls()

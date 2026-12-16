@@ -34,6 +34,7 @@ fn summary(run: &Run) -> serde_json::Value {
         "id": run.id,
         "started_utc_ms": run.started_utc_ms,
         "operator": run.operator,
+        "dump_operator": run.dump_operator,
         "station_mode": run.mode,
         "target_kg": c.target_kg(),
         "empty_rule": c.rule(),
@@ -98,6 +99,10 @@ fn prompt(run: &Run, now: u64) -> Option<String> {
             "Full and holding. Optionally disconnect the fill lines, then press Open Dump and Vent."
                 .into()
         }
+        State::Dumping | State::AbortedRecording if c.sensor_fault().is_some() => c
+            .sensor_fault()
+            .map(|fault| fault.text())
+            .unwrap_or_default(),
         State::Dumping | State::AbortedRecording if c.drift_prompt() => format!(
             "Pressure zero, mass {:.2} kg: End test?",
             c.last_mass().unwrap_or(f32::NAN)
@@ -138,14 +143,17 @@ pub(super) fn live(run: &Run, now: u64) -> serde_json::Value {
     value["mass_available"] = serde_json::json!(c.mass_available());
     value["pressure_available"] = serde_json::json!(c.pressure_available());
     value["mass_frozen"] = serde_json::json!(c.mass_frozen());
+    value["pressure_frozen"] = serde_json::json!(c.pressure_frozen());
+    value["sensor_fault"] = serde_json::json!(c.sensor_fault().map(|fault| fault.text()));
     value["empty_hold_s"] = serde_json::json!(c.empty_hold_ms(now) / 1000);
     value
 }
 
-/// Newest save number written per test: a slower earlier write never
+/// Newest save number written per record file: a slower earlier write never
 /// replaces a later one (else a finished run could stay non-terminal on disk
-/// and be marked Interrupted at the next start).
-static WRITTEN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> =
+/// and be marked Interrupted at the next start). Keyed by the file's path, so
+/// two data folders (stations in one process, or tests) never mix.
+static WRITTEN: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, u64>>> =
     std::sync::Mutex::new(None);
 static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -160,13 +168,13 @@ pub(super) fn save_async(state: &AppState, (number, record): (u64, serde_json::V
         return;
     };
     let write = move || {
+        let path = root.join(format!("{id}.json"));
         let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         let newest = written.get_or_insert_with(Default::default);
-        if newest.get(&id).is_some_and(|&n| n > number) {
+        if newest.get(&path).is_some_and(|&n| n > number) {
             return;
         }
-        newest.insert(id.clone(), number);
-        let path = root.join(format!("{id}.json"));
+        newest.insert(path.clone(), number);
         let bytes = serde_json::to_vec_pretty(&record).unwrap_or_default();
         if let Err(error) = crate::recording_store::write_atomic(&path, &bytes) {
             log::warn!("fill and dump test record {id} was not saved: {error}");

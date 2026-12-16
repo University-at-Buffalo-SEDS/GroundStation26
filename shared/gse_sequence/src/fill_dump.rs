@@ -42,6 +42,9 @@ pub struct EmptyRule {
     pub pressure_psi: f32,
     /// Both held this long with fresh samples.
     pub hold_ms: u64,
+    /// Mass below this (in the target's sign) is a load-cell fault, never
+    /// empty: a dead or miswired cell can read large negative values.
+    pub fault_mass_kg: f32,
 }
 impl Default for EmptyRule {
     fn default() -> Self {
@@ -49,6 +52,7 @@ impl Default for EmptyRule {
             mass_kg: 0.10,
             pressure_psi: 5.0,
             hold_ms: 10_000,
+            fault_mass_kg: -0.5,
         }
     }
 }
@@ -59,8 +63,13 @@ impl EmptyRule {
             || !self.pressure_psi.is_finite()
             || !(0.0..=50.0).contains(&self.pressure_psi)
             || !(5_000..=120_000).contains(&self.hold_ms)
+            || !self.fault_mass_kg.is_finite()
+            || !(-5.0..=0.0).contains(&self.fault_mass_kg)
         {
-            return Err("Empty rule: mass 0 to 1 kg, pressure 0 to 50 psi, hold 5 to 120 s".into());
+            return Err(
+                "Empty rule: mass 0 to 1 kg, pressure 0 to 50 psi, hold 5 to 120 s, fault mass -5 to 0 kg"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -177,6 +186,38 @@ pub enum Notice {
     Info(String),
 }
 
+/// Why the readings cannot declare empty right now. Holds the state (nothing
+/// is sent) and is shown to the operator.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SensorFault {
+    /// Mass below the rule's fault limit: a load-cell fault, never empty.
+    MassBelowLimit { mass_kg: f32, limit_kg: f32 },
+    /// The mass stayed bit-identical over a whole hold: a dead input.
+    MassFrozen,
+    /// The tank pressure stayed bit-identical over a whole hold: a dead or
+    /// floating transducer, never empty.
+    PressureFrozen,
+}
+impl SensorFault {
+    pub fn text(self) -> String {
+        match self {
+            Self::MassBelowLimit { mass_kg, limit_kg } => format!(
+                "Sensor fault: mass {mass_kg:.2} kg is below the {limit_kg:.2} kg fault limit \
+                 (load cell fault). Empty is not declared; recording continues."
+            ),
+            Self::MassFrozen => "Sensor fault: the mass did not change over the whole hold \
+                 (dead input). Empty is not declared; recording continues."
+                .into(),
+            Self::PressureFrozen => {
+                "Sensor fault: the tank pressure did not change over the whole \
+                 hold (dead or floating transducer). Empty is not declared; recording continues."
+                    .into()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     /// Seconds since the Start.
@@ -257,7 +298,11 @@ pub struct Controller {
     hold_since: Option<u64>,
     hold_min: f32,
     hold_max: f32,
+    hold_pressure_min: f32,
+    hold_pressure_max: f32,
     frozen: bool,
+    pressure_frozen: bool,
+    mass_below_limit: Option<f32>,
     drift_since: Option<u64>,
     drift_prompt: bool,
     mass_available: bool,
@@ -309,7 +354,11 @@ impl Controller {
             hold_since: None,
             hold_min: f32::INFINITY,
             hold_max: f32::NEG_INFINITY,
+            hold_pressure_min: f32::INFINITY,
+            hold_pressure_max: f32::NEG_INFINITY,
             frozen: false,
+            pressure_frozen: false,
+            mass_below_limit: None,
             drift_since: None,
             drift_prompt: false,
             mass_available: false,
@@ -355,6 +404,22 @@ impl Controller {
     }
     pub fn mass_frozen(&self) -> bool {
         self.frozen
+    }
+    pub fn pressure_frozen(&self) -> bool {
+        self.pressure_frozen
+    }
+    /// The sensor fault holding the state now, if any (most severe first).
+    pub fn sensor_fault(&self) -> Option<SensorFault> {
+        if let Some(mass_kg) = self.mass_below_limit {
+            return Some(SensorFault::MassBelowLimit {
+                mass_kg,
+                limit_kg: self.rule.fault_mass_kg,
+            });
+        }
+        if self.frozen {
+            return Some(SensorFault::MassFrozen);
+        }
+        self.pressure_frozen.then_some(SensorFault::PressureFrozen)
     }
     pub fn last_mass(&self) -> Option<f32> {
         self.last_mass
@@ -630,6 +695,25 @@ impl Controller {
             self.drift_since = None;
             return notices;
         };
+        if mass < self.rule.fault_mass_kg {
+            // A large negative mass is a load-cell fault, never empty (with a
+            // floating PT near 0 psi it would otherwise look empty).
+            self.hold_since = None;
+            self.drift_since = None;
+            if self.mass_below_limit.is_none() {
+                notices.push(Notice::Warning(format!(
+                    "Fill and dump test: {}",
+                    SensorFault::MassBelowLimit {
+                        mass_kg: mass,
+                        limit_kg: self.rule.fault_mass_kg,
+                    }
+                    .text()
+                )));
+            }
+            self.mass_below_limit = Some(mass);
+            return notices;
+        }
+        self.mass_below_limit = None;
         let pressure_zero = pressure <= self.rule.pressure_psi;
         let mass_empty = mass <= self.rule.mass_kg;
         // Drift: pressure at zero for a long time while the mass stays up.
@@ -652,18 +736,28 @@ impl Controller {
             self.hold_since = Some(now);
             self.hold_min = mass;
             self.hold_max = mass;
+            self.hold_pressure_min = pressure;
+            self.hold_pressure_max = pressure;
         }
         self.hold_min = self.hold_min.min(mass);
         self.hold_max = self.hold_max.max(mass);
+        self.hold_pressure_min = self.hold_pressure_min.min(pressure);
+        self.hold_pressure_max = self.hold_pressure_max.max(pressure);
         if now - self.hold_since.unwrap_or(now) >= self.rule.hold_ms {
-            if self.hold_min.to_bits() == self.hold_max.to_bits() {
-                // A load cell always shows some noise; an unchanging value
-                // over the whole hold is a dead input, never empty.
-                self.frozen = true;
+            // A load cell and a pressure transducer always show some noise;
+            // an unchanging value over the whole hold is a dead input, never
+            // empty.
+            let mass_frozen = self.hold_min.to_bits() == self.hold_max.to_bits();
+            let pressure_frozen =
+                self.hold_pressure_min.to_bits() == self.hold_pressure_max.to_bits();
+            if mass_frozen || pressure_frozen {
+                self.frozen = mass_frozen;
+                self.pressure_frozen = pressure_frozen;
                 self.hold_since = None;
                 return notices;
             }
             self.frozen = false;
+            self.pressure_frozen = false;
             self.reason = Some("Mass and pressure held inside the empty rule".into());
             self.enter(State::Empty, now);
             notices.push(Notice::Info(

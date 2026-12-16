@@ -26,11 +26,83 @@ pub(crate) struct StartAuthority {
     pub principal: crate::auth::AuthPrincipal,
 }
 
+/// Which test control an admitted request is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestKind {
+    Start,
+    OpenDump,
+}
+/// An admitted Start or Open Dump and Vent request, bound to that request's
+/// own operator ([`TelemetryCommand::FillDumpRequest`]). Each request carries
+/// its own identity to the command worker: nothing is staged beforehand, so
+/// a refused request leaves nothing behind and two operators never mix.
+pub(crate) struct Request {
+    pub kind: RequestKind,
+    pub authority: StartAuthority,
+}
+impl std::fmt::Debug for Request {
+    // Never prints the bearer token.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("kind", &self.kind)
+            .field("operator", &self.authority.principal.username)
+            .finish_non_exhaustive()
+    }
+}
+impl Request {
+    pub(crate) fn command_name(&self) -> &'static str {
+        match self.kind {
+            RequestKind::Start => START,
+            RequestKind::OpenDump => OPEN_DUMP,
+        }
+    }
+    pub(crate) fn plain(&self) -> &'static TelemetryCommand {
+        match self.kind {
+            RequestKind::Start => &TelemetryCommand::StartFillDumpTest,
+            RequestKind::OpenDump => &TelemetryCommand::OpenDumpForTest,
+        }
+    }
+}
+/// The permission each test control needs besides its own name: Start
+/// begins the existing fill (StartFill), Open Dump and Vent runs Cancel fill
+/// (CancelFill), each with the same allow-list as those controls.
+pub(crate) fn required_permission(cmd: &TelemetryCommand) -> Option<&'static str> {
+    match cmd {
+        TelemetryCommand::StartFillDumpTest => Some("StartFill"),
+        TelemetryCommand::OpenDumpForTest => Some("CancelFill"),
+        _ => None,
+    }
+}
+/// Binds an admitted Start or Open Dump and Vent to its own request's
+/// operator, just before it is queued. Every other command is unchanged.
+pub(crate) fn bind_request(
+    cmd: TelemetryCommand,
+    token: Option<String>,
+    principal: &crate::auth::AuthPrincipal,
+) -> TelemetryCommand {
+    let kind = match cmd {
+        TelemetryCommand::StartFillDumpTest => RequestKind::Start,
+        TelemetryCommand::OpenDumpForTest => RequestKind::OpenDump,
+        other => return other,
+    };
+    TelemetryCommand::FillDumpRequest {
+        request: Arc::new(Request {
+            kind,
+            authority: StartAuthority {
+                token,
+                principal: principal.clone(),
+            },
+        }),
+    }
+}
+
 pub(crate) struct Run {
     pub(super) controller: Controller,
     pub(super) id: String,
     pub(super) started_utc_ms: i64,
     pub(super) operator: Option<String>,
+    /// Who pressed Open Dump and Vent (that request's own operator).
+    pub(super) dump_operator: Option<String>,
     pub(super) mode: String,
     pub(super) authority: Option<StartAuthority>,
     pub(super) fill_spawned: bool,
@@ -46,9 +118,6 @@ impl Run {
 #[derive(Default)]
 pub(crate) struct Session {
     pub(super) run: Option<Run>,
-    /// Set by the HTTP Start just before its command is queued; taken by the
-    /// accepted Start. Never used for anything but that Start's fill.
-    pending: Option<StartAuthority>,
 }
 impl Session {
     /// A test owns the fill: its completion must not record Armed.
@@ -60,6 +129,8 @@ impl Session {
             )
         })
     }
+    /// A test is running (any non-final state). While it is, no other GSE
+    /// sequence may start and nothing may record the Armed milestone.
     pub(crate) fn active(&self) -> bool {
         self.run
             .as_ref()
@@ -68,6 +139,44 @@ impl Session {
     fn state(&self) -> Option<State> {
         self.run.as_ref().map(|run| run.controller.state())
     }
+}
+
+/// The refusal reason of every GSE sequence the running test does not own.
+pub(crate) const RUNNING_REFUSAL: &str =
+    "Fill and dump test running: other GSE sequences are refused until the test ends";
+
+/// Why the running test refuses `name` (a command or sequence name). The
+/// test's own fill (its start, Pause and Resume), Cancel fill, End test, Open
+/// Dump and Vent, ABORT and manual valve controls are never refused here;
+/// every sequence that would move valves or record Armed is.
+pub(crate) fn sequence_refusal(session: &Session, name: &str) -> Option<&'static str> {
+    let state = session.state().filter(|state| !state.terminal())?;
+    let refused = match name {
+        "ValveSelfTest"
+        | "NitrogenTest"
+        | "Turbocharge"
+        | "AutoColdFlow"
+        | "ContinueFillSequence" => true,
+        // The test's own fill begins in Starting fill; Pause and Resume of it
+        // (and a top-off from the hold) stay with the test. After Open Dump
+        // or an ABORT, a fill is no longer the test's: it would complete
+        // with all valves closed and record Armed.
+        "StartFill" => !matches!(
+            state,
+            State::StartingFill | State::Filling | State::HoldFull
+        ),
+        _ => false,
+    };
+    refused.then_some(RUNNING_REFUSAL)
+}
+/// Like [`sequence_refusal`] for the controls shown to the operator: the
+/// operator's own Start fill is also disabled while the test starts its fill.
+fn control_refusal(session: &Session, name: &str) -> Option<&'static str> {
+    sequence_refusal(session, name).or_else(|| {
+        (name == "StartFill"
+            && matches!(session.state(), Some(State::Closing | State::StartingFill)))
+        .then_some(RUNNING_REFUSAL)
+    })
 }
 
 /// Test fire, testing and HITL only (never the normal mode).
@@ -133,13 +242,15 @@ fn utc_text(utc_ms: i64, separator: &str) -> String {
     )
 }
 
-/// The empty rule from the station parameters (defaults 0.10 kg, 5 psi, 10 s).
+/// The empty rule from the station parameters (defaults 0.10 kg, 5 psi, 10 s,
+/// fault below -0.5 kg).
 pub(crate) fn empty_rule() -> EmptyRule {
     let values = crate::station_parameters::current();
     EmptyRule {
         mass_kg: values.get(crate::station_parameters::FILL_DUMP_EMPTY_MASS_KG) as f32,
         pressure_psi: values.get(crate::station_parameters::FILL_DUMP_EMPTY_PRESSURE_PSI) as f32,
         hold_ms: (values.get(crate::station_parameters::FILL_DUMP_EMPTY_HOLD_S) * 1000.0) as u64,
+        fault_mass_kg: values.get(crate::station_parameters::FILL_DUMP_FAULT_MASS_KG) as f32,
     }
 }
 
@@ -202,6 +313,10 @@ pub(super) fn start_refusal(rt: &Runtime, start_fill: bool, abort: bool) -> Opti
 
 /// `Some(allowed)` for the test's own commands, None for every other command.
 pub(super) fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
+    let cmd = match cmd {
+        TelemetryCommand::FillDumpRequest { request } => request.plain(),
+        other => other,
+    };
     Some(match cmd {
         TelemetryCommand::StartFillDumpTest => {
             let start_fill = super::command_allowed(state, &TelemetryCommand::StartFill)
@@ -223,7 +338,11 @@ pub(super) fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Optio
                 .as_ref()
                 .is_some_and(|run| run.controller.end_refusal(engine_view(&rt)).is_none())
         }
-        _ => return None,
+        other => {
+            let rt = state.gse.lock().unwrap();
+            return sequence_refusal(&rt.fill_dump, crate::sequences::command_name(other))
+                .map(|_| false);
+        }
     })
 }
 
@@ -270,6 +389,16 @@ fn control_reasons(state: &AppState) -> [(&'static str, Option<String>); 3] {
 
 /// Adds the three test controls (only in the modes that run the test).
 pub(super) fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
+    {
+        let rt = state.gse.lock().unwrap();
+        for control in &mut policy.controls {
+            if let Some(reason) = control_refusal(&rt.fill_dump, &control.cmd) {
+                control.enabled = false;
+                control.disabled_reason = Some(reason.into());
+                control.blink = BlinkMode::None;
+            }
+        }
+    }
     policy
         .controls
         .retain(|c| !COMMANDS.contains(&c.cmd.as_str()));
@@ -319,28 +448,32 @@ pub(super) fn retract_offered(state: &AppState, rt: &Runtime, input: Inputs) -> 
             .is_some_and(|m| rt.engine.config.launch_mass_ready(m.value, target))
 }
 
-/// Called by the HTTP Start after authorization, just before queueing.
-pub(crate) fn stage_authority(
-    state: &AppState,
-    token: Option<String>,
-    principal: &crate::auth::AuthPrincipal,
-) {
-    state.gse.lock().unwrap().fill_dump.pending = Some(StartAuthority {
-        token,
-        principal: principal.clone(),
-    });
-}
-
 /// Handles the three test commands inside the command worker (DISPATCH held).
 /// True when `cmd` was one of them.
 pub(super) fn handle_under_dispatch(state: &Arc<AppState>, cmd: &TelemetryCommand) -> bool {
     match cmd {
+        TelemetryCommand::FillDumpRequest { request } => {
+            let authority = StartAuthority {
+                token: request.authority.token.clone(),
+                principal: request.authority.principal.clone(),
+            };
+            match request.kind {
+                RequestKind::Start => start_under_dispatch(state, Some(authority)),
+                RequestKind::OpenDump => {
+                    open_dump_under_dispatch(state, authority.principal.username)
+                }
+            }
+            true
+        }
+        // Not bound to an admitted request's operator: refused, nothing sent.
         TelemetryCommand::StartFillDumpTest => {
-            start_under_dispatch(state);
+            start_under_dispatch(state, None);
             true
         }
         TelemetryCommand::OpenDumpForTest => {
-            open_dump_under_dispatch(state);
+            state.add_temporary_notification(
+                "Open Dump and Vent refused: the operator's request was not current; press it again",
+            );
             true
         }
         TelemetryCommand::EndFillDumpTest => {
@@ -363,11 +496,21 @@ pub(super) fn handle_under_dispatch(state: &Arc<AppState>, cmd: &TelemetryComman
             after_change(state);
             true
         }
-        _ => false,
+        other => {
+            // Checked again under DISPATCH: a sequence admitted just before
+            // the test started is refused here, before it can act.
+            let name = crate::sequences::command_name(other);
+            let refused = sequence_refusal(&state.gse.lock().unwrap().fill_dump, name);
+            if let Some(reason) = refused {
+                state.add_temporary_notification(format!("{name} refused: {reason}"));
+                return true;
+            }
+            false
+        }
     }
 }
 
-fn start_under_dispatch(state: &Arc<AppState>) {
+fn start_under_dispatch(state: &Arc<AppState>, authority: Option<StartAuthority>) {
     let start_fill = super::command_allowed(state, &TelemetryCommand::StartFill).unwrap_or(true)
         && !fill_resume_awaits_retirement(state);
     let abort = state.abort_indicator_latched();
@@ -375,7 +518,6 @@ fn start_under_dispatch(state: &Arc<AppState>) {
     let utc = crate::telemetry_task::get_current_timestamp_ms() as i64;
     let started = {
         let mut rt = state.gse.lock().unwrap();
-        let authority = rt.fill_dump.pending.take();
         if let Some(reason) = start_refusal(&rt, start_fill, abort) {
             Err(reason)
         } else if authority.is_none() {
@@ -392,6 +534,7 @@ fn start_under_dispatch(state: &Arc<AppState>) {
                         id: run_id(utc),
                         started_utc_ms: utc,
                         operator: operator.clone(),
+                        dump_operator: None,
                         mode: crate::station_mode_switch::mode_id(crate::runtime_mode::current())
                             .to_owned(),
                         authority,
@@ -439,7 +582,7 @@ fn start_under_dispatch(state: &Arc<AppState>) {
     }
 }
 
-fn open_dump_under_dispatch(state: &Arc<AppState>) {
+fn open_dump_under_dispatch(state: &Arc<AppState>, operator: Option<String>) {
     let refusal = state
         .gse
         .lock()
@@ -464,7 +607,9 @@ fn open_dump_under_dispatch(state: &Arc<AppState>) {
     if let Some(run) = rt.fill_dump.run.as_mut()
         && relieving
     {
-        let _ = run.controller.open_dump(now);
+        if run.controller.open_dump(now).is_ok() {
+            run.dump_operator = operator;
+        }
         drop(rt);
         state.add_notification("Fill and dump test: Dump and Vent opening; recording to empty");
     } else {

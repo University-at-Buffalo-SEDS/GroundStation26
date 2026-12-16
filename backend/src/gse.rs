@@ -343,10 +343,10 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
                     "Fill mass settled within tolerance; all valves confirmed closed",
                 );
                 rt.engine.status.valves = completion_valve_snapshot(input);
-                // A fill and dump test never arms: its fill records no fill
-                // target, so the Armed milestone is not reached.
-                let test_owns_fill = rt.fill_dump.owns_fill();
-                if test_owns_fill {
+                // A fill and dump test never arms: while one runs, a fill
+                // records no fill target, so the Armed milestone is not reached.
+                let test_owns_fill = rt.fill_dump.active();
+                if rt.fill_dump.owns_fill() {
                     fill_dump::fill_completed(&mut rt, input.now_ms, target);
                 }
                 if !hitl {

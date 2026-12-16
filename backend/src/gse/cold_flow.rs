@@ -652,7 +652,7 @@ pub(super) fn status(state: &AppState) -> Status {
     let simulation = crate::simulation_clock_ms();
     let policy = state.action_policy_snapshot();
     let ticket = LaunchAdmission::capture(state);
-    let (target, ceiling, source, busy, ready, phase, key, owned) = {
+    let (target, ceiling, source, busy, ready, phase, key, owned, fill_dump) = {
         let rt = state.gse.lock().unwrap();
         let ready = crate::runtime_mode::is_hitl()
             || (rt.operational.startup_configured
@@ -677,10 +677,13 @@ pub(super) fn status(state: &AppState) -> Status {
                 .map(|s| s.controller.observation().phase),
             rt.cold_flow.as_ref().map(|s| s.key.clone()),
             runtime_active(&rt),
+            super::fill_dump::sequence_refusal(&rt.fill_dump, "AutoColdFlow"),
         )
     };
     let reason = if !owned && crate::sequence_access::disabled_command(state, "AutoColdFlow") {
         crate::sequence_access::DISABLED_REASON
+    } else if let Some(reason) = fill_dump.filter(|_| !owned) {
+        reason
     } else if owned || busy {
         "Another ground sequence owns the valves"
     } else if target.is_none() {
@@ -777,6 +780,9 @@ fn recording_preflight(
         ));
     }
     let rt = state.gse.lock().unwrap();
+    if let Some(reason) = super::fill_dump::sequence_refusal(&rt.fill_dump, "AutoColdFlow") {
+        return Err(PreparationError::Invalid(reason));
+    }
     if (rt.engine.active() && !hold_handoff(&rt))
         || runtime_active(&rt)
         || rt.fill_trim.is_some()
@@ -933,6 +939,10 @@ async fn start(
                 ));
             }
             let mut rt = state.gse.lock().unwrap();
+            if let Some(reason) = super::fill_dump::sequence_refusal(&rt.fill_dump, "AutoColdFlow")
+            {
+                return Err(PreparationError::Invalid(reason));
+            }
             if (rt.engine.active() && !hold_handoff(&rt))
                 || runtime_active(&rt)
                 || rt.fill_trim.is_some()

@@ -1287,7 +1287,9 @@ New command names are `StartFill`, `PauseFill`, `CancelFill`, `ValveSelfTest`, a
 `OpenDumpForTest` and `EndFillDumpTest`: the
 [fill and dump test](../backend/fill-dump-test.md), whose live state is
 `fill_dump_test` in `/api/gse/status` and whose results are served at
-`GET /api/gse/fill-dump-tests[/{id}]`); use existing action policy and command permissions, never direct
+`GET /api/gse/fill-dump-tests[/{id}]`; while a test runs, the other GSE sequence controls
+carry the disabled reason "Fill and dump test running: ...", and a dump-phase sensor fault is
+`fill_dump_test.sensor_fault` and the `prompt`); use existing action policy and command permissions, never direct
 browser valve sequencing. Action layout entries accept an optional `group` string.
 See [sequence behavior and limits](../backend/gse-sequences.md).
 # Prelaunch model selection

@@ -204,18 +204,6 @@ pub(super) async fn send_command_inner(
     if let Some(intent) = safe_manual {
         return crate::operator_queue::safe_manual::dispatch(state, &principal, intent, None).await;
     }
-    if matches!(cmd, TelemetryCommand::StartFillDumpTest) {
-        // The test begins the existing fill with this operator's authority, so
-        // Start also needs the StartFill permission.
-        if !principal.allows_command_name("StartFill") {
-            return (StatusCode::FORBIDDEN, "permission denied".into());
-        }
-        crate::gse::fill_dump::stage_authority(
-            &state,
-            bearer_token_from_headers(&headers).map(str::to_owned),
-            &principal,
-        );
-    }
     let cmd = if let Some(captured) = fill_origin {
         let weak = Arc::downgrade(&state);
         let authority = crate::fill_recording::Authority::Session {
@@ -244,6 +232,7 @@ pub(super) async fn send_command_inner(
             plumbing_origin,
             launch_revision,
             recovery_origin,
+            bearer_token: bearer_token_from_headers(&headers).map(str::to_owned),
         },
     )
     .await
@@ -371,6 +360,7 @@ pub(super) async fn dispatch_command(
                 plumbing_origin,
                 launch_revision,
                 recovery_origin: None,
+                bearer_token: None,
             },
         ))
         .await
@@ -381,6 +371,9 @@ pub(super) struct CommandDispatchOrigins {
     pub(super) plumbing_origin: Option<crate::actuator_plumbing::MotionOrigin>,
     pub(super) launch_revision: Option<u64>,
     pub(super) recovery_origin: Option<crate::operator_queue::manual_origin::Origin>,
+    /// The request's own bearer token: a fill and dump test Start begins the
+    /// existing fill with it.
+    pub(super) bearer_token: Option<String>,
 }
 pub(super) async fn dispatch_command_inner(
     state: Arc<AppState>,
@@ -394,12 +387,27 @@ pub(super) async fn dispatch_command_inner(
         plumbing_origin,
         launch_revision,
         mut recovery_origin,
+        bearer_token,
     } = origins;
     let cmd_name = command_name(&cmd);
     if !principal.allows_command_name(cmd_name) {
         emit_warning(
             &state,
             format!("Rejected software command {cmd:?}: session is not allowed to send {cmd_name}"),
+        );
+        return (StatusCode::FORBIDDEN, "command not allowed".into());
+    }
+    // The fill and dump test's Start begins the existing fill and its Open
+    // Dump and Vent runs Cancel fill: each also needs that control's
+    // permission (the same allow-list).
+    if let Some(required) = crate::gse::fill_dump::required_permission(&cmd)
+        && !principal.allows_command_name(required)
+    {
+        emit_warning(
+            &state,
+            format!(
+                "Rejected software command {cmd_name}: session is not allowed to send {required}"
+            ),
         );
         return (StatusCode::FORBIDDEN, "command not allowed".into());
     }
@@ -656,6 +664,9 @@ pub(super) async fn dispatch_command_inner(
     if matches!(cmd, TelemetryCommand::StartFill) {
         return crate::fill_recording::http_result(Err(crate::fill_recording::Error::Stale));
     }
+    // Admitted: a fill and dump test Start or Open Dump and Vent carries this
+    // request's own operator to the worker (nothing is staged beforehand).
+    let cmd = crate::gse::fill_dump::bind_request(cmd, bearer_token, &principal);
     if let Some(permit) = permit {
         permit.send(TelemetryCommand::QueuedOperator {
             launch_hold,

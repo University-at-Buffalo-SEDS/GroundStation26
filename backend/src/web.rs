@@ -403,6 +403,9 @@ pub(crate) mod command_dispatch_tests;
 pub(crate) mod clock_worker_tests;
 
 #[cfg(test)]
+mod fill_dump_permission_tests;
+
+#[cfg(test)]
 mod notification_delivery_tests;
 
 #[cfg(test)]

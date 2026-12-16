@@ -35,7 +35,25 @@ link-loss rules, the 4-9 kg Launch window, and the HITL warnings. Launch is
 not changed. The test **never arms**: while it owns the fill, the fill's
 completion records no fill target, so the Armed milestone is never reached and
 the existing launch gate keeps refusing Launch (in HITL, Launch is refused
-during the hold by the existing "a GSE sequence is running" rule).
+during the hold by the existing "a GSE sequence is running" rule). Nothing
+records the Armed milestone while a test runs, in any state.
+
+## Other sequences while a test runs
+
+While a test is in any non-final state (Closing, Starting fill, Filling,
+Holding full, Dumping, Aborted: recording) the station refuses every GSE
+sequence the test does not own, with the reason "Fill and dump test running:
+other GSE sequences are refused until the test ends": Valve self-test,
+Nitrogen test, Turbocharge, Auto Cold Flow and the guided fill's Continue.
+Start fill is refused in Closing, Dumping and Aborted: recording (after the
+dump or an ABORT a fill is no longer the test's; it would complete with all
+valves closed). In Starting fill, Filling and Holding full a fill is the
+test's own (its start, Pause and Resume, a top-up); the operator's Start fill
+button is shown disabled while the test starts its fill. The refusal is
+checked at admission, in the action policy (the disabled reason) and again in
+the command worker. Always available: Pause fill, Cancel fill, End test, Open
+Dump and Vent, ABORT, and the manual valve controls (the operator's explicit
+choice, logged).
 
 ## States
 
@@ -69,8 +87,14 @@ and no gap above 500 ms between samples):
 Defaults 0.10 kg, 5 psi, 10 s: station parameters `fill_dump_empty_mass_kg`,
 `fill_dump_empty_pressure_psi`, `fill_dump_empty_hold_s`
 ([station parameters](station-parameters.md)). Stale, missing or invalid
-readings show "unavailable" and never count. A mass value that does not change
-at all over the whole hold is treated as a dead input and never counts.
+readings show "unavailable" and never count. A mass or a pressure value that
+does not change at all over the whole hold is treated as a dead input and
+never counts. A mass below the fault limit (station parameter
+`fill_dump_fault_mass_kg`, default -0.5 kg) is a load-cell fault, never empty
+(a dead cell at -3 kg with the floating VB PT near 0 psi would otherwise look
+empty). A fault holds the state, nothing is sent, and the card shows the
+reason (`sensor_fault`); a fresh hold starts once the readings are plausible
+again. If the PT really reads a constant value at empty, End test ends the run.
 Pressure at zero for 2 minutes while the mass stays above the threshold shows
 "Pressure zero, mass X kg: End test?" and the operator decides.
 
@@ -95,6 +119,7 @@ Pressure at zero for 2 minutes while the mass stays above the threshold shows
 while a run exists: `id`, `state`, `state_label`, `prompt`, `warning`,
 `target_kg`, `mass_now_kg`, `pressure_now_psi`, `mass_available`,
 `pressure_available`, `drift_prompt`, `empty_hold_s`, `state_elapsed_s`,
+`mass_frozen`, `pressure_frozen`, `sensor_fault` (the reason text, or null),
 `dump_open`, `vent_open`, `times_utc_ms`, `durations_s`, `mass_kg`,
 `pressure_psi`, `fill_rate_kg_s`, `dump_rate_kg_s`, `reason`, `dump_by`).
 
@@ -108,7 +133,8 @@ result cards).
 (`recording_id`, `recording_url`, `capture_status`, `board_files`
 `[{board, file, rows, bytes, url}]`, `daq` job status).
 
-Result fields: `id`, `started_utc_ms`, `operator`, `station_mode`,
+Result fields: `id`, `started_utc_ms`, `operator`, `dump_operator` (who
+pressed Open Dump and Vent), `station_mode`,
 `target_kg`, `empty_rule`, `state`, `state_label`, `terminal`, `reason`,
 `dump_by` (`operator`, `cancel`, `manual_dump`, `fill_fault`),
 `aborted_from`, `times_utc_ms` (`closed`, `fill_started`, `full`, `dump`,
@@ -122,6 +148,11 @@ for every capture), `dump_rate_kg_s`, `warnings`, `capture`, `daq_file`.
 ## Permissions
 
 `SendCommands` plus the command names in the account's allow list. Start also
-needs `StartFill` (it begins the fill with the operator's authority).
+needs `StartFill` (it begins the fill with the operator's authority) and Open
+Dump and Vent also needs `CancelFill` (it runs Cancel fill), each with the same
+allow-list as that control. Each admitted Start or Open Dump and Vent carries
+its own request's operator and token to the command worker; nothing is staged
+before admission, so a refused request leaves nothing behind and two
+operators never mix.
 "Launch sequence only" disables Start; the proximity lock gates Start like
 Start fill (Open Dump and Vent and End test are never gated).

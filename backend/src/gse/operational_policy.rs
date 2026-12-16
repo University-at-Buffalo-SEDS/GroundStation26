@@ -242,8 +242,8 @@ pub(super) fn complete_operational_milestones(
     } else if previous == Phase::PauseSetup
         && phase == Phase::Paused
         && rt.engine.failure().is_none()
-        // A fill and dump test never records the Armed milestone.
-        && !rt.fill_dump.owns_fill()
+        // Nothing records the Armed milestone while a fill and dump test runs.
+        && !rt.fill_dump.active()
         && rt.operational.target_reached.is_some_and(|target| {
             rt.fresh_mass(rt.now())
                 .is_some_and(|mass| fill_mass_in_band(&rt.engine.config, mass.value, target))
