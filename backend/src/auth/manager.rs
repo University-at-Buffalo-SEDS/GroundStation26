@@ -7,6 +7,7 @@ impl AuthManager {
         Self {
             path,
             last_cleanup_ms: Arc::default(),
+            session_changes: Arc::default(),
         }
     }
 
@@ -36,6 +37,7 @@ impl AuthManager {
             .lock()
             .map_err(|_| "Account update lock unavailable")?;
         let mut config = self.load_users_file()?;
+        let previous = session_changes::access_snapshot(&config);
         let result = update(&mut config)?;
         let parent = self.path.parent().ok_or("Missing accounts directory")?;
         let temporary = parent.join(format!(
@@ -64,6 +66,8 @@ impl AuthManager {
             let _ = std::fs::remove_file(&temporary);
         }
         save?;
+        self.session_changes
+            .publish(&previous, &session_changes::access_snapshot(&config));
         Ok(result)
     }
 

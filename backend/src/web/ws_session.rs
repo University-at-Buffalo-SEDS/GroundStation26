@@ -2,6 +2,20 @@
 
 use super::*;
 
+async fn next_session_hint(
+    subscription: &mut Option<tokio::sync::watch::Receiver<()>>,
+) -> Option<String> {
+    let Some(receiver) = subscription else {
+        return std::future::pending().await;
+    };
+    receiver.changed().await.ok()?;
+    serde_json::to_string(&WsOutMsg::SessionChanged).ok()
+}
+
+#[cfg(test)]
+#[path = "session_hint_tests.rs"]
+mod session_hint_tests;
+
 pub(super) async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -26,6 +40,7 @@ pub(super) async fn handle_ws(
     let mut alert_ack_rx = state.alert_ack_tx.subscribe();
     let mut disconnection_notes_rx = state.disconnection_notes_tx.subscribe();
     let mut alert_reviews_rx = state.alert_reviews_tx.subscribe();
+    let mut session_changes = state.auth.subscribe_session_changes(&principal);
     let mut alert_conditions_rx = state.alert_conditions.tx.subscribe();
     let mut mission_phase_rx = crate::mission_phase::subscribe();
     let mut flight_maxima_rx = crate::flight_maxima::subscribe();
@@ -385,6 +400,10 @@ pub(super) async fn handle_ws(
                 recv=alert_conditions_rx.recv()=>{
                     let snapshot=match recv {Ok(snapshot)=>snapshot,Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>state_for_send.alert_conditions.display_snapshot(),Err(tokio::sync::broadcast::error::RecvError::Closed)=>break};
                     if ws_out_tx.send(serde_json::to_string(&WsOutMsg::AlertConditions(snapshot)).unwrap()).await.is_err(){break;}
+                }
+                hint = next_session_hint(&mut session_changes) => {
+                    let Some(text) = hint else { break; };
+                    if ws_out_tx.send(text).await.is_err() { break; }
                 }
                 notification = disconnection_notes_rx.recv() => {
                     if matches!(notification, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }

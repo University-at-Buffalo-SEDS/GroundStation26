@@ -29,6 +29,8 @@ pub enum WsOutMsg {
     DisconnectionNotesChanged,
     /// A shared alert occurrence review was recorded: reread `GET /api/alerts/reviews`.
     AlertReviewsChanged,
+    /// Re-read the authorized session for this connection.
+    SessionChanged,
     BoardAbort(crate::board_abort::Snapshot),
     BoardStatus(BoardStatusMsg),
     NetworkTopology(NetworkTopologyMsg),

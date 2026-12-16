@@ -46,6 +46,16 @@ action endpoint still refuses the account. Accounts with command permission
 entry is stamped with the signed-in user). The session reports it as
 `can_edit_simulator_settings` (`GET /api/auth/session`).
 
+## Refreshing a signed-in app
+
+When an administrator saves a change to an account’s access in the station,
+the affected signed-in apps receive `{"ty":"SessionChanged"}` and can check
+their current access with `GET /api/auth/session`. For example, a newly granted
+checklist permission appears after that check. The same check runs periodically
+in case a notification was missed. A hint carries no identity or permissions.
+Changes made outside the running service rely on that periodic check or a
+reconnection. See [Signed-in session updates](backend-contract.md#signed-in-session-updates).
+
 ## Terminal management over SSH
 
 No graphical desktop or Tk installation is needed:

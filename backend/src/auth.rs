@@ -77,6 +77,7 @@ macro_rules! permission_set {
 }
 
 mod manager;
+mod session_changes;
 mod upload_tokens;
 mod users;
 #[cfg(test)]
@@ -524,4 +525,5 @@ struct PendingLoginChallenge {
 pub struct AuthManager {
     path: PathBuf,
     last_cleanup_ms: Arc<AtomicI64>,
+    session_changes: Arc<session_changes::SessionChanges>,
 }

@@ -349,6 +349,17 @@ calibration file and its backups. They are excluded from calibration HTTP
 responses, WebSocket updates, mission documents and recording metadata.
 An unrelated editor write cannot replace the station's saved archive.
 
+## Signed-in session updates
+
+After the station saves a change to a named account’s roles, permissions, scoped
+access, or enabled state, its connected app sessions receive `{"ty":"SessionChanged"}`.
+Removing the account also signals its existing app sessions. The hint has no payload.
+Only ordinary signed-in sessions, including remembered sessions, for the affected
+account subscribe. Anonymous clients, watches and other scoped credentials do not
+receive it. An unchanged edit or a failed save sends no hint. Multiple edits can
+coalesce before delivery. A client rereads `GET /api/auth/session` using its current
+station and login. Periodic refresh and reconnection cover missed hints.
+
 ## Disconnected boards
 
 `GET /api/alerts/disconnections` requires viewing permission. It returns `can_acknowledge` for the caller and one row per currently observed board disconnection. A row contains `source`, the station's display `label`, the condition's `authority` and `occurrence_id`, `raised_at_ms`, `message`, `connected: false` and `acknowledgement`. For example, a successful acknowledgement is `{"acknowledged_by":"example-admin","acknowledged_at_ms":12000}`. The acknowledgement is null until an administrator records it. A note counts only in the station run (snapshot `authority`) it was made in: after a station restart a restored outage row has `acknowledgement: null` and alerts until an administrator records it again, and `earlier_acknowledgement` carries the latest note from an earlier run as history only (null if none). Notes saved before runs were recorded count only for the run that raised the occurrence.
