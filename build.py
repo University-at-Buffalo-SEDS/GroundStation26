@@ -19,6 +19,7 @@ from subprocess import DEVNULL
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
+import build_end  # noqa: E402
 import station_view  # noqa: E402
 from build_usage import USAGE  # noqa: E402
 from buildview import events, tools  # noqa: E402
@@ -1238,7 +1239,8 @@ def main() -> None:
     log_file_arg: Optional[str] = None
     frontend_only_platform: Optional[str] = None
 
-    raw_args = [a.strip() for a in sys.argv[1:]]
+    # --yes / --non-interactive: never wait for Enter at the end (scripts/build_end.py).
+    raw_args = build_end.take_arguments([a.strip() for a in sys.argv[1:]])
     if any(a in {"-h", "--help", "help"} for a in raw_args):
         print_usage(0)
     # Before lowercasing: a password in the host is case-sensitive. The
@@ -1380,12 +1382,19 @@ def main() -> None:
         return _after(flightforge)
 
     def report():
+        build_end.started()
         return _flightforge_report(ff_result)
 
+    @contextmanager
     def view(*names: str):
+        build_end.started()
         kind = _flightforge_install().build_kind(flightforge_pi, remote) if flightforge_shown else "native"
-        return station_view.open_view(repo_root, list(names), plain=plain_view, debug=debug_mode,
-                                      max_size=max_size_mode, existing=use_existing, flightforge=kind)
+        with station_view.open_view(repo_root, list(names), plain=plain_view, debug=debug_mode,
+                                    max_size=max_size_mode, existing=use_existing, flightforge=kind) as session:
+            yield session
+        if "backend" in names and getattr(session, "folder", None):
+            # The view's summary ended with station_view.RESTART.
+            build_end.note("RESTART STILL NEEDED")
 
     if flightforge_only:
         with report():
@@ -1573,6 +1582,9 @@ def _flightforge_report(result: dict):
         block = ff.not_installed_block(result.get("outcome"), result.get("log"), color=color)
         if block:
             print("\n" + block, flush=True)
+            outcome = result.get("outcome")
+            if outcome is None or outcome.state != ff.SKIPPED:  # asked-for skips are no news
+                build_end.note("FlightForge NOT installed")
 
     try:
         yield
@@ -1724,19 +1736,33 @@ def _build_both(session, repo_root: Path, frontend_args: tuple, backend_args: li
         sys.exit(backend_proc.exitcode or 1)
 
 
-if __name__ == "__main__":
+def _run_main() -> int:
+    """main() and its exit code, the known failures explained."""
     try:
         main()
-    except KeyboardInterrupt:
-        print("\nBuild interrupted.", file=sys.stderr)
-        sys.exit(INTERRUPTED_EXIT_CODE)
+    except SystemExit as stop:
+        if stop.code is None or isinstance(stop.code, int):
+            return stop.code or 0
+        print(stop.code, file=sys.stderr)
+        return 1
     except FileNotFoundError as e:
         missing = e.filename or "<unknown>"
         print("\nError: build failed because a required tool/file is missing.", file=sys.stderr)
         print(f"  Missing: {missing}", file=sys.stderr)
-        sys.exit(127)
+        return 127
     except subprocess.CalledProcessError as e:
         print("\nError: build command failed.", file=sys.stderr)
         print(f"  Command : {' '.join(str(x) for x in e.cmd)}", file=sys.stderr)
         print(f"  Exit    : {e.returncode}", file=sys.stderr)
-        sys.exit(e.returncode)
+        return e.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        exit_code = _run_main()
+    except KeyboardInterrupt:
+        print("\nBuild interrupted.", file=sys.stderr)
+        sys.exit(INTERRUPTED_EXIT_CODE)
+    # After a failure or a note worth reading, the summary stays until Enter (not without a terminal).
+    sys.exit(build_end.finish(exit_code))

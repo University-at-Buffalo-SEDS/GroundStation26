@@ -38,6 +38,15 @@ the backend was built, that **a restart is still needed**: a running station
 keeps the old program. On failure: the failed step, the error output and the
 path of the full log. If one build fails, the other one still finishes first.
 
+**The summary stays until Enter** when something in it is worth reading: a failed build (any
+part), `FlightForge NOT installed` (not when it was skipped on purpose with `no_flightforge` or
+`GS26_FLIGHTFORGE=off`) or `RESTART STILL NEEDED`. build.py then asks `... press Enter to close`
+below the summary and exits with the same code once Enter is pressed (non-zero after a failure,
+0 after a warning). A build with nothing to read, and argument errors, exit at once as before. It
+never waits without a terminal on both standard input and output, with `--yes` (`-y`) or
+`--non-interactive`, with `CI` set (anything but `0`/`false`) or with `GS26_BUILD_NO_WAIT=1`:
+automation gets the same summary and exit code immediately (`scripts/build_end.py`).
+
 ## Plain output
 
 Without a terminal (CI, a pipe, systemd), with `--plain`, with `NO_COLOR` set or

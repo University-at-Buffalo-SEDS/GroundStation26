@@ -59,7 +59,7 @@ class VideoTranscoderBuildTests(unittest.TestCase):
             shutil.copyfile(build.__file__, script)
             # build.py loads these helpers from scripts/ at start.
             (root / "scripts").mkdir()
-            for name in ("remote_build.py", "station_view.py", "build_usage.py"):
+            for name in ("remote_build.py", "station_view.py", "build_usage.py", "build_end.py"):
                 shutil.copyfile(Path(build.__file__).resolve().parent / "scripts" / name, root / "scripts" / name)
             shutil.copytree(Path(build.__file__).resolve().parent / "scripts/buildview", root / "scripts/buildview")
             helper = root / "video_transcoder"

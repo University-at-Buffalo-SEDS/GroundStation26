@@ -12,6 +12,9 @@ Usage:
   ./build.py --plain                 # plain lines instead of the live progress view (as without a terminal)
   ./build.py plain                   # docker only: pass --progress plain
   ./build.py log=build.log           # tee command output into a log file
+  ./build.py --yes|--non-interactive [...]  # never wait for Enter at the end (also CI=1 or no terminal)
+                                     # after a failure, FlightForge NOT installed or RESTART STILL NEEDED the
+                                     # summary otherwise stays until Enter; the exit code is unchanged
   ./build.py --remote HOST [...]     # compile backend and web UI on HOST (user:password@host, user@host or host)
   ./build.py [--remote HOST] sim-bundle  # firmware-simulation bundle (docs/firmware-sim.md); add --sim to a build to include it
                                      # in an Ubuntu 24.04 container, then copy the results back (needs ssh, rsync, docker)

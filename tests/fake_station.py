@@ -196,7 +196,9 @@ class FakeStation:
                 "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                 "GS_FRONTEND_SOURCE_DIR": str(self.app), "GS26_BUILD_CACHE_DIR": str(self.cache),
                 # Never the real private FlightForge repository: its section only says "skipped".
-                "GS26_FLIGHTFORGE": "off", **extra}
+                "GS26_FLIGHTFORGE": "off",
+                # The end never waits for Enter unless a test asks for it (GS26_BUILD_NO_WAIT="").
+                "GS26_BUILD_NO_WAIT": "1", **extra}
 
     def command(self, *args: str, remote: bool = True) -> list[str]:
         host = ["--remote", f"rylan:{self.PASSWORD}@buildhost"] if remote else []

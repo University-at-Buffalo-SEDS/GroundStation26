@@ -6,6 +6,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -56,6 +57,38 @@ class LiveViewTests(FakeBuild):
         self.assertIn(f"Web UI, 200 kB: {self.station.station}/frontend/dist/public", printed)
         self.assertIn("RESTART STILL NEEDED", printed)
         self.check_clean_end(terminal)
+
+    def printed_until(self, terminal, text: str, timeout: float = 60) -> None:
+        """Wait for a text printed after the live view (the end's question has no line end)."""
+        end = time.monotonic() + timeout
+        while text not in terminal.printed():
+            if time.monotonic() > end or terminal.proc.poll() is not None and not terminal.read():
+                raise AssertionError(f"{text!r} never printed:\n{terminal.printed()}")
+            terminal.read()
+
+    def test_the_summary_stays_until_enter_when_it_is_worth_reading(self) -> None:
+        # A built backend ends with RESTART STILL NEEDED: the summary stays, then the exit code is 0.
+        self.station.plan(crate=0.01, last=1, app_crate=0.01, bundle=0.01)
+        terminal = self.terminal(GS26_BUILD_NO_WAIT="")
+        self.printed_until(terminal, "press Enter to close")
+        self.assertIsNone(terminal.proc.poll(), "it waits for Enter")
+        printed = terminal.printed()
+        self.assertIn("GroundStation26 build finished after", printed)
+        self.assertIn("RESTART STILL NEEDED", printed)
+        terminal.keys("\r")
+        self.assertEqual(terminal.finish(), 0)
+        self.check_clean_end(terminal)
+        # A failure: the same, then its exit code.
+        self.station.plan(fail="compile")
+        terminal = self.terminal("--backend-only", GS26_BUILD_NO_WAIT="")
+        self.printed_until(terminal, "press Enter to close")
+        self.assertIn('Backend: failed at step "Compile"', terminal.printed())
+        terminal.keys("\r")
+        self.assertEqual(terminal.finish(), 101)
+        # --yes never waits.
+        terminal = self.terminal("--backend-only", "--yes", GS26_BUILD_NO_WAIT="")
+        self.assertEqual(terminal.finish(), 101)
+        self.assertNotIn("press Enter", terminal.printed())
 
     def test_the_next_build_tells_how_long_it_took_before(self) -> None:
         self.station.plan(last=2)
