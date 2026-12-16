@@ -2,6 +2,10 @@
 //! dismissed which occurrence, and when. A review is an audit row and a hint to
 //! every viewer. It sends no command and changes no condition, protection or
 //! board state: an acknowledged active condition stays active and visible.
+//!
+//! Each review also keeps the station run (snapshot authority) it was made in.
+//! Only reviews from the current run count: after a restart a restored Unknown
+//! row needs a fresh acknowledgement, while the earlier rows stay as history.
 use super::*;
 use crate::alert_conditions::{ConditionState, Record};
 use serde_json::json;
@@ -26,6 +30,11 @@ impl Action {
     }
 }
 
+/// The permission a signed-in viewer needs to share a review. It is the alert
+/// acknowledgement permission of `POST /api/alerts/ack` (viewing data); board
+/// outages also need an administrator. Change it here only.
+const REVIEW_PERMISSION: Permission = Permission::ViewData;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
@@ -36,6 +45,7 @@ pub(super) struct Selection {
 
 #[derive(Serialize, sqlx::FromRow, PartialEq, Debug)]
 struct Review {
+    run_authority: String,
     authority: String,
     occurrence_id: String,
     source: String,
@@ -59,10 +69,11 @@ fn storage_failure(_: sqlx::Error) -> Response {
 pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS alert_occurrence_reviews (
-        authority TEXT NOT NULL, occurrence_id TEXT NOT NULL, action TEXT NOT NULL,
+        run_authority TEXT NOT NULL, authority TEXT NOT NULL,
+        occurrence_id TEXT NOT NULL, action TEXT NOT NULL,
         source TEXT NOT NULL, condition_key TEXT NOT NULL,
         reviewed_at_ms INTEGER NOT NULL, reviewed_by TEXT NOT NULL,
-        PRIMARY KEY (authority, occurrence_id, action))",
+        PRIMARY KEY (run_authority, authority, occurrence_id, action))",
     )
     .execute(pool)
     .await?;
@@ -79,23 +90,27 @@ fn board_outage(record: &Record) -> bool {
             .is_some_and(|cause| cause.starts_with("board_offline:"))
 }
 
-/// Who may share a review: a signed-in viewer under the alert acknowledgement
-/// permission (viewing data, as for `POST /api/alerts/ack`). Anonymous access
-/// has no name to record.
+/// Who may share a review: a signed-in viewer under [`REVIEW_PERMISSION`].
+/// Anonymous access has no name to record.
 fn reviewer(user: &crate::auth::AuthPrincipal) -> Option<&str> {
     user.username
         .as_deref()
         .filter(|name| !name.is_empty() && !user.anonymous)
 }
 
-async fn reviews_for(pool: &SqlitePool, records: &[Record]) -> Result<Vec<Review>, sqlx::Error> {
+async fn reviews_for(
+    pool: &SqlitePool,
+    run: &str,
+    records: &[Record],
+) -> Result<Vec<Review>, sqlx::Error> {
     let mut found = Vec::new();
     for record in records {
         let rows: Vec<Review> = sqlx::query_as(
-            "SELECT authority, occurrence_id, source, action, reviewed_by, reviewed_at_ms
-            FROM alert_occurrence_reviews WHERE authority = ? AND occurrence_id = ?
-            ORDER BY action",
+            "SELECT run_authority, authority, occurrence_id, source, action, reviewed_by,
+            reviewed_at_ms FROM alert_occurrence_reviews
+            WHERE run_authority = ? AND authority = ? AND occurrence_id = ? ORDER BY action",
         )
+        .bind(run)
         .bind(&record.authority)
         .bind(&record.occurrence_id)
         .fetch_all(pool)
@@ -106,14 +121,15 @@ async fn reviews_for(pool: &SqlitePool, records: &[Record]) -> Result<Vec<Review
 }
 
 /// `GET /api/alerts/reviews`: the shared reviews of the occurrences in the
-/// current condition snapshot, and whether this caller may add one.
+/// current condition snapshot made in the current station run, and whether this
+/// caller may add one.
 pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let user = match authorize_headers(&state, &headers, Permission::ViewData).await {
+    let user = match authorize_headers(&state, &headers, REVIEW_PERMISSION).await {
         Ok(user) => user,
         Err(response) => return response,
     };
-    let records = state.alert_conditions.snapshot().records;
-    let reviews = match reviews_for(&state.auth_db, &records).await {
+    let snapshot = state.alert_conditions.snapshot();
+    let reviews = match reviews_for(&state.auth_db, &snapshot.authority, &snapshot.records).await {
         Ok(reviews) => reviews,
         Err(error) => return storage_failure(error),
     };
@@ -136,7 +152,7 @@ pub(super) async fn review(
     headers: HeaderMap,
     Json(body): Json<Selection>,
 ) -> Response {
-    let user = match authorize_headers(&state, &headers, Permission::ViewData).await {
+    let user = match authorize_headers(&state, &headers, REVIEW_PERMISSION).await {
         Ok(user) => user,
         Err(response) => return response,
     };
@@ -147,9 +163,9 @@ pub(super) async fn review(
             "Sign in to acknowledge or dismiss for every viewer.",
         );
     };
-    let Some(record) = state
-        .alert_conditions
-        .snapshot()
+    let snapshot = state.alert_conditions.snapshot();
+    let run = snapshot.authority;
+    let Some(record) = snapshot
         .records
         .into_iter()
         .find(|r| r.authority == body.authority && r.occurrence_id == body.occurrence_id)
@@ -186,9 +202,11 @@ pub(super) async fn review(
     }
     let insert = sqlx::query(
         "INSERT INTO alert_occurrence_reviews
-        (authority, occurrence_id, action, source, condition_key, reviewed_at_ms, reviewed_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(authority, occurrence_id, action) DO NOTHING",
+        (run_authority, authority, occurrence_id, action, source, condition_key,
+        reviewed_at_ms, reviewed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_authority, authority, occurrence_id, action) DO NOTHING",
     )
+    .bind(&run)
     .bind(&record.authority)
     .bind(&record.occurrence_id)
     .bind(body.action.wire())
@@ -206,9 +224,11 @@ pub(super) async fn review(
         Err(error) => return storage_failure(error),
     }
     let saved: Option<Review> = match sqlx::query_as(
-        "SELECT authority, occurrence_id, source, action, reviewed_by, reviewed_at_ms
-        FROM alert_occurrence_reviews WHERE authority = ? AND occurrence_id = ? AND action = ?",
+        "SELECT run_authority, authority, occurrence_id, source, action, reviewed_by,
+        reviewed_at_ms FROM alert_occurrence_reviews
+        WHERE run_authority = ? AND authority = ? AND occurrence_id = ? AND action = ?",
     )
+    .bind(&run)
     .bind(&record.authority)
     .bind(&record.occurrence_id)
     .bind(body.action.wire())

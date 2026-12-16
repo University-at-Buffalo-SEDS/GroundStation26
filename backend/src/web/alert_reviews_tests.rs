@@ -191,3 +191,55 @@ async fn anonymous_viewers_have_no_name_to_record() {
         "{status}"
     );
 }
+
+#[tokio::test]
+async fn a_review_from_an_earlier_station_run_does_not_silence_the_restored_row() {
+    let (_first_dir, first, _c1, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&first);
+    let key = Key::StationHeartbeatEnqueue;
+    crate::alert_condition_runtime::observe(
+        &first,
+        key,
+        ConditionState::Active,
+        "Synthetic queue".into(),
+        10,
+    );
+    let id = occurrence(&first, key);
+    let app = super::router(first.clone(), String::new());
+    let (status, earlier) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{earlier}");
+    assert_eq!(earlier["review"]["run_authority"], id.0);
+
+    // Restart: a new run (new snapshot authority) over the same audit store
+    // restores the row as Unknown under its earlier authority.
+    let (_second_dir, mut second, _c2, _) = command_dispatch_tests::preauth_fixture().await;
+    std::sync::Arc::get_mut(&mut second).unwrap().auth_db = first.auth_db.clone();
+    crate::alert_condition_runtime::restore_for_test(
+        &second,
+        first.alert_conditions.snapshot().records,
+    );
+    let run = second.alert_conditions.snapshot().authority;
+    assert_ne!(run, id.0);
+    let restored = occurrence(&second, key);
+    assert_eq!((&restored.0, &restored.1), (&id.0, &id.1));
+    assert_eq!(restored.2, ConditionState::Unknown);
+    let app = super::router(second.clone(), String::new());
+    let (_, listed) = call(&app, &headers, None).await;
+    assert_eq!(
+        listed["reviews"],
+        serde_json::json!([]),
+        "the restored row needs a fresh acknowledgement in this run"
+    );
+
+    let (status, fresh) = call(&app, &headers, Some(select(&restored, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_eq!(fresh["review"]["run_authority"], run);
+    assert_eq!(fresh["review"]["occurrence_id"], id.1);
+    let (_, listed) = call(&app, &headers, None).await;
+    assert_eq!(listed["reviews"], serde_json::json!([fresh["review"]]));
+    let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_occurrence_reviews")
+        .fetch_one(&second.auth_db)
+        .await
+        .unwrap();
+    assert_eq!(history, 2, "the earlier run's review stays as history");
+}
