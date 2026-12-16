@@ -1107,6 +1107,14 @@
       "measured_thrust_label": "Measured: load cells (KG1000 and the KG50 unloading)",
       "measured_thrust_source": "load_cell",
       "mode": "test_fire",
+      "motor_setup": {
+        "grain": null,
+        "grain_source": null,
+        "motor": null,
+        "provider": "built-in",
+        "provider_label": "Built-in model",
+        "refusal": "Motor model unavailable: hybrid_motor.json is missing in /station/data/motor_data. Copy the motor data files into that folder and restart (docs/motor-data.md)."
+      },
       "of_ratio": null,
       "over_range_gap_s": 0.0,
       "oxidizer_kg": 6.0,
@@ -1190,6 +1198,7 @@
         "vapor_impulse_ns": 187.5
       },
       "predicted": null,
+      "predicted_unavailable": "Motor model unavailable: hybrid_motor.json is missing in /station/data/motor_data. Copy the motor data files into that folder and restart (docs/motor-data.md).",
       "propellant_consumed_kg": 6.0,
       "quality_flags": [
         {

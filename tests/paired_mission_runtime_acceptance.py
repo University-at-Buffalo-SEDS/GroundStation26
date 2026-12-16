@@ -151,7 +151,6 @@ def start(name):
         GS_GSE_CONFIG=str(directory / 'gse.json'),
         GS_GSE_QUALIFICATION=str(directory / 'qualification.json'),
         GS_AUTO_ZERO_CONFIG=str(directory / 'auto-zero.json'),
-        GS_FLIGHT_SETUP_CONFIG=str(directory / 'flight.json'),
         GS_LOADCELL_CALIBRATION_PATH=str(directory / 'calibration.json'),
         GS_CALIBRATION_CONFIG_PATH=str(directory / 'calibration-config.json'),
         GS_STATION_POSITIONS_PATH=str(directory / 'positions.json'),

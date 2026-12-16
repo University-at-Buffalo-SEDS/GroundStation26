@@ -19,7 +19,6 @@ fn complete_mission_catalog_converges_with_bounded_assembly_slots() {
         "mission/auto_zero_preference",
         "mission/fill_targets",
         "mission/gse_limits",
-        "mission/saved_flight_setup",
         "mission/saved_station_positions",
     ];
     for (index, name) in names.iter().enumerate() {

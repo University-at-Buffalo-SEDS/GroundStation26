@@ -815,47 +815,6 @@ async fn real_calibration_ingress_keeps_preauth_origin_before_file_ram_and_sdk_e
     }
 }
 #[tokio::test]
-async fn real_flight_setup_preserves_existing_schema_refusal_and_origin_fence() {
-    if crate::operator_queue::isolated_case(
-        module_path!(),
-        "real_flight_setup_preserves_existing_schema_refusal_and_origin_fence",
-    ) {
-        return;
-    }
-    let (_root, state, headers, router, observed) = fixture().await;
-    let mut warnings = state.warnings_tx.subscribe();
-    let held = state.auth_db.acquire().await.unwrap();
-    let request = apply_flight_setup(State(state.clone()), headers.clone());
-    tokio::pin!(request);
-    assert!(request.as_mut().now_or_never().is_none());
-    cross_epoch(&state);
-    drop(held);
-    let stale = request.await.into_response().status();
-    router.process_all_queues().unwrap();
-    let after_stale = observed.lock().unwrap().len();
-    let fresh = apply_flight_setup(State(state.clone()), headers)
-        .await
-        .into_response()
-        .status();
-    router.process_all_queues().unwrap();
-    let mut diagnostics = Vec::new();
-    while let Ok(message) = warnings.try_recv() {
-        diagnostics.push(message.message);
-    }
-    eprintln!("actual flight-setup SDK refusal: {diagnostics:?}");
-    assert_eq!(
-        fresh,
-        StatusCode::BAD_GATEWAY,
-        "existing static one-byte schema refusal must remain honest"
-    );
-    assert_eq!(
-        after_stale, 0,
-        "old handler actually reached the flight SDK owner"
-    );
-    assert_eq!(stale, StatusCode::CONFLICT);
-    assert!(observed.lock().unwrap().is_empty());
-}
-#[tokio::test]
 async fn real_sd_retry_ingress_cannot_consume_admission_before_fresh_request() {
     if crate::operator_queue::isolated_case(
         module_path!(),
@@ -905,9 +864,8 @@ async fn direct_ingress_keeps_current_auth_permissions_ahead_of_closed_admission
     state
         .operator_admission_barrier
         .store(77, Ordering::Release);
-    let unauth = apply_flight_setup(State(state.clone()), HeaderMap::new())
+    let unauth = crate::daq_sd::retry(State(state.clone()), HeaderMap::new())
         .await
-        .into_response()
         .status();
     assert!(matches!(
         unauth,
@@ -919,13 +877,6 @@ async fn direct_ingress_keeps_current_auth_permissions_ahead_of_closed_admission
     auth["users"][0]["permissions"]["send_commands"] = serde_json::json!(false);
     auth["users"][0]["calibration_access"]["edit"] = serde_json::json!(false);
     std::fs::write(path, auth.to_string()).unwrap();
-    assert_eq!(
-        apply_flight_setup(State(state.clone()), headers.clone())
-            .await
-            .into_response()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
     assert_eq!(
         crate::daq_sd::retry(State(state.clone()), headers.clone())
             .await

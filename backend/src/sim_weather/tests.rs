@@ -88,21 +88,11 @@ async fn action_endpoints(state: &Arc<AppState>) -> Vec<(&'static str, &'static 
         Value::Null,
     )
     .await;
-    let (_, setup) = call(
-        state,
-        "GET",
-        "/api/flight_setup",
-        Some("operator-token"),
-        Value::Null,
-    )
-    .await;
     let run = json!({"backend_instance": "0".repeat(32), "reset_epoch": "0".repeat(16), "run_id": "0".repeat(32)});
     vec![
         ("POST", "/api/command", json!("Abort")),
         ("POST", "/api/command", json!("StartFill")),
         ("POST", "/api/fill_targets", fill),
-        ("POST", "/api/flight_setup", setup),
-        ("POST", "/api/flight_setup/apply", json!({})),
         ("POST", "/api/auto_zero", json!({})),
         ("POST", "/api/gse/config", json!({})),
         ("POST", "/api/gse/sequences/cancel", run.clone()),

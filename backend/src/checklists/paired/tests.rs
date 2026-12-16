@@ -42,7 +42,6 @@ where
         .env("GS_GSE_CONFIG", root.join("gse.json"))
         .env("GS_GSE_QUALIFICATION", root.join("qualification.json"))
         .env("GS_AUTO_ZERO_CONFIG", root.join("auto-zero.json"))
-        .env("GS_FLIGHT_SETUP_CONFIG", root.join("flight.json"))
         .env(
             "GS_LOADCELL_CALIBRATION_PATH",
             root.join("calibration.json"),

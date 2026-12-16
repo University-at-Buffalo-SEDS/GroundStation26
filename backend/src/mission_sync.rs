@@ -30,9 +30,7 @@ struct Catalog {
 }
 impl Catalog {
     fn capture(state: &AppState) -> anyhow::Result<Self> {
-        // Bounded disk read/JSON parsing precedes all sequence locks. A later
-        // flight import still performs its own file CAS under the save mutex.
-        let flight = crate::flight_setup::snapshot_saved().map_err(anyhow::Error::msg)?;
+        // Bounded disk read/JSON parsing precedes all sequence locks.
         let positions = crate::antenna::positions::saved_snapshot()?;
         // Lazy auto-zero preference I/O also precedes the sequence lock.
         let _ = state.auto_zero.lock().unwrap().settings();
@@ -44,7 +42,6 @@ impl Catalog {
             settings: Some(settings::Settings {
                 fill,
                 limits: gse.engine.config.clone(),
-                flight,
                 auto_zero: zero.settings(),
                 positions,
             }),
@@ -93,10 +90,13 @@ impl Runtime {
         let mut actors = peers.clone();
         actors.push(station.clone());
         let (coordinator, dirty) = if path.exists() {
-            (
-                Coordinator::load(&path, &installation, &station, &actors)?,
-                false,
-            )
+            let mut coordinator = Coordinator::load(&path, &installation, &station, &actors)?;
+            // An older checkpoint may still hold a retired document.
+            let mut retired = false;
+            for key in settings::RETIRED {
+                retired |= coordinator.retire(key);
+            }
+            (coordinator, retired)
         } else {
             (
                 Coordinator::new(
@@ -162,6 +162,10 @@ impl Runtime {
             self.radio
                 .receive(self.coordinator.store(), wire, now, verify_key)?
         {
+            if settings::RETIRED.contains(&key.as_str()) {
+                // An older peer still offers it; nothing here keeps it.
+                return Ok(());
+            }
             Self::validate(cfg, &key, &document)?;
             if self
                 .coordinator
@@ -258,20 +262,12 @@ fn step(
         let mut publish_fill = false;
         if !pending.key.starts_with("calibration/") {
             let mut fill = state.fill_targets.lock().unwrap();
-            let flight = current
-                .settings
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Missing inert settings catalog"))?
-                .flight
-                .clone();
             let mut current = settings::Settings {
                 fill: fill.clone(),
                 limits: gse.engine.config.clone(),
-                flight,
                 auto_zero: auto_zero.settings(),
                 positions: crate::antenna::positions::saved_snapshot()?,
             };
-            let expected_flight = current.flight.clone();
             let expected_positions = current.positions.clone();
             current.apply_and_save(&pending, true, false, |key, next| {
                 match key {
@@ -287,10 +283,6 @@ fn step(
                     settings::LIMITS => {
                         crate::gse::persist_settings(&next.limits).map_err(anyhow::Error::msg)?;
                         gse.engine.config = next.limits.clone();
-                    }
-                    settings::FLIGHT => {
-                        crate::flight_setup::compare_and_save(&expected_flight, &next.flight)
-                            .map_err(anyhow::Error::msg)?
                     }
                     settings::AUTO_ZERO => auto_zero
                         .configure(next.auto_zero)

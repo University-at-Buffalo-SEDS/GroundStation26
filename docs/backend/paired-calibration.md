@@ -21,9 +21,12 @@ Saved mission settings include:
 
 - Fill targets and the selected fill source.
 - GSE pressure limits and panel grouping.
-- Saved flight profiles and the selected profile.
 - The auto-zero preference.
 - Saved GroundStation and RRLS positions.
+
+The retired `mission/saved_flight_setup` document (the removed flight and
+weather profile) is dropped from a stored history when the station starts and
+ignored when a peer still offers it.
 
 Device configuration, credentials, user permissions, abort latches and active
 sequence state are not imported. Shared checklist definitions and progress use

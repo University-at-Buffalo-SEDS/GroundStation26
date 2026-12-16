@@ -168,7 +168,7 @@ delivery, and a round write held behind an earlier one stays pending and still c
 * `station_modes.py`: a selection with `firmware_sim` starts the bay before the backend, passes its endpoints and
   a comms config naming no physical device, isolates state and configuration under
   `<station-mode dir>/firmware-sim/state` (fresh at every start: launch clock, board abort history, GSE
-  qualification, network variable cache, fill targets, flight setup, calibrations, checklists, plumbing, board
+  qualification, network variable cache, fill targets, calibrations, checklists, plumbing, board
   config sync, mission settings, zero captures, logs) seeded to match the plant, records into
   `<station-mode dir>/firmware-sim/recordings` (kept), and stops the bay when the backend exits. If the bay cannot
   start, the backend still starts in firmware-sim mode with its links pointing nowhere (never at hardware) and the

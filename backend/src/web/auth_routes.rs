@@ -16,7 +16,6 @@ pub(crate) fn bundle_config_routes() -> Router<Arc<AppState>> {
         .merge(crate::terrain::routes())
         // Station settings a replay's Settings page shows (recording_bundle_settings).
         .route("/api/auto_zero", get(get_auto_zero))
-        .route("/api/flight_setup", get(get_flight_setup))
         .route("/api/fill_targets", get(get_fill_targets))
         .route("/api/calibration/kg50_input", get(get_kg50_input_status))
         .route(

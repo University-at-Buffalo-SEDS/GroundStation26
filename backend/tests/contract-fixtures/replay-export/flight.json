@@ -90,8 +90,7 @@
         }
       ],
       "fill_targets_require_actions_enabled": true,
-      "show_fill_targets": true,
-      "show_flight_setup": true
+      "show_fill_targets": true
     },
     "battery": {
       "estimator": {

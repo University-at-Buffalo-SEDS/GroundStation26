@@ -122,7 +122,6 @@ def default_layout() -> dict:
         },
         "actions_tab": {
             "disable_actions_by_default": False,
-            "show_flight_setup": True,
             "show_fill_targets": True,
             "fill_targets_require_actions_enabled": True,
             "actions": [],

@@ -1,4 +1,4 @@
-//! Flight state, mission phase, time, flight setup, fill targets, radio and network status routes.
+//! Flight state, mission phase, time, fill targets, radio and network status routes.
 
 use super::*;
 
@@ -169,38 +169,6 @@ pub(super) async fn get_action_policy(
     crate::sequences::refresh_action_policy_now(&state);
     Json(state.action_policy_snapshot()).into_response()
 }
-/// Returns the persisted flight setup profiles and current selection.
-pub(super) async fn get_flight_setup(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
-    if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
-        return response;
-    }
-    Json(flight_setup::load_or_default()).into_response()
-}
-/// Persists the current flight setup profile selection and constants.
-pub(super) async fn set_flight_setup(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(cfg): Json<FlightSetupConfig>,
-) -> impl IntoResponse {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
-    let principal = match authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
-    if !principal.permissions.send_commands {
-        return (StatusCode::FORBIDDEN, "permission denied").into_response();
-    }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Saving the flight setup");
-    };
-    match flight_setup::save(&cfg) {
-        Ok(()) => Json(flight_setup::load_or_default()).into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, err).into_response(),
-    }
-}
 pub(super) async fn get_auto_zero(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -289,69 +257,6 @@ pub(super) async fn set_fill_targets(
     match save_fill_targets(&state, cfg) {
         Ok(saved) => Json(saved).into_response(),
         Err((status, err)) => (status, err).into_response(),
-    }
-}
-#[derive(Serialize)]
-pub(super) struct FlightSetupApplyResponse {
-    pub(super) selected_profile_id: String,
-    pub(super) wind_level: u8,
-    pub(super) payload_bytes: usize,
-}
-/// Encodes the current flight setup selection and queues it for the flight side.
-pub(super) async fn apply_flight_setup(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
-    let admission_generation = crate::gse::capture_operator_origin(&state).unwrap_or(0);
-    let principal = match authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
-    if !principal.permissions.send_commands {
-        return (StatusCode::FORBIDDEN, "permission denied").into_response();
-    }
-    let Some(_claim) = crate::gse::claim_operator_dispatch(&state, admission_generation) else {
-        return admission_refused(&state, "Applying the flight setup");
-    };
-
-    let cfg = flight_setup::load_or_default();
-    let now_ms = crate::telemetry_task::get_current_timestamp_ms();
-    let profile = match flight_setup::selected_profile(&cfg) {
-        Some(profile) => profile,
-        None => {
-            return (StatusCode::BAD_REQUEST, "selected flight profile missing").into_response();
-        }
-    };
-    let payload = match flight_setup::build_apply_payload(&cfg, now_ms) {
-        Ok(payload) => payload,
-        Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
-    };
-    let Some(router) = state.topology_router.get() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "router unavailable").into_response();
-    };
-    // Stamped like every control: an RRLS host clock can be hours off.
-    match router.log_queue_ts(
-        crate::telemetry_schema::data_type("FLIGHT_COMMAND"),
-        crate::system_clock::control_packet_timestamp_ms(router),
-        &payload,
-    ) {
-        Ok(()) => Json(FlightSetupApplyResponse {
-            selected_profile_id: profile.id.clone(),
-            wind_level: profile.wind_level,
-            payload_bytes: payload.len(),
-        })
-        .into_response(),
-        Err(err) => {
-            emit_warning(
-                &state,
-                format!("Failed to queue flight setup for transmission: {err}"),
-            );
-            (
-                StatusCode::BAD_GATEWAY,
-                "failed to queue flight setup for transmission",
-            )
-                .into_response()
-        }
     }
 }
 /// Returns the synthesized network topology graph shown in the dashboard.

@@ -81,7 +81,6 @@ class HelpersMixin:
                     actions_tab.get("disable_actions_by_default", False)
                 )
             )
-            self.show_flight_setup.set(bool(actions_tab.get("show_flight_setup", True)))
             self.show_fill_targets.set(bool(actions_tab.get("show_fill_targets", True)))
             self.fill_targets_require_actions_enabled.set(
                 bool(actions_tab.get("fill_targets_require_actions_enabled", True))

@@ -269,15 +269,10 @@ async fn inert_worker_persists_saved_settings_without_outputs_or_qualification_c
         std::env::var("GS_MISSION_ADAPTER_TEST_DIR")
             .expect("isolated fake settings directory required"),
     );
-    for path in [
-        crate::fill_targets::config_path(),
-        crate::flight_setup::config_path(),
-    ] {
-        assert!(
-            path.starts_with(&dir),
-            "test must not access operator settings"
-        );
-    }
+    assert!(
+        crate::fill_targets::config_path().starts_with(&dir),
+        "test must not access operator settings"
+    );
     for name in [
         "GS_GSE_CONFIG",
         "GS_AUTO_ZERO_CONFIG",
@@ -317,7 +312,6 @@ async fn inert_worker_persists_saved_settings_without_outputs_or_qualification_c
     .unwrap();
     let mut desired = current.settings.as_ref().unwrap().clone();
     desired.fill.nitrous.target_mass_kg = 19.5;
-    desired.flight.selected_profile_id = "wind_2".into();
     desired.limits.pressure_step_psi = 25.;
     desired.auto_zero.enabled = false;
     desired.positions.rrls = Some(crate::antenna::positions::Coordinate {
@@ -373,12 +367,6 @@ async fn inert_worker_persists_saved_settings_without_outputs_or_qualification_c
     assert_eq!(
         state.fill_targets.lock().unwrap().nitrous.target_mass_kg,
         19.5
-    );
-    assert_eq!(
-        crate::flight_setup::snapshot_saved()
-            .unwrap()
-            .selected_profile_id,
-        "wind_2"
     );
     assert!(!state.auto_zero.lock().unwrap().settings().enabled);
     assert_eq!(

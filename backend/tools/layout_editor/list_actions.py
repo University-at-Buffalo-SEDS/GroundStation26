@@ -50,7 +50,7 @@ class ListActionsMixin:
         network.setdefault("expected_boards", ["FC", "RF", "PB", "VB", "GB", "AB", "DAQ"])
         actions_tab = self.data.setdefault("actions_tab", {})
         actions_tab.setdefault("disable_actions_by_default", False)
-        actions_tab.setdefault("show_flight_setup", True)
+        actions_tab.pop("show_flight_setup", None)  # retired with the flight profile card
         actions_tab.setdefault("show_fill_targets", True)
         actions_tab.setdefault("fill_targets_require_actions_enabled", True)
         actions_tab.setdefault("actions", [])
@@ -322,7 +322,6 @@ class ListActionsMixin:
     def _store_actions_defaults(self) -> None:
         actions_tab = self.data.setdefault("actions_tab", {})
         actions_tab["disable_actions_by_default"] = bool(self.disable_actions_by_default.get())
-        actions_tab["show_flight_setup"] = bool(self.show_flight_setup.get())
         actions_tab["show_fill_targets"] = bool(self.show_fill_targets.get())
         actions_tab["fill_targets_require_actions_enabled"] = bool(
             self.fill_targets_require_actions_enabled.get()

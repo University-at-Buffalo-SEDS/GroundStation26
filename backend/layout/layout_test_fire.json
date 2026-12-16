@@ -195,7 +195,6 @@
       }
     ],
     "disable_actions_by_default": true,
-    "show_flight_setup": false,
     "show_fill_targets": true,
     "fill_targets_require_actions_enabled": true,
     "fill_target_fluids": [

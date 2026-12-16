@@ -9,9 +9,8 @@ use std::sync::Arc;
 
 /// (route, entry path). The translation catalog is the English one, which
 /// the UI requests by default.
-pub(crate) const ROUTES: [(&str, &str); 10] = [
+pub(crate) const ROUTES: [(&str, &str); 9] = [
     ("/api/fill_targets", "config/station/fill_targets.json"),
-    ("/api/flight_setup", "config/station/flight_setup.json"),
     ("/api/auto_zero", "config/station/auto_zero.json"),
     (
         "/api/calibration/kg50_input",

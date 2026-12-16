@@ -88,7 +88,6 @@ mod flight_maxima;
 mod flight_phases;
 mod flight_plan;
 mod flight_review;
-mod flight_setup;
 mod flight_sim;
 mod flight_sim_runtime;
 #[cfg(test)]

@@ -97,13 +97,6 @@ use Need::*;
 /// are added from their own definitions), in display order. Each `requires`
 /// mirrors the check of the handler that writes it.
 pub const ENTRIES: &[Entry] = &[
-    // POST /api/flight_setup, /api/flight_setup/apply (web/status_routes.rs).
-    Entry {
-        id: "flight_profile",
-        section: "mission",
-        label: "Flight and weather profile",
-        requires: &[&[SendCommands]],
-    },
     // POST /api/fill_targets.
     Entry {
         id: "fill_targets",

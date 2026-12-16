@@ -499,13 +499,6 @@ class TabBuildersMixin:
             variable=self.disable_actions_by_default,
             command=self._store_actions_defaults,
         ).grid(row=0, column=1, sticky="w", pady=(0, 8))
-        self.show_flight_setup = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            form,
-            text="Show flight setup controls",
-            variable=self.show_flight_setup,
-            command=self._store_actions_defaults,
-        ).grid(row=1, column=1, sticky="w", pady=(0, 4))
         self.show_fill_targets = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             form,

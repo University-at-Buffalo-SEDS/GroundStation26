@@ -2,17 +2,6 @@
   "settings": [
     {
       "editable": true,
-      "id": "flight_profile",
-      "label": "Flight and weather profile",
-      "requires": [
-        [
-          "send_commands"
-        ]
-      ],
-      "section": "mission"
-    },
-    {
-      "editable": true,
       "id": "fill_targets",
       "label": "Fill targets",
       "requires": [
@@ -163,8 +152,7 @@
       "label": "Fire archive review",
       "requires": [
         [
-          "signed_in",
-          "send_commands"
+          "admin"
         ]
       ],
       "section": "flight"
@@ -329,6 +317,28 @@
         ]
       ],
       "section": "physical_panel"
+    },
+    {
+      "editable": true,
+      "id": "motor_grain",
+      "label": "Motor grain",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "editable": true,
+      "id": "flightforge_motor",
+      "label": "FlightForge motor",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
     },
     {
       "editable": true,

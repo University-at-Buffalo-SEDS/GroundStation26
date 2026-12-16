@@ -122,7 +122,7 @@ for key, name in [('GS_LOADCELL_CALIBRATION_PATH', 'loadcell.json'), ('GS_CHECKL
                   ('GS_AUTO_ZERO_CONFIG', 'auto_zero.json'), ('GS_GSE_QUALIFICATION', 'qualification.json'),
                   ('GS_ZERO_CAPTURE_DIR', 'zero-captures'), ('GS_NETWORK_VARIABLE_CACHE', 'variables.json')]:
     env[key] = str(OUT / name)
-for key, name in [('GS_FLIGHT_SETUP_CONFIG', 'flight_setup.json'), ('GS_FILL_TARGETS_CONFIG', 'fill_targets.json'),
+for key, name in [('GS_FILL_TARGETS_CONFIG', 'fill_targets.json'),
                   ('GS_GSE_CONFIG', 'gse_sequence.json'), ('GS_CALIBRATION_CONFIG_PATH', 'calibration_config.json'),
                   ('GS_STATION_POSITIONS_PATH', 'station_positions.json')]:
     source = REPO / 'backend/config' / name

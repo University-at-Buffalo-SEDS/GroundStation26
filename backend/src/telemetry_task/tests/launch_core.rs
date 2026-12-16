@@ -24,7 +24,6 @@ pub(super) fn launch_core_fixture_in_fresh_process(name: &str) -> bool {
     let config = root.0.join("config");
     std::fs::create_dir(&config).unwrap();
     for name in [
-        "flight_setup.json",
         "fill_targets.json",
         "gse_sequence.json",
         "calibration_config.json",
@@ -55,7 +54,6 @@ pub(super) fn launch_core_fixture_in_fresh_process(name: &str) -> bool {
         .env("GS_SIM_MODE", "0")
         .env("GS_LOADCELL_CALIBRATION_PATH", root.0.join("loadcell.json"))
         .env("GS_CHECKLISTS_FILE", root.0.join("checklists.json"))
-        .env("GS_FLIGHT_SETUP_CONFIG", config.join("flight_setup.json"))
         .env("GS_FILL_TARGETS_CONFIG", config.join("fill_targets.json"))
         .env("GS_GSE_CONFIG", config.join("gse_sequence.json"))
         .env("GS_AUTO_ZERO_CONFIG", config.join("auto_zero.json"))

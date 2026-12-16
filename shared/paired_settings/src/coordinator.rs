@@ -61,6 +61,13 @@ impl Coordinator {
     pub fn store(&self) -> &Store {
         &self.store
     }
+    /// Forget a document the adapter no longer keeps (its history and
+    /// observed value). True when something was removed; the caller
+    /// checkpoints.
+    pub fn retire(&mut self, key: &str) -> bool {
+        let document = self.store.documents.remove(key).is_some();
+        self.observed.remove(key).is_some() || document
+    }
     /// The caller durably checkpoints the returned state before applying any
     /// pending value. A crash after application but before its final checkpoint
     /// is recognized by the already-imported matching revision on next scan.
@@ -302,6 +309,19 @@ mod tests {
         r.applied(&pending[0]).unwrap();
         assert!(r.pending().is_empty());
         assert!(!r.observe(&snapshot(12), &p).unwrap());
+    }
+    #[test]
+    fn retired_document_leaves_no_history_and_is_not_recreated() {
+        let p = peers();
+        let mut both = snapshot(3);
+        both.insert("mission:retired".into(), json!({"old": true}));
+        let mut gs = Coordinator::new("launch".into(), "gs".into(), both, true, &p).unwrap();
+        assert!(gs.retire("mission:retired"));
+        assert!(!gs.retire("mission:retired"));
+        assert!(gs.store.document("mission:retired").is_none());
+        assert!(!gs.observe(&snapshot(3), &p).unwrap());
+        assert!(gs.store.document("mission:retired").is_none());
+        assert!(gs.pending().is_empty());
     }
     #[test]
     fn local_edit_after_remote_import_before_apply_becomes_conflict() {

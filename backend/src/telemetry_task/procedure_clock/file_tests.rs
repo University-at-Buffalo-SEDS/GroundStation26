@@ -32,7 +32,6 @@ fn explicit_file_clock_and_saved_replay_are_isolated() {
         ("GS_GSE_CONFIG", "gse.json"),
         ("GS_GSE_QUALIFICATION", "qualification.json"),
         ("GS_AUTO_ZERO_CONFIG", "zero.json"),
-        ("GS_FLIGHT_SETUP_CONFIG", "flight.json"),
         ("GS_LOADCELL_CALIBRATION_PATH", "calibration.json"),
         ("GS_CALIBRATION_CONFIG_PATH", "calibration-config.json"),
     ] {

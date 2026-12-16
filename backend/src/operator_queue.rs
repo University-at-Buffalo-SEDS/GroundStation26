@@ -245,7 +245,6 @@ fn isolated_case_inner(
             "GS_CHECKLISTS_FILE",
             "GS_NETWORK_VARIABLE_CACHE",
             "GS_LAUNCH_CLOCK_STATE",
-            "GS_FLIGHT_SETUP_CONFIG",
             "GS_FILL_TARGETS_CONFIG",
             "GS_GSE_CONFIG",
             "GS_AUTO_ZERO_CONFIG",
@@ -269,7 +268,6 @@ fn isolated_case_inner(
     let config = directory.join("config");
     std::fs::create_dir_all(&config).unwrap();
     for name in [
-        "flight_setup.json",
         "fill_targets.json",
         "gse_sequence.json",
         "calibration_config.json",
@@ -302,7 +300,6 @@ fn isolated_case_inner(
         ("GS_NETWORK_VARIABLE_CACHE", "variables.json"),
         ("GS_LAUNCH_CLOCK_STATE", "launch.json"),
         ("GS_CHECKLISTS_FILE", "checklists.json"),
-        ("GS_FLIGHT_SETUP_CONFIG", "config/flight_setup.json"),
         ("GS_FILL_TARGETS_CONFIG", "config/fill_targets.json"),
         ("GS_GSE_CONFIG", "config/gse_sequence.json"),
         ("GS_AUTO_ZERO_CONFIG", "config/auto_zero.json"),

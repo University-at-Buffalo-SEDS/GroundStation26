@@ -125,7 +125,6 @@ fn a_viewer_may_change_only_its_own_devices_participation() {
 fn an_operator_gets_what_its_permissions_allow() {
     let ids = editable(&operator(&["Abort", "StationMode"]));
     for id in [
-        "flight_profile",
         "fill_targets",
         "fill_source",
         "gse_config",

@@ -2,11 +2,11 @@
   "created_ms": 1767225600000,
   "entries": [
     {
-      "bytes": 261127,
+      "bytes": 261102,
       "media_type": "application/json",
       "path": "replay.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/export",
-      "sha256": "a54ac77de690c36b2469c4c430d7209417e0e2e39a679c37e50dceb76c12cdec"
+      "sha256": "676f79ccdbc4682a72ed3d743d121b486f783fa149818724f8eb47dd31068880"
     },
     {
       "bytes": 39824,
@@ -23,46 +23,46 @@
       "sha256": "70ba58339d46a547c26ee8ae5e646d7bb84908f75ad4113a482198ccd78e5e78"
     },
     {
-      "bytes": 120083,
+      "bytes": 120058,
       "media_type": "application/json",
       "path": "config/layout.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=normal",
-      "sha256": "a7712b44a8b883797ca3827584f8194083f1527951ef698af1f408df5296a6ff"
+      "sha256": "cef134e1d7da9a5956699f51da2a413e2915b0d013334f5cb95b66ca2f81cbdd"
     },
     {
-      "bytes": 90026,
+      "bytes": 90000,
       "media_type": "application/json",
       "path": "config/layout/test_fire.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=test_fire",
-      "sha256": "059831891be7fa6ae98240d16fbd0789d5ac05664f1c0e62fa3cbd6b27c9daa8"
+      "sha256": "8b23498a51dc3c72bff0b6dafddf597d8a8def32d3ca716aeb95a30458e20b91"
     },
     {
-      "bytes": 120084,
+      "bytes": 120059,
       "media_type": "application/json",
       "path": "config/layout/testing.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=testing",
-      "sha256": "00207e1dc2e10ff5b84539fc4867fa7d0dc038a95cefa4c8c2a4349cf8241209"
+      "sha256": "78a4958673e75b6ddb41e516a53d413a10860a7b9b41c0b95cfa479650bcd163"
     },
     {
-      "bytes": 104046,
+      "bytes": 104021,
       "media_type": "application/json",
       "path": "config/layout/hitl.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=hitl",
-      "sha256": "e57664a6e8e0816f2f3154f33291f0f3fecc3778770f3c56b4e6c9ac00a7358d"
+      "sha256": "28eb4566a674cbca6a0b30333f940fc8f04df0dfdbdc5dce229fa06d753a1631"
     },
     {
-      "bytes": 120129,
+      "bytes": 120104,
       "media_type": "application/json",
       "path": "config/layout/integrated_ground_test.json",
       "route": "/api/recordings/groundstation_recording_2026-01-01_00-00-00_000.db/replay/layout?view=integrated_ground_test",
-      "sha256": "f2b205bc72e51cdc865bda5016d2a8d600dcd4a59c53a540348fa9bee9e7c012"
+      "sha256": "77da80023300da192c548f55ca5cc373b478014b22d0d161a202ae9a547d2576"
     },
     {
-      "bytes": 119860,
+      "bytes": 119835,
       "media_type": "application/json",
       "path": "config/station_layout.json",
       "route": "/api/layout",
-      "sha256": "3bfc8b8c178379033cb353dd3994260578563ec950c0e1a006f3fa605b9668da"
+      "sha256": "a069cf8c446361c196afe0220a59c3e9017693ebf990928c32b204f7c426eaf9"
     },
     {
       "bytes": 893,
@@ -135,11 +135,11 @@
       "sha256": "258f4ec00bf819adcea12fe5f940c6c00c84f1b9e167478274c686471463dc2b"
     },
     {
-      "bytes": 1595,
+      "bytes": 2155,
       "media_type": "application/json",
       "path": "config/calibration_config.json",
       "route": "/api/calibration_config",
-      "sha256": "105e25daa996fc88f49241dc3f5fa93ec03fe69098bbf670f96c1649480cc50a"
+      "sha256": "005f2a645b466e3b7917b27bb4f0ab28cb61e835ddfa54f1625d894bbbafcb55"
     },
     {
       "bytes": 49748,
@@ -170,11 +170,11 @@
       "sha256": "49c7405d33906e1a6f68c2e673a84e1aa2188f25c43b41f26de5c4f650bb81c8"
     },
     {
-      "bytes": 6165,
+      "bytes": 6200,
       "media_type": "application/json",
       "path": "derived/apogee_planner.json",
       "route": "/api/apogee_planner",
-      "sha256": "a16811e5b40ce8f265e833dcedfb1daff6afb69747ed75d0e929fb48e0c7bb49"
+      "sha256": "5808a4a6b6ea0efbe3a400a8462e093da881870b0ea8be1bb70c3cc87f46c6d8"
     },
     {
       "bytes": 157,
@@ -182,13 +182,6 @@
       "path": "config/station/fill_targets.json",
       "route": "/api/fill_targets",
       "sha256": "f7a2656485c6dedb72695df1bf5c7c1ea79e72bebb9981bb9f294d02bbcfdf4d"
-    },
-    {
-      "bytes": 1457,
-      "media_type": "application/json",
-      "path": "config/station/flight_setup.json",
-      "route": "/api/flight_setup",
-      "sha256": "2ab81c764fc28f02ab236721c3a2098946b2622ac8abe3478d4ac62041c586b0"
     },
     {
       "bytes": 16,

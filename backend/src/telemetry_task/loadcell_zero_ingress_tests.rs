@@ -90,7 +90,6 @@ fn isolated_zero_case(case: &str, test_name: &str) {
         ("GS_GSE_CONFIG", "gse.json"),
         ("GS_GSE_QUALIFICATION", "qualification.json"),
         ("GS_FILL_TARGETS_CONFIG", "fill.json"),
-        ("GS_FLIGHT_SETUP_CONFIG", "flight.json"),
         ("GS_CHECKLISTS_FILE", "checklists.json"),
     ] {
         command.env(name, dir.join(file));

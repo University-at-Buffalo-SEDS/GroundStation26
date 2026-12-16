@@ -211,7 +211,6 @@ const DASHBOARD: &[&str] = &[
     "/api/recent",
     "/api/recording_status",
     "/api/fill_targets",
-    "/api/flight_setup",
     "/api/auto_zero",
     "/api/alert_conditions",
     "/api/calibration",

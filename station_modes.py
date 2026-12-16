@@ -64,7 +64,6 @@ FIRMWARE_SIM_ISOLATED = {
     "GS_GSE_QUALIFICATION": "proof/gse_qualification.json",
     "GS_NETWORK_VARIABLE_CACHE": "config/network_variables.json",
     "GS_FILL_TARGETS_CONFIG": "config/fill_targets.json",
-    "GS_FLIGHT_SETUP_CONFIG": "config/flight_setup.json",
     "GS_LOADCELL_CALIBRATION_PATH": "config/loadcell_calibration.json",
     "GS_CALIBRATION_CONFIG_PATH": "config/calibration_config.json",
     "GS_AUTO_ZERO_CONFIG": "config/auto_zero.json",

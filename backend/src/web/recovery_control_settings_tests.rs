@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 enum Desired {
     Automatic(crate::auto_zero::Settings),
     Fill(FillTargetsConfig),
-    Flight(FlightSetupConfig),
 }
 async fn request(
     state: Arc<AppState>,
@@ -19,16 +18,12 @@ async fn request(
         Desired::Fill(value) => set_fill_targets(State(state), headers, Json(value))
             .await
             .into_response(),
-        Desired::Flight(value) => set_flight_setup(State(state), headers, Json(value))
-            .await
-            .into_response(),
     }
 }
 fn snapshot(state: &AppState, kind: usize) -> serde_json::Value {
     match kind {
         0 => serde_json::to_value(state.auto_zero.lock().unwrap().settings()).unwrap(),
-        1 => serde_json::to_value(&*state.fill_targets.lock().unwrap()).unwrap(),
-        _ => serde_json::to_value(flight_setup::load_or_default()).unwrap(),
+        _ => serde_json::to_value(&*state.fill_targets.lock().unwrap()).unwrap(),
     }
 }
 #[tokio::test]
@@ -40,34 +35,22 @@ async fn real_control_settings_keep_preauth_origin_across_new_run() {
         return;
     }
     let mut observations = Vec::new();
-    for kind in 0..3 {
+    for kind in 0..2 {
         let (_root, state, headers, _network, _) = recovery_direct_ingress_tests::fixture().await;
         let desired = match kind {
             0 => Desired::Automatic(crate::auto_zero::Settings {
                 enabled: !state.auto_zero.lock().unwrap().settings().enabled,
                 before_launch: false,
             }),
-            1 => {
+            _ => {
                 let mut value = state.fill_targets.lock().unwrap().clone();
                 value.nitrous.target_mass_kg += 1.0;
                 Desired::Fill(value)
             }
-            _ => {
-                let mut value = flight_setup::load_or_default();
-                value.selected_profile_id = value
-                    .profiles
-                    .iter()
-                    .find(|p| p.id != value.selected_profile_id)
-                    .unwrap()
-                    .id
-                    .clone();
-                Desired::Flight(value)
-            }
         };
         let path = match kind {
             0 => std::path::PathBuf::from(std::env::var_os("GS_AUTO_ZERO_CONFIG").unwrap()),
-            1 => fill_targets::config_path(),
-            _ => flight_setup::config_path(),
+            _ => fill_targets::config_path(),
         };
         let before = snapshot(&state, kind);
         let file_before = std::fs::read(&path).ok();

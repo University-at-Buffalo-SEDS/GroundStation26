@@ -11,7 +11,6 @@ const PATHS: &[(&str, &str)] = &[
     ("GS_LAUNCH_CLOCK_STATE", "proof/launch_clock.json"),
     ("GS_NETWORK_VARIABLE_CACHE", "config/network_variables.json"),
     ("GS_FILL_TARGETS_CONFIG", "config/fill_targets.json"),
-    ("GS_FLIGHT_SETUP_CONFIG", "config/flight_setup.json"),
     (
         "GS_LOADCELL_CALIBRATION_PATH",
         "config/loadcell_calibration.json",
@@ -142,10 +141,6 @@ pub(crate) fn validate_startup() -> anyhow::Result<()> {
     let fill = crate::fill_targets::config_path();
     if !fill.exists() {
         crate::fill_targets::save(&Default::default()).map_err(anyhow::Error::msg)?;
-    }
-    let flight = crate::flight_setup::config_path();
-    if !flight.exists() {
-        crate::flight_setup::save(&Default::default()).map_err(anyhow::Error::msg)?;
     }
     let gse_path = std::env::var_os("GS_GSE_CONFIG").expect("validated FlightSim config path");
     if !Path::new(&gse_path).exists() {

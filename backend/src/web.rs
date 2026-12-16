@@ -1,7 +1,6 @@
 use crate::auth::{AuthFailure, LoginChallengeRequest, LoginRequest, Permission};
 use crate::fill_targets::{self, FillTargetsConfig};
 use crate::firmware_update::{self, FirmwareUpdateStatus};
-use crate::flight_setup::{self, FlightSetupConfig};
 use crate::i18n::{self, TranslateRequest, TranslateResponse, TranslationCatalogResponse};
 use crate::layout;
 use crate::loadcell;
@@ -293,11 +292,6 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
             "/api/board_abort/refresh",
             post(crate::board_abort::refresh_status),
         )
-        .route(
-            "/api/flight_setup",
-            get(get_flight_setup).post(set_flight_setup),
-        )
-        .route("/api/flight_setup/apply", post(apply_flight_setup))
         .route(
             "/api/fill_targets",
             get(get_fill_targets).post(set_fill_targets),

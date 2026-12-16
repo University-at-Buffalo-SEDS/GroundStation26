@@ -1,20 +1,21 @@
 //! Inert saved settings only. Never commands, qualification, QD or abort state.
-use crate::{auto_zero, fill_targets, flight_setup};
+use crate::{auto_zero, fill_targets};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const FILL: &str = "mission/fill_targets";
 pub const LIMITS: &str = "mission/gse_limits";
-pub const FLIGHT: &str = "mission/saved_flight_setup";
 pub const AUTO_ZERO: &str = "mission/auto_zero_preference";
 pub const POSITIONS: &str = "mission/saved_station_positions";
+/// Documents a station no longer keeps. An older checkpoint may still hold
+/// them; they are dropped on load and ignored when a peer offers them.
+pub const RETIRED: &[&str] = &["mission/saved_flight_setup"];
 
 #[derive(Clone)]
 pub struct Settings {
     pub fill: fill_targets::FillTargetsConfig,
     pub limits: gse_sequence::Config,
-    pub flight: flight_setup::FlightSetupConfig,
     pub auto_zero: auto_zero::Settings,
     pub positions: crate::antenna::positions::SavedPositions,
 }
@@ -101,7 +102,6 @@ impl Settings {
                 LIMITS.into(),
                 wire_value(Limits::from_config(&self.limits))?,
             ),
-            (FLIGHT.into(), wire_value(&self.flight)?),
             (AUTO_ZERO.into(), wire_value(self.auto_zero)?),
             (POSITIONS.into(), wire_value(&self.positions)?),
         ]);
@@ -125,11 +125,6 @@ impl Settings {
                     .validate_settings()
                     .map_err(anyhow::Error::msg)?;
                 wire_value(Limits::from_config(&next.limits))?
-            }
-            FLIGHT => {
-                let cfg: flight_setup::FlightSetupConfig = serde_json::from_value(value.clone())?;
-                next.flight = flight_setup::canonical_settings(cfg);
-                wire_value(&next.flight)?
             }
             AUTO_ZERO => {
                 next.auto_zero = serde_json::from_value(value.clone())?;
@@ -209,7 +204,7 @@ pub fn can_view(key: &str, view_data: bool, calibration_view: bool) -> bool {
         && if key.starts_with("calibration/") {
             calibration_view
         } else {
-            matches!(key, FILL | LIMITS | FLIGHT | AUTO_ZERO | POSITIONS)
+            matches!(key, FILL | LIMITS | AUTO_ZERO | POSITIONS)
         }
 }
 pub fn can_resolve(
@@ -225,7 +220,7 @@ pub fn can_resolve(
         } else if key == POSITIONS {
             admin
         } else {
-            matches!(key, FILL | LIMITS | FLIGHT | AUTO_ZERO) && send_commands
+            matches!(key, FILL | LIMITS | AUTO_ZERO) && send_commands
         }
 }
 
@@ -238,7 +233,6 @@ mod tests {
         Settings {
             fill: Default::default(),
             limits: Default::default(),
-            flight: Default::default(),
             auto_zero: Default::default(),
             positions: Default::default(),
         }
@@ -358,7 +352,8 @@ mod tests {
         let mut a = model();
         a.limits.dry_self_test_confirmed = true;
         let docs = a.snapshot().unwrap();
-        assert_eq!(docs.len(), 5);
+        assert_eq!(docs.len(), 4);
+        assert!(RETIRED.iter().all(|key| !docs.contains_key(*key)));
         assert!(
             !docs[LIMITS]
                 .as_object()
@@ -467,7 +462,7 @@ mod tests {
         assert!(a.replace(&p).is_err());
     }
     #[test]
-    fn unknown_fields_bad_limits_and_noncanonical_profiles_are_rejected() {
+    fn unknown_fields_bad_limits_and_noncanonical_values_are_rejected() {
         let a = model();
         for (key, mut v) in a.snapshot().unwrap() {
             v["abort"] = json!(true);
@@ -476,9 +471,6 @@ mod tests {
         let mut v = a.snapshot().unwrap()[LIMITS].clone();
         v["pressure_step_psi"] = json!(-1);
         assert!(a.decode(LIMITS, &v).is_err());
-        let mut v = a.snapshot().unwrap()[FLIGHT].clone();
-        v["selected_profile_id"] = json!("missing");
-        assert!(a.decode(FLIGHT, &v).is_err());
         let mut v = a.snapshot().unwrap()[FILL].clone();
         v["nitrous"]["target_mass_kg"] = json!(0);
         assert!(a.decode(FILL, &v).is_err());
