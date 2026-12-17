@@ -229,6 +229,8 @@ pub(crate) fn boxed_io_failure(error: &(dyn Error + Send + Sync + 'static)) -> b
         ) || (error.kind() == std::io::ErrorKind::Other && error.raw_os_error().is_some())
     })
 }
+// `peer_connected` is deliberately not forwarded (trait default None): an RRLS
+// takeover link keeps writing while the peer is away; changing that needs Rylan.
 impl CommsDevice for RecoveryRadio {
     fn connection_generation(&self) -> Option<Arc<AtomicU64>> {
         Some(self.ready_generation.clone())
@@ -856,9 +858,13 @@ mod tests {
     /// asking its device silently switches the UART's behaviour off on
     /// hardware: the primary's owed settings turn, the Abort pair (ABORT and
     /// FLIGHT_STATE=15 in one write) and compact bundles were all off this way.
-    /// Every trait method, a new one included, must be implemented here.
+    /// Every trait method, a new one included, must be implemented here,
+    /// except those listed in NOT_FORWARDED with their reason.
     #[test]
     fn every_comms_device_method_is_forwarded() {
+        // peer_connected: deliberately the default (None), so an RRLS takeover
+        // link keeps writing while its peer is away; changing that needs Rylan.
+        const NOT_FORWARDED: &[&str] = &["peer_connected"];
         let trait_methods =
             block_methods(include_str!("comms.rs"), "pub trait CommsDevice: Send {");
         assert!(
@@ -871,12 +877,22 @@ mod tests {
         );
         let missing: Vec<_> = trait_methods
             .iter()
-            .filter(|name| !wrapper.contains(name))
+            .filter(|name| !wrapper.contains(name) && !NOT_FORWARDED.contains(&name.as_str()))
             .collect();
         assert!(
             missing.is_empty(),
             "RecoveryRadio inherits the default of {missing:?}"
         );
+        for name in NOT_FORWARDED {
+            assert!(
+                trait_methods.iter().any(|m| m.as_str() == *name),
+                "{name} left the trait"
+            );
+            assert!(
+                !wrapper.iter().any(|m| m.as_str() == *name),
+                "{name} is forwarded now"
+            );
+        }
     }
     /// Each forwarded query answers as the device does, on the RX handle and
     /// on a TX clone, and a disconnected radio does not claim the pair.
