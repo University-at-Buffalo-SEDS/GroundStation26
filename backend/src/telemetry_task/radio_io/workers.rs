@@ -68,6 +68,7 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                 .peer_connected()
                 .is_some();
             let mut peer_was_away = false;
+            let mut away_drops = AwayDrops::default();
             loop {
                 match comms_shutdown_rx.try_recv() {
                     Ok(_)
@@ -85,6 +86,8 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                 // Every queued frame moves into the backlog, as the old retry
                 // loop did, so the first writes after the return follow the
                 // same priority order as before (checked every millisecond).
+                // Queued commands are dropped there, never sent late
+                // (peer_link::DROPPED_WHILE_AWAY; ABORT is kept).
                 if reports_presence {
                     let present = peer_watch.allows_write(
                         worker_name,
@@ -97,6 +100,12 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                         if !backlog.refill(&mut comms_handle.tx_rx, &mut unbounded) {
                             return;
                         }
+                        backlog.drop_queued_commands(
+                            comms_handle.tx_budget.as_deref(),
+                            comms_handle.transport_activity.as_deref(),
+                            &mut away_drops,
+                        );
+                        away_drops.report(worker_name, &tx_worker_state, present);
                     }
                     peer_was_away = !present;
                     if !present {

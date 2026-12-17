@@ -26,7 +26,7 @@ mod tx_budget;
 mod workers;
 use backlog::*;
 pub(super) use dedicated_radio::*;
-use peer_link::PeerLinkWatch;
+use peer_link::{AwayDrops, PeerLinkWatch};
 #[cfg(test)]
 pub(crate) use rx_and_router::RouterServiceForTest;
 pub(super) use rx_and_router::*;
