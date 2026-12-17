@@ -1,10 +1,7 @@
 //! Commands queued while the umbilical peer is away are dropped, launch-class
-//! commands included; ABORT, automatic safe-direction commands, read-only
-//! queries and every other frame keep their dev behaviour and priority order.
-use super::away_drops::{
-    AUTOMATIC_KEPT_PENDING_RYLAN, AUTOMATIC_SAFE_DIRECTION_KEPT, AwayDrops, DROP_REPORTS, Dropped,
-    Origin, classify,
-};
+//! and automatic overpressure commands included; ABORT, read-only queries and
+//! every other frame keep their dev behaviour and priority order.
+use super::away_drops::{AwayDrops, DROP_REPORTS, Dropped, Origin, classify};
 use super::peer_link_tests::{Fixture, changes, frame};
 use super::*;
 use std::time::Instant;
@@ -86,14 +83,15 @@ fn mixed_queue() -> (Vec<(u8, Vec<u8>)>, Vec<(u8, Vec<u8>)>) {
         (200, valve(6, 3_300)),
         (200, canonical("FLIGHT_COMMAND", 3_400, &[1])),
         (200, actuator(14, 3_500)),
+        // Automatic overpressure copies: the VB handles overpressure onboard.
+        (200, actuator(16 | 0x80, 3_600)),
+        (200, valve(2 | 0x80, 3_700)),
     ];
     let kept = vec![
         (16, frame(1)),
         (255, canonical("HEARTBEAT", 1_100, &[])),
         (0, canonical("ABORT", 4_000, b"operator")),
         (16, canonical("FLIGHT_STATE", 4_001, &[15])),
-        (200, actuator(16 | 0x80, 4_200)), // overpressure AB abort
-        (200, valve(2 | 0x80, 4_300)),     // overpressure Dump open
         (200, request("BOARD_RECOVERY_REQUEST", 1, 0, 4_400)), // QUERY
         (200, request("AB_FILL_DRIVE_SETTINGS", 1, 0, 4_500)), // drive QUERY
         (200, request("AB_FILL_DRIVE_SETTINGS", 2, 0, 4_600)), // motion QUERY
@@ -169,19 +167,19 @@ async fn commands_queued_from_boot_while_away_are_dropped_and_the_rest_is_delive
     assert_eq!(
         journal,
         &format!(
-            "{name} peer away: dropped 8 queued commands (ACTUATOR_COMMAND x1 operator, \
-             FLIGHT_COMMAND x1 operator, VALVE_COMMAND x3 operator, ACTUATOR_COMMAND x1 \
-             automatic, BOARD_RECOVERY_REQUEST x1, DAQ_DAC_COMMAND x1, 9 copies with \
-             retries); {GUARANTEE}"
+            "{name} peer away: dropped 10 queued commands (ACTUATOR_COMMAND x1 operator, \
+             FLIGHT_COMMAND x1 operator, VALVE_COMMAND x3 operator, ACTUATOR_COMMAND x2 \
+             automatic, VALVE_COMMAND x1 automatic, BOARD_RECOVERY_REQUEST x1, \
+             DAQ_DAC_COMMAND x1, 11 copies with retries); {GUARANTEE}"
         )
     );
     assert!(!journal.contains('\n'), "the report is a single line");
     let notice = notice.as_ref().expect("actuating commands notify");
     assert!(
         notice.starts_with(
-            "Umbilical away: dropped 6 queued commands (ACTUATOR_COMMAND x1 operator, \
-             FLIGHT_COMMAND x1 operator, VALVE_COMMAND x3 operator, ACTUATOR_COMMAND x1 \
-             automatic). No copy queued while the umbilical was away \
+            "Umbilical away: dropped 8 queued commands (ACTUATOR_COMMAND x1 operator, \
+             FLIGHT_COMMAND x1 operator, VALVE_COMMAND x3 operator, ACTUATOR_COMMAND x2 \
+             automatic, VALVE_COMMAND x1 automatic). No copy queued while the umbilical was away \
              is written; the router may still retry"
         ),
         "{notice}"
@@ -323,7 +321,7 @@ async fn while_the_peer_stays_away_drops_are_reported_every_ten_seconds_at_most(
 }
 
 #[test]
-fn classification_drops_launch_class_and_keeps_abort_safe_direction_and_queries() {
+fn classification_drops_launch_class_and_overpressure_and_keeps_abort_and_queries() {
     let dropped = |bytes: &[u8]| classify(bytes).map(|d| (d.kind, d.origin));
     // Launch class is dropped, operator or automatic (Rylan, msg373).
     for (kind, byte) in [
@@ -342,12 +340,22 @@ fn classification_drops_launch_class_and_keeps_abort_safe_direction_and_queries(
             "{kind} {byte} automatic"
         );
     }
-    // Automatic safe-direction commands are kept; operator copies dropped.
-    for &(kind, byte) in AUTOMATIC_SAFE_DIRECTION_KEPT {
+    // Overpressure commands (Pilot open/close, Vent and Dump open, Nitrogen
+    // and Nitrous close, AB overpressure abort) are dropped, automatic or not:
+    // the VB handles overpressure onboard (msg373).
+    for (kind, byte) in [
+        ("VALVE_COMMAND", 0),
+        ("VALVE_COMMAND", 1),
+        ("VALVE_COMMAND", 2),
+        ("VALVE_COMMAND", 3),
+        ("ACTUATOR_COMMAND", 12),
+        ("ACTUATOR_COMMAND", 13),
+        ("ACTUATOR_COMMAND", 16),
+    ] {
         assert_eq!(
             dropped(&canonical(kind, 1, &[byte | 0x80])),
-            None,
-            "{kind} {byte}"
+            Some((kind, Origin::Automatic)),
+            "{kind} {byte} automatic"
         );
         assert_eq!(
             dropped(&canonical(kind, 1, &[byte])),
@@ -355,19 +363,6 @@ fn classification_drops_launch_class_and_keeps_abort_safe_direction_and_queries(
             "{kind} {byte}"
         );
     }
-    // Automatic Pilot open (overpressure window): kept pending Rylan; an
-    // operator Pilot open is dropped.
-    assert_eq!(AUTOMATIC_KEPT_PENDING_RYLAN, &[("VALVE_COMMAND", 0)]);
-    assert_eq!(dropped(&valve(0x80, 1)), None, "automatic Pilot open kept");
-    assert_eq!(
-        dropped(&valve(0, 1)),
-        Some(("VALVE_COMMAND", Origin::Operator))
-    );
-    // Automatic but not toward the safe state: dropped, named automatic.
-    assert_eq!(
-        dropped(&actuator(9 | 0x80, 1)),
-        Some(("ACTUATOR_COMMAND", Origin::Automatic))
-    );
     assert_eq!(
         dropped(&canonical("FLIGHT_COMMAND", 1, &[12])),
         Some(("FLIGHT_COMMAND", Origin::Operator))

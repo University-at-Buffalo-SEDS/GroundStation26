@@ -60,29 +60,12 @@ enum Rule {
 // not (Rylan, msg373): an unplugged umbilical means the link was severed, and
 // a launch command must not fire late after that. ABORT is still sent.
 
-/// Automatic (0x80-tagged) commands toward the safe state are kept like
-/// ABORT, as before: the overpressure relief (Nitrous and Nitrogen close,
-/// Dump and Vent open), the pilot close that ends the overpressure window,
-/// and the Actuator Board overpressure abort (`gse::overpressure`). The tag
-/// marks the origin only, so the same automatic bytes from another station
-/// controller are kept too. Operator copies of these bytes are dropped.
-pub(super) const AUTOMATIC_SAFE_DIRECTION_KEPT: &[(&str, u8)] = &[
-    ("VALVE_COMMAND", 1),     // Vent open
-    ("VALVE_COMMAND", 2),     // Dump open
-    ("VALVE_COMMAND", 3),     // Pilot close
-    ("ACTUATOR_COMMAND", 12), // Nitrogen close
-    ("ACTUATOR_COMMAND", 13), // Nitrous close
-    ("ACTUATOR_COMMAND", 16), // Overpressure abort
-];
-
-/// Automatic (0x80-tagged) commands kept with their dev behaviour until
-/// Rylan decides: removing automatic overpressure behaviour needs him first.
-/// The overpressure window's Pilot open (950 psi, `gse::overpressure`); an
-/// operator Pilot open is dropped. Removing the entry makes it drop.
-pub(super) const AUTOMATIC_KEPT_PENDING_RYLAN: &[(&str, u8)] = &[
-    ("VALVE_COMMAND", 0), // Pilot open
-];
-
+// Automatic (0x80-tagged) overpressure commands are dropped like the others
+// (msg373): the Valve Board runs overpressure protection itself (850 psi
+// relief, 950 psi pilot window and Abort) and reaches the Actuator Board over
+// the fill CAN bus, so the station's automatic copies are duplicates
+// (ValveBoard26 Core/Src/overpressure.c). The tag still names the origin in
+// the report.
 const AUTOMATIC_TAG: u8 = 0x80;
 
 /// While the peer stays away, drops are reported at most this often.
@@ -108,7 +91,7 @@ pub(super) struct Dropped {
 /// Whether a queued frame is dropped while the peer is away, and as what.
 /// None keeps it: ABORT, FLIGHT_STATE and the other station network
 /// variables, heartbeats, time sync, receipts, discovery, read-only queries,
-/// automatic safe-direction commands, SDT frames, frames
+/// SDT frames, frames
 /// failing their CRC and everything else.
 pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
     static KINDS: OnceLock<Vec<(sedsnet::config::DataType, &'static str, Rule)>> = OnceLock::new();
@@ -130,14 +113,7 @@ pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
     let origin = match rule {
         Rule::Actuating => {
             let byte = body.first().copied().unwrap_or(0);
-            let command = byte & !AUTOMATIC_TAG;
             let automatic = byte & AUTOMATIC_TAG != 0;
-            if automatic
-                && (AUTOMATIC_SAFE_DIRECTION_KEPT.contains(&(kind, command))
-                    || AUTOMATIC_KEPT_PENDING_RYLAN.contains(&(kind, command)))
-            {
-                return None;
-            }
             if automatic {
                 Origin::Automatic
             } else {
