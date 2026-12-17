@@ -164,7 +164,7 @@ class GrainGeometry(unittest.TestCase):
         stl = hybrid_stl.analyse()
         cfg = dict(hm.grain_config(SPEC, SPEC['flight_grain']))
         self.assertEqual(stl['points'], cfg['star_points'])
-        # The radii agree within an explicit tolerance. The print file's tips are about 0.43 mm further out than the
+        # The radii agree within an explicit tolerance. The STL's tips are about 0.43 mm further out than the
         # motor file's (2026-12-16; its roots agree to under 0.1 mm), so the tip tolerance is 0.5 mm. The length is
         # not compared: the STL is a shorter design file of the same section.
         self.assertLess(abs(stl['tip_radius_mm'] / 1000 - cfg['star_tip_radius_m']), 0.5e-3, 'tip radius')
