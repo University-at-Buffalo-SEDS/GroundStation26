@@ -75,8 +75,8 @@ The link estimates feed SEDSnet's per-frame path scheduling (earliest expected
 delivery) when a board is reachable both over the umbilical and the radio;
 measurement refines them. A transport that reports peer presence
 (`CommsDevice::peer_connected`, the Pico-Fi umbilical) gets no write attempts
-while the peer is away; its queued frames wait in order and go out on its
-return, with one journal line per change
+while the peer is away; its queued frames wait and, on its return, drain with
+the same priority order as before, with one journal line per change
 ([picofi-ethernet.md](../picofi-ethernet.md)). On a side that offers compact bundles the router
 protects nothing itself: the station's radio writer protects each ordinary
 write and sends the repairs at the end of its window

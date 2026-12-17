@@ -60,6 +60,14 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
             let mut last_owed_settings_turn: Option<TxDeadline> = None;
             let mut failed_writes=retained_write_retries::Retained::default();
             let mut peer_watch = PeerLinkWatch::default();
+            // Checked once: a transport without a presence signal never pays
+            // for the gate below.
+            let reports_presence = tx_worker_comms
+                .lock()
+                .expect("failed to get lock")
+                .peer_connected()
+                .is_some();
+            let mut peer_was_away = false;
             loop {
                 match comms_shutdown_rx.try_recv() {
                     Ok(_)
@@ -74,15 +82,27 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                 }
 
                 // Absent peer (Pico-Fi umbilical unplugged): no write attempts.
-                // Queued frames stay queued in order; the first is written as
-                // soon as the peer is back (checked every millisecond).
-                if !peer_watch.allows_write(
-                    worker_name,
-                    &**tx_worker_comms.lock().expect("failed to get lock"),
-                    &transport_observation,
-                ) {
-                    thread::sleep(Duration::from_millis(COMMS_IDLE_SLEEP_MS));
-                    continue;
+                // Every queued frame moves into the backlog, as the old retry
+                // loop did, so the first writes after the return follow the
+                // same priority order as before (checked every millisecond).
+                if reports_presence {
+                    let present = peer_watch.allows_write(
+                        worker_name,
+                        &**tx_worker_comms.lock().expect("failed to get lock"),
+                        &transport_observation,
+                    );
+                    if !present || peer_was_away {
+                        // Away, or the first pass back: drain the whole channel.
+                        let mut unbounded = usize::MAX;
+                        if !backlog.refill(&mut comms_handle.tx_rx, &mut unbounded) {
+                            return;
+                        }
+                    }
+                    peer_was_away = !present;
+                    if !present {
+                        thread::sleep(Duration::from_millis(COMMS_IDLE_SLEEP_MS));
+                        continue;
+                    }
                 }
 
                 let mut sent_any = false;
@@ -572,6 +592,9 @@ pub(super) fn spawn_legacy_comms_worker_thread(
                 let mut comms = comms.lock().expect("failed to get lock");
                 // Absent peer: no write attempts; queued frames wait in order.
                 let tx_allowed = peer_watch.allows_write(worker_name, &**comms, &transport_observation);
+                if !tx_allowed && comms_handle.tx_rx.is_closed() && comms_handle.tx_rx.is_empty() {
+                    return;
+                }
                 for _ in 0..COMMS_TX_BURST {
                     if !tx_allowed {
                         break;

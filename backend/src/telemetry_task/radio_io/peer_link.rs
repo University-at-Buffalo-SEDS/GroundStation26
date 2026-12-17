@@ -1,7 +1,9 @@
 //! Peer presence for transports that report it (Pico-Fi TCP, the umbilical).
 //!
 //! While the peer is away the TX workers attempt no writes: every queued frame
-//! stays queued, in order, and goes out as soon as the peer is back. Producers
+//! stays queued and, once the peer is back, drains with the same priority
+//! order as before (the generic worker moves the whole channel into its
+//! backlog while away and on the first pass back). Producers
 //! see no difference: what they enqueue is accepted or refused exactly as
 //! before (for example "side owner tracking busy" at the owner cap). One line
 //! is logged per change of presence instead of a failed write every retry gap.

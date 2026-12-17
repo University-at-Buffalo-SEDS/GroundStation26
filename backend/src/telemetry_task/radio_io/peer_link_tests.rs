@@ -274,3 +274,64 @@ fn not_connected_write_is_one_change_while_other_failures_keep_the_old_log() {
     }
     assert_eq!(changes(name), vec![true, false]);
 }
+
+#[tokio::test]
+async fn a_command_queued_at_the_return_is_written_ahead_of_older_held_frames() {
+    let name = "peer_fixture_reconnect_priority";
+    let fx = Fixture::start(name, false, false).await;
+    for n in 0..3000 {
+        enqueue(&fx.activity, &fx.sender, n).unwrap();
+    }
+    thread::sleep(Duration::from_millis(100));
+    // A higher-priority command arrives as the cable goes back in. The old
+    // retry loop had every held frame in the backlog already, so it chose by
+    // priority among all of them: this frame first.
+    let command = vec![0xC3, 0x01, 0x02];
+    fx.activity
+        .try_enqueue_owned(true, command.clone(), |owned| {
+            fx.sender
+                .send((200, owned))
+                .map_err(|_| sedsnet::TelemetryError::HandlerError("closed"))
+        })
+        .unwrap();
+    fx.ready.store(1, Ordering::Release);
+    let sent = fx.collect(3001, Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        sent[0], command,
+        "priority order on return differs from before"
+    );
+    assert_eq!(sent[1..].to_vec(), (0..3000).map(frame).collect::<Vec<_>>());
+    fx.stop();
+}
+
+#[tokio::test]
+async fn closed_queue_still_ends_the_worker_while_the_peer_is_away() {
+    for (name, legacy) in [
+        ("peer_fixture_closed_general", false),
+        ("peer_fixture_closed_legacy", true),
+    ] {
+        let fx = Fixture::start(name, legacy, false).await;
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(changes(name), vec![false]);
+        let Fixture {
+            state,
+            sender,
+            workers,
+            ..
+        } = fx;
+        drop(sender);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // The TX thread (the general worker's receive thread ends at shutdown).
+        while !workers[0].is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "{name}: worker kept running on a closed queue"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        state.request_shutdown();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
+}
