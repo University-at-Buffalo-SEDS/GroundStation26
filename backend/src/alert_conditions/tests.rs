@@ -46,6 +46,7 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
         raised_at_ms: 1,
         updated_at_ms: 1,
         resolved_at_ms: None,
+        while_needed: false,
     };
     let keys = [
         Key::BoardAbort(BoardKey::Rf),
@@ -546,6 +547,7 @@ fn display_priority_follows_the_remaining_active_cause() {
             raised_at_ms: 1000,
             updated_at_ms: 1000,
             resolved_at_ms: None,
+            while_needed: false,
         }
     }
     for pair in [

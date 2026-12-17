@@ -306,3 +306,46 @@ async fn only_an_actions_account_may_acknowledge_or_dismiss_and_a_viewer_still_r
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
 }
+
+/// Review msg360 item 2: an acknowledgement covers the occurrence as it was.
+/// After its message changes (`updated_at_ms` later than the review) the same
+/// occurrence can be acknowledged again and the review moves forward; a repeat
+/// without a change does nothing.
+#[tokio::test]
+async fn a_changed_occurrence_can_be_acknowledged_again() {
+    let (_dir, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let key = Key::StationHeartbeatEnqueue;
+    let now = || crate::telemetry_task::get_current_timestamp_ms() as i64;
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "First".into(),
+        now(),
+    );
+    let app = super::router(state.clone(), String::new());
+    let id = occurrence(&state, key);
+    let (status, first) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let reviewed = first["review"]["reviewed_at_ms"].as_i64().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let changed_at = now();
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "Second".into(),
+        changed_at,
+    );
+    assert_eq!(occurrence(&state, key).1, id.1, "the same occurrence");
+    assert!(changed_at > reviewed);
+    let mut hints = state.alert_reviews_tx.subscribe();
+    let (status, again) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert!(again["review"]["reviewed_at_ms"].as_i64().unwrap() >= changed_at);
+    assert!(hints.try_recv().is_ok());
+    let (_, repeat) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    assert_eq!(repeat["review"], again["review"]);
+    assert!(hints.try_recv().is_err(), "an unchanged repeat is not news");
+}

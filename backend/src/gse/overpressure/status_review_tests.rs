@@ -273,6 +273,9 @@ async fn reason_or_connection_changes_drop_the_review_link_without_clearing_the_
 /// is never heard, and no board_offline row exists (Startup raises none). The
 /// registry links it to the VB outage, but the served view does not list it:
 /// the VB is only not connected. Heard again, it is the normal error.
+/// msg358/359 and review msg360 item 3: a row active before the restart only
+/// because the VB was absent while nothing needed it (`while_needed` false, as
+/// every journal row written before this change) is only "not connected".
 #[tokio::test]
 async fn a_restored_stale_reading_error_with_the_vb_absent_is_only_not_connected() {
     use axum::http::{Request, StatusCode, header};
@@ -299,6 +302,7 @@ async fn a_restored_stale_reading_error_with_the_vb_absent_is_only_not_connected
             raised_at_ms: 10,
             updated_at_ms: 10,
             resolved_at_ms: None,
+            while_needed: false,
         }],
     );
     let before = state.alert_conditions.snapshot();
@@ -359,7 +363,12 @@ async fn a_restored_stale_reading_error_with_the_vb_absent_is_only_not_connected
     // Served view (msg358/359): the VB is only not connected and nothing
     // needs it, so the restored row is neither listed nor an outage to review.
     let served = state.alert_conditions.display_snapshot();
-    assert!(served.records.iter().all(|r| r.occurrence_id != "earlier:8"));
+    assert!(
+        served
+            .records
+            .iter()
+            .all(|r| r.occurrence_id != "earlier:8")
+    );
     assert!(!served.awaiting_evidence.contains(&key.wire()));
     let (status, list) = call(None).await;
     assert_eq!(status, StatusCode::OK);
@@ -475,6 +484,7 @@ async fn the_tick_serves_the_absent_vb_error_only_while_the_vb_is_needed() {
             raised_at_ms: 10,
             updated_at_ms: 10,
             resolved_at_ms: None,
+            while_needed: false,
         }],
     );
     let served = |state: &AppState| {
@@ -510,6 +520,66 @@ async fn the_tick_serves_the_absent_vb_error_only_while_the_vb_is_needed() {
     });
     publish_degraded(&state);
     assert!(served(&state), "last reading this run: pressurised");
+    assert_eq!(
+        state.alert_conditions.current_state(key),
+        Some(ConditionState::Unknown),
+        "the registry state stays what refusals and producers read"
+    );
+    assert!(matches!(
+        queued.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+/// Review msg360 item 3: a restart with a pressurised tank (the row was active
+/// while the VB was needed), flight state Idle and the VB absent: the restored
+/// error stays listed until the VB has been heard this run.
+#[tokio::test]
+async fn a_restored_error_that_mattered_stays_listed_until_the_vb_is_heard() {
+    let (_dir, state, mut queued, _headers) = preauth_fixture().await;
+    let key = Key::TankOverpressureProtectionDegraded;
+    crate::alert_condition_runtime::restore_for_test(
+        &state,
+        vec![crate::alert_conditions::Record {
+            key: key.wire(),
+            cause_id: None,
+            occurrence_id: "earlier:10".into(),
+            authority: "earlier".into(),
+            severity: Severity::Error,
+            source: "VB".into(),
+            message: "Tank overpressure protection degraded: no fresh tank pressure reading."
+                .into(),
+            state: ConditionState::Active,
+            raised_at_ms: 10,
+            updated_at_ms: 10,
+            resolved_at_ms: None,
+            while_needed: true,
+        }],
+    );
+    let served = |state: &AppState| state.alert_conditions.display_snapshot();
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    publish_degraded(&state);
+    let view = served(&state);
+    assert!(view.records.iter().any(|r| r.occurrence_id == "earlier:10"
+        && r.state == ConditionState::Unknown
+        && r.severity == Severity::Error));
+    assert!(view.awaiting_evidence.contains(&key.wire()));
+    // Heard once (long ago, not connected now) and nothing needs it: hidden.
+    let long_ago = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(600))
+        .unwrap();
+    state.network_health.lock().unwrap().observe(
+        "VB",
+        long_ago,
+        crate::telemetry_task::get_current_timestamp_ms(),
+    );
+    publish_degraded(&state);
+    assert!(
+        served(&state)
+            .records
+            .iter()
+            .all(|r| r.occurrence_id != "earlier:10")
+    );
     assert_eq!(
         state.alert_conditions.current_state(key),
         Some(ConditionState::Unknown),

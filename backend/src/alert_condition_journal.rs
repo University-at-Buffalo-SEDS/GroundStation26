@@ -371,6 +371,7 @@ mod tests {
                 raised_at_ms: 100,
                 updated_at_ms: at,
                 resolved_at_ms: None,
+                while_needed: false,
             },
         };
         // Unknown-only, as journaled by the old registry.

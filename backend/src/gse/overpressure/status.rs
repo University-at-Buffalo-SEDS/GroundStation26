@@ -17,7 +17,8 @@ pub(crate) fn publish_degraded(state: &AppState) {
 /// Board presence for the condition display (`alert_conditions::presence`):
 /// heard since this start, heard now, and needed. Every board is needed outside
 /// Startup and Idle; the Valve Board also while a GSE sequence runs or while
-/// its last reading this run showed a pressurised tank (above about 0 psi).
+/// its last valid reading this run showed a pressurised tank (above
+/// `TRUST_ZERO_PSI`, 30 psi).
 /// Read only; it decides no protection, refusal or command.
 fn presence(state: &AppState) -> crate::alert_conditions::Presence {
     use crate::alert_conditions::{BoardKey, Presence};

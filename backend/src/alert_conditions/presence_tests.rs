@@ -17,6 +17,7 @@ fn earlier_row(key: Key, n: u64) -> Record {
         raised_at_ms: 10,
         updated_at_ms: 10,
         resolved_at_ms: None,
+        while_needed: false,
     }
 }
 
@@ -51,7 +52,10 @@ fn restored_rows_about_a_board_not_heard_since_the_start_are_not_listed() {
     );
     assert_eq!(shown.revision, full.revision);
     // The registry and everything a safety check reads are unchanged.
-    assert_eq!(registry.current_state(READOUT), Some(ConditionState::Unknown));
+    assert_eq!(
+        registry.current_state(READOUT),
+        Some(ConditionState::Unknown)
+    );
     assert_eq!(
         registry.current_state(VB_OFFLINE),
         Some(ConditionState::Unknown)
@@ -76,7 +80,10 @@ fn the_restored_error_shows_again_when_the_valve_board_is_connected_or_needed() 
         let before = registry.snapshot().revision;
         assert!(registry.set_presence(presence.clone()).changed);
         let shown = registry.display_snapshot();
-        assert!(shown.revision > before, "a presence change is a new revision");
+        assert!(
+            shown.revision > before,
+            "a presence change is a new revision"
+        );
         let readout = shown
             .records
             .iter()
@@ -86,7 +93,10 @@ fn the_restored_error_shows_again_when_the_valve_board_is_connected_or_needed() 
         assert_eq!(readout.state, ConditionState::Unknown);
         assert!(!shown.complete);
         assert!(shown.awaiting_evidence.contains(&READOUT.wire()));
-        assert!(!registry.set_presence(presence).changed, "no change, no revision");
+        assert!(
+            !registry.set_presence(presence).changed,
+            "no change, no revision"
+        );
     }
 }
 
@@ -196,7 +206,10 @@ fn a_recurrence_is_a_new_occurrence_and_is_listed() {
     });
     let raise = |registry: &mut Registry, at| {
         registry.observe(READOUT, ConditionState::Active, "degraded".into(), at);
-        registry.current_link(READOUT).unwrap().condition_occurrence_id
+        registry
+            .current_link(READOUT)
+            .unwrap()
+            .condition_occurrence_id
     };
     let first = raise(&mut registry, 10);
     registry.observe(READOUT, ConditionState::Resolved, "trusted".into(), 11);
@@ -220,4 +233,123 @@ fn resolved_and_other_conditions_are_never_hidden() {
         ])
         .unwrap();
     assert_eq!(registry.display_snapshot().records.len(), 3);
+}
+
+/// Review msg360 item 3: a degraded row that was active while it mattered
+/// before the restart (pressurised tank: VB needed) stays listed, with flight
+/// state Idle and VB absent, until the VB has been heard this run.
+#[test]
+fn a_restored_row_that_mattered_stays_listed_until_the_valve_board_is_heard() {
+    let mut mattered = earlier_row(READOUT, 2);
+    mattered.while_needed = true;
+    let mut registry = Registry::new("now".into(), [READOUT, VB_OFFLINE]);
+    registry
+        .restore(vec![earlier_row(VB_OFFLINE, 1), mattered])
+        .unwrap();
+    let shown = registry.display_snapshot();
+    assert_eq!(keys(&shown), [READOUT.wire()]);
+    assert!(shown.awaiting_evidence.contains(&READOUT.wire()));
+    assert!(!shown.complete);
+    // Heard once this run, then gone again while nothing needs it: back to
+    // the ordinary rule. The degraded row is not connected; the restored
+    // outage row now stands for the board as the one item.
+    registry.set_presence(Presence {
+        heard: [BoardKey::Vb].into(),
+        ..Default::default()
+    });
+    assert_eq!(keys(&registry.display_snapshot()), [VB_OFFLINE.wire()]);
+    assert_eq!(
+        registry.current_state(READOUT),
+        Some(ConditionState::Unknown)
+    );
+}
+
+/// The mark is journaled when the row is raised while VB is needed, or when VB
+/// becomes needed while the row is active; never for a row raised while
+/// nothing needed the absent VB.
+#[test]
+fn whether_the_row_mattered_is_journaled() {
+    let absent = Some(ReadoutSource {
+        board: BoardKey::Vb,
+        absent: true,
+    });
+    let mut registry = Registry::new("now".into(), [READOUT]);
+    registry.restore(Vec::new()).unwrap();
+    let raised = registry.observe_with_readout_source(
+        READOUT,
+        ConditionState::Active,
+        "no fresh reading".into(),
+        100,
+        absent,
+    );
+    assert!(
+        !raised.journal.unwrap().record.while_needed,
+        "only not connected"
+    );
+    let needed = registry.set_presence(Presence {
+        needed: [BoardKey::Vb].into(),
+        ..Default::default()
+    });
+    assert!(
+        needed.journal.unwrap().record.while_needed,
+        "pressurised now"
+    );
+    // Already marked: a later presence change journals nothing.
+    assert!(registry.set_presence(Presence::default()).journal.is_none());
+
+    let mut registry = Registry::new("now".into(), [READOUT]);
+    registry.restore(Vec::new()).unwrap();
+    registry.set_presence(Presence {
+        needed: [BoardKey::Vb].into(),
+        ..Default::default()
+    });
+    let raised = registry.observe_with_readout_source(
+        READOUT,
+        ConditionState::Active,
+        "no fresh reading".into(),
+        100,
+        absent,
+    );
+    assert!(raised.journal.unwrap().record.while_needed);
+}
+
+/// Review msg360 item 2: `updated_at_ms` moves on a state or message change
+/// (an acknowledgement older than that no longer covers the row) and not on a
+/// repeat of the same message (debounce unchanged).
+#[test]
+fn a_state_or_message_change_moves_updated_at_and_a_repeat_does_not() {
+    let mut registry = Registry::new("now".into(), [READOUT]);
+    registry.restore(vec![earlier_row(READOUT, 2)]).unwrap();
+    let restored = registry.snapshot().records[0].updated_at_ms;
+    let active = registry.observe(
+        READOUT,
+        ConditionState::Active,
+        "from the earlier run".into(),
+        200,
+    );
+    assert_eq!(
+        active.journal.unwrap().record.updated_at_ms,
+        200,
+        "Unknown to Active"
+    );
+    assert!(restored < 200);
+    let repeat = registry.observe(
+        READOUT,
+        ConditionState::Active,
+        "from the earlier run".into(),
+        300,
+    );
+    assert!(repeat.journal.is_none());
+    assert_eq!(registry.snapshot().records[0].updated_at_ms, 200);
+    let reason = registry.observe(
+        READOUT,
+        ConditionState::Active,
+        "stale during fill".into(),
+        400,
+    );
+    let record = reason.journal.unwrap().record;
+    assert_eq!(
+        (record.occurrence_id.as_str(), record.updated_at_ms),
+        ("earlier:2", 400)
+    );
 }

@@ -10,7 +10,8 @@ use super::*;
 /// What the station knows about the boards right now, for the display only.
 /// `heard`: heard at least once since this station start. `connected`: heard
 /// now. `needed`: a running sequence, a non-idle flight state or a
-/// pressurised tank needs the board, so its loss is an error again.
+/// pressurised tank (last valid tank pressure above `TRUST_ZERO_PSI`, 30 psi)
+/// needs the board, so its loss is an error again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Presence {
     pub heard: BTreeSet<BoardKey>,
@@ -27,10 +28,52 @@ impl Registry {
         }
         self.presence = presence;
         self.advance();
+        let key = Key::TankOverpressureProtectionDegraded;
+        let marks = self.restored
+            && self
+                .current
+                .get(&key)
+                .is_some_and(|r| r.state == ConditionState::Active && !r.while_needed)
+            && self.degraded_matters();
+        if !marks {
+            return Change {
+                changed: true,
+                journal: None,
+            };
+        }
+        // The active row now matters (the Valve Board became connected or
+        // needed): journal that, so a restart keeps it listed.
+        let record = {
+            let row = self.current.get_mut(&key).expect("checked above");
+            row.while_needed = true;
+            row.clone()
+        };
+        if self.pending.len() < MAX_PENDING_JOURNAL {
+            self.pending.insert(self.revision);
+        } else {
+            self.persistence_error = Some(
+                "Condition journal backlog exceeded bounded tracking; checkpoint required".into(),
+            );
+        }
         Change {
             changed: true,
-            journal: None,
+            journal: Some(JournalEntry {
+                authority: self.authority.clone(),
+                revision: self.revision,
+                record,
+            }),
         }
+    }
+
+    /// Whether this run's active tank protection row matters now: the Valve
+    /// Board is connected or needed, or the reason is not the missing board.
+    pub(super) fn degraded_matters(&self) -> bool {
+        let vb = BoardKey::Vb;
+        self.presence.connected.contains(&vb)
+            || self.presence.needed.contains(&vb)
+            || !self
+                .reported_stale_source
+                .is_some_and(|source| source.board == vb)
     }
 
     /// Whether `record` only says that a board is not connected while nothing
@@ -40,7 +83,10 @@ impl Registry {
     /// - the tank overpressure protection row while the Valve Board is not
     ///   connected, when it is a row restored from an earlier run (not
     ///   confirmed this run) or an active row whose only reason is the missing
-    ///   fresh reading from that board.
+    ///   fresh reading from that board. A restored row that mattered before the
+    ///   restart (`while_needed`: active while the board was connected or
+    ///   needed, e.g. a pressurised tank) stays listed until the Valve Board has
+    ///   been heard this run.
     ///
     /// Never for a resolved row, a needed board, a connected Valve Board (its
     /// stale or untrusted data is the normal error) or any other condition.
@@ -62,7 +108,10 @@ impl Registry {
                     return false;
                 }
                 match state {
-                    ConditionState::Unknown => record.authority != self.authority,
+                    ConditionState::Unknown => {
+                        record.authority != self.authority
+                            && !(record.while_needed && !presence.heard.contains(&vb))
+                    }
                     ConditionState::Active => self
                         .reported_stale_source
                         .is_some_and(|source| source.board == vb),

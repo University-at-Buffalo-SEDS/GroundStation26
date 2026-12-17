@@ -216,7 +216,9 @@ pub(super) async fn review(
         "INSERT INTO alert_occurrence_reviews
         (run_authority, authority, occurrence_id, action, source, condition_key,
         reviewed_at_ms, reviewed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(run_authority, authority, occurrence_id, action) DO NOTHING",
+        ON CONFLICT(run_authority, authority, occurrence_id, action) DO UPDATE SET
+        reviewed_at_ms = excluded.reviewed_at_ms, reviewed_by = excluded.reviewed_by
+        WHERE alert_occurrence_reviews.reviewed_at_ms < ?",
     )
     .bind(&run)
     .bind(&record.authority)
@@ -226,6 +228,10 @@ pub(super) async fn review(
     .bind(&record.key)
     .bind(super::alerts::now_ms_i64())
     .bind(name)
+    // A review covers the occurrence as it was (msg360): once its state or
+    // message changed after the stored review (`updated_at_ms` later), a new
+    // acknowledgement replaces it; a repeat of an unchanged one does nothing.
+    .bind(record.updated_at_ms)
     .execute(&state.auth_db)
     .await;
     match insert {

@@ -180,6 +180,13 @@ pub struct Record {
     pub raised_at_ms: i64,
     pub updated_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
+    /// Tank overpressure protection only: the row was active while the Valve
+    /// Board was connected or needed (or for a reason other than the missing
+    /// board), so it mattered. Journaled; restored after a restart such a row
+    /// stays listed until the Valve Board has been heard (display only, see
+    /// `presence.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_needed: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct KnownCondition {
@@ -594,10 +601,17 @@ impl Registry {
                 raised_at_ms: at_ms,
                 updated_at_ms: at_ms,
                 resolved_at_ms: None,
+                while_needed: false,
             }
         };
         record.state = state;
         record.message = message;
+        if key == Key::TankOverpressureProtectionDegraded
+            && state == ConditionState::Active
+            && self.degraded_matters()
+        {
+            record.while_needed = true;
+        }
         record.updated_at_ms = at_ms;
         record.resolved_at_ms = (state == ConditionState::Resolved).then_some(at_ms);
         if state == ConditionState::Resolved {
@@ -1003,7 +1017,10 @@ impl Registry {
         self.restored
             && !self.authority.is_empty()
             && self.authority.len() <= 128
-            && self.awaiting.iter().all(|key| ignored.contains(&key.wire()))
+            && self
+                .awaiting
+                .iter()
+                .all(|key| ignored.contains(&key.wire()))
             && self.pending.is_empty()
             && self.persistence_error.is_none()
             && self.bootstrap_incomplete.is_none()
