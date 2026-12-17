@@ -55,18 +55,10 @@ enum Rule {
     LogOnly,
 }
 
-/// Launch-class commands keep their dev behaviour (queued while away, written
-/// on the return) until Rylan decides: the launch path does not change
-/// without him. Matched on the command byte without the automatic tag.
-/// Removing an entry makes that command drop like the others.
-pub(super) const LAUNCH_CLASS_KEPT_PENDING_RYLAN: &[(&str, u8)] = &[
-    // FlightComputerCommands::Launch
-    ("FLIGHT_COMMAND", 1),
-    // ValveBoardCommands::Sequence
-    ("VALVE_COMMAND", 6),
-    // ActuatorBoardCommands::IgniterSequence
-    ("ACTUATOR_COMMAND", 14),
-];
+// Launch-class commands (FLIGHT_COMMAND Launch, VALVE_COMMAND Sequence,
+// ACTUATOR_COMMAND IgniterSequence) are dropped like the others, tagged or
+// not (Rylan, msg373): an unplugged umbilical means the link was severed, and
+// a launch command must not fire late after that. ABORT is still sent.
 
 /// Automatic (0x80-tagged) commands toward the safe state are kept like
 /// ABORT, as before: the overpressure relief (Nitrous and Nitrogen close,
@@ -116,7 +108,7 @@ pub(super) struct Dropped {
 /// Whether a queued frame is dropped while the peer is away, and as what.
 /// None keeps it: ABORT, FLIGHT_STATE and the other station network
 /// variables, heartbeats, time sync, receipts, discovery, read-only queries,
-/// launch-class and automatic safe-direction commands, SDT frames, frames
+/// automatic safe-direction commands, SDT frames, frames
 /// failing their CRC and everything else.
 pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
     static KINDS: OnceLock<Vec<(sedsnet::config::DataType, &'static str, Rule)>> = OnceLock::new();
@@ -140,10 +132,9 @@ pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
             let byte = body.first().copied().unwrap_or(0);
             let command = byte & !AUTOMATIC_TAG;
             let automatic = byte & AUTOMATIC_TAG != 0;
-            if LAUNCH_CLASS_KEPT_PENDING_RYLAN.contains(&(kind, command))
-                || (automatic
-                    && (AUTOMATIC_SAFE_DIRECTION_KEPT.contains(&(kind, command))
-                        || AUTOMATIC_KEPT_PENDING_RYLAN.contains(&(kind, command))))
+            if automatic
+                && (AUTOMATIC_SAFE_DIRECTION_KEPT.contains(&(kind, command))
+                    || AUTOMATIC_KEPT_PENDING_RYLAN.contains(&(kind, command)))
             {
                 return None;
             }
