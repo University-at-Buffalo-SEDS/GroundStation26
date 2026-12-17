@@ -49,6 +49,15 @@ def _pins():
     return text, start, end, dict(zip(NAMES, hashes))
 
 
+def pins() -> dict[str, str]:
+    """The SHA-256 this build needs of each file, by name."""
+    return _pins()[3]
+
+
+def sha_text(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _sha(name: str) -> str:
     try:
         return hashlib.sha256(path(name).read_bytes()).hexdigest()

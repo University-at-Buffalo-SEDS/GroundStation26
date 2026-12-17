@@ -159,12 +159,13 @@ class GrainGeometry(unittest.TestCase):
     @unittest.skipUnless(motor_data.path(motor_data.STL).is_file(),
                          f'{motor_data.STL} is not in {motor_data.folder()} (optional, docs/motor-data.md)')
     def test_star_reproduces_the_stl(self):
+        # The flight grain's size comes from the motor file (motor_spec.py); the STL is a design file of the same
+        # star shape, used here to check the star geometry against an independent slice.
         stl = hybrid_stl.analyse()
-        cfg = hm.grain_config(SPEC, SPEC['flight_grain'])
+        cfg = dict(hm.grain_config(SPEC, SPEC['flight_grain']))
         self.assertEqual(stl['points'], cfg['star_points'])
-        self.assertLess(abs(stl['tip_radius_mm'] / 1000 - cfg['star_tip_radius_m']), 1e-5)
-        self.assertLess(abs(stl['root_radius_mm'] / 1000 - cfg['star_root_radius_m']), 1e-5)
-        self.assertLess(abs(stl['length_mm'] / 1000 - cfg['grain_length_m']), 1e-5)
+        cfg.update(star_tip_radius_m=stl['tip_radius_mm'] / 1000, star_root_radius_m=stl['root_radius_mm'] / 1000,
+                   grain_length_m=stl['length_mm'] / 1000)
         g = DATA.grain(cfg)
         self.assertLess(rel(g.at(0.0)[0], stl['port_area_mm2'] * 1e-6), 0.002)
         self.assertLess(rel(g.perim[0], stl['port_perimeter_mm'] * 1e-3), 0.02)

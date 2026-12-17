@@ -86,12 +86,17 @@ impl Config {
 
 /// A motor file and the hash that identifies its version. Served as
 /// `{name, sha256, sha256_short}`: `sha256_short` is the first 12 characters of
-/// `sha256` for display (null with it); it is not read back.
+/// `sha256` for display (null with it); it is not read back. The built-in
+/// model's file adds `derived_from`, the motor file its motor values were
+/// written from (`{name, sha256, sha256_short}`, the sha256 FlightForge's
+/// identity of that motor; docs/motor-data.md), when it names one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct MotorFile {
     pub name: String,
     #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub derived_from: Option<Box<MotorFile>>,
 }
 
 /// Characters of [`MotorFile::sha256_short`].
@@ -109,10 +114,14 @@ impl MotorFile {
 impl Serialize for MotorFile {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut st = s.serialize_struct("MotorFile", 3)?;
+        let mut st = s.serialize_struct("MotorFile", 4)?;
         st.serialize_field("name", &self.name)?;
         st.serialize_field("sha256", &self.sha256)?;
         st.serialize_field("sha256_short", &self.sha256_short())?;
+        match &self.derived_from {
+            Some(from) => st.serialize_field("derived_from", from)?,
+            None => st.skip_field("derived_from")?,
+        }
         st.end()
     }
 }

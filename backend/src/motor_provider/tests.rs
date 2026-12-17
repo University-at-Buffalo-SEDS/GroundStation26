@@ -133,6 +133,7 @@ fn a_motor_file_is_served_with_a_short_hash_that_is_not_read_back() {
     let file = MotorFile {
         name: "m.json".into(),
         sha256: Some("0123456789abcdef0123".into()),
+        derived_from: None,
     };
     let v = serde_json::to_value(&file).unwrap();
     assert_eq!(v["sha256"], "0123456789abcdef0123");
@@ -140,6 +141,29 @@ fn a_motor_file_is_served_with_a_short_hash_that_is_not_read_back() {
     assert_eq!(serde_json::from_value::<MotorFile>(v).unwrap(), file);
     let none = serde_json::to_value(MotorFile::default()).unwrap();
     assert!(none["sha256_short"].is_null(), "{none}");
+}
+
+#[test]
+fn the_built_in_file_names_the_motor_file_it_was_written_from() {
+    // Synthetic spec and hash.
+    let spec =
+        json!({"motor_file": {"name": "MadeUpMotor", "identity_sha256": "fedcba9876543210ff"}});
+    let from = builtin::derived_from(&spec).unwrap();
+    assert_eq!(from.name, "MadeUpMotor");
+    let file = MotorFile {
+        name: "hybrid_motor.json".into(),
+        sha256: None,
+        derived_from: Some(Box::new(from)),
+    };
+    let v = serde_json::to_value(&file).unwrap();
+    assert_eq!(v["derived_from"]["name"], "MadeUpMotor");
+    assert_eq!(v["derived_from"]["sha256_short"], "fedcba987654");
+    assert!(v["derived_from"].get("derived_from").is_none(), "{v}");
+    assert_eq!(serde_json::from_value::<MotorFile>(v).unwrap(), file);
+    // A spec without one names none, and the field is left out.
+    assert!(builtin::derived_from(&json!({})).is_none());
+    let plain = serde_json::to_value(MotorFile::default()).unwrap();
+    assert!(plain.get("derived_from").is_none(), "{plain}");
 }
 
 #[test]
@@ -277,6 +301,7 @@ fn grain_resolution_order_is_record_setting_file_default() {
         file: MotorFile {
             name: "m.json".into(),
             sha256: None,
+            derived_from: None,
         },
         grains: vec!["a".into(), "b".into()],
         grain_default: Some("a".into()),
@@ -427,6 +452,7 @@ fn a_mismatch_with_the_stamped_setup_is_named() {
         motor: Some(MotorFile {
             name: "M".into(),
             sha256: Some("aaaaaaaaaaaaaaaa".into()),
+            derived_from: None,
         }),
         grain: Some("star".into()),
         ..Setup::default()
@@ -570,6 +596,7 @@ fn ff_offer() -> Offer {
             file: MotorFile {
                 name: "A".into(),
                 sha256: Some("s".into()),
+                derived_from: None,
             },
             grains: vec!["star".into(), "round".into()],
             grain_labels: [("star".to_owned(), "Star".to_owned())].into(),
@@ -580,6 +607,7 @@ fn ff_offer() -> Offer {
             file: MotorFile {
                 name: "B".into(),
                 sha256: None,
+                derived_from: None,
             },
             problem: Some("motors/B/case.yaml cannot be read".into()),
             ..OfferedMotor::default()

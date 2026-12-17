@@ -10,6 +10,7 @@ fn motor(name: &str, purpose: &str, grains: &[&str], default: &str) -> OfferedMo
         file: MotorFile {
             name: name.into(),
             sha256: Some(format!("sha-{name}")),
+            derived_from: None,
         },
         purpose: purpose.into(),
         grains: grains.iter().map(|g| (*g).to_owned()).collect(),

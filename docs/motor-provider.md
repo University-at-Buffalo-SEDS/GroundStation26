@@ -342,7 +342,8 @@ A prediction uses, in order:
 
 The default lives only in the motor file. The team's motor is star: `fire_grain_default` is the star
 grain in the private `hybrid_motor.json` (since 2026-12-16; it was the cylindrical grain of the
-2026-11-16 fire), and the FlightForge static-fire motor's one grain is its star. Nothing in this
+2026-11-16 fire), written there from the motor file with its size (`tools/flight_profile/motor_spec.py`),
+and the FlightForge static-fire motor's one grain is its star. Nothing in this
 repository names a default grain. The 2026-11-16 seed fire names its grain (`cylindrical_preset`)
 in its record, so it is still rerun and fitted with what it burned; a station whose archive holds
 the seed without a grain gets it at start.
@@ -429,11 +430,16 @@ Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
     "edit_permission": "send_commands", "editable": true, "edit_reason": null,
     "updated_at_ms": 1767225600000, "updated_by": "operator"}],
  "setup": {"provider": "built-in", "provider_label": "Built-in model",
-           "motor": {"name": "hybrid_motor.json", "sha256": "...", "sha256_short": "..."},
+           "motor": {"name": "hybrid_motor.json", "sha256": "...", "sha256_short": "...",
+                     "derived_from": {"name": "ExampleMotor", "sha256": "...", "sha256_short": "..."}},
            "grain": "example_star", "grain_label": "Star", "grain_source": "setting",
            "purpose": "flight", "motor_source": "only_motor", "motor_reason": "the only motor",
            "refusal": null}}
 ```
+
+The built-in model's `motor` has `derived_from` when its `hybrid_motor.json` was written from a
+motor file (`motor_file`, [motor-data.md](motor-data.md) "From the motor file"): that motor's name
+and FlightForge identity. Its motor values and default grain come from there.
 
 - `settings` is a generic list: the app renders each entry by its `type` (`select`: the `options`,
   disabled ones with their `reason`). A grain option's `value` is its id, the value that is stored

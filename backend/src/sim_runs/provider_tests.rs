@@ -21,6 +21,7 @@ fn ff_offer() -> Offer {
         file: MotorFile {
             name: "A".into(),
             sha256: Some("feed".into()),
+            derived_from: None,
         },
         grains: vec!["star".into(), "round".into()],
         grain_default: Some("round".into()),
@@ -80,6 +81,7 @@ impl fp::BurnSource for Fake {
             motor_file: Some(MotorFile {
                 name: "A".into(),
                 sha256: Some("feed".into()),
+                derived_from: None,
             }),
             grain_source: Some(mp::GRAIN_FROM_MOTOR_FILE.into()),
             ..Predicted::default()

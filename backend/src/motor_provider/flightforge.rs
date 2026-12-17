@@ -245,6 +245,7 @@ pub fn describe(cfg: &Config, cancel: Option<&AtomicBool>) -> Result<Description
                         file: MotorFile {
                             name: text(&m["name"])?,
                             sha256: text(&m["identity"]["sha256"]),
+                            derived_from: None,
                         },
                         purpose: text(&m["use"]).unwrap_or_default(),
                         grains: m["grains"]
@@ -340,6 +341,7 @@ pub fn predict_burn(
         motor_file: Some(MotorFile {
             name: motor.into(),
             sha256: a["motor"]["identity"]["sha256"].as_str().map(str::to_owned),
+            derived_from: None,
         }),
         ..Predicted::default()
     })

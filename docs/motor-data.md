@@ -81,6 +81,53 @@ It prints that the motor model can run, or which file is missing or of another
 version. The files of a checkout older than the last calibration are another
 version: get the current ones from a teammate.
 
+## From the motor file
+
+The motor values of `hybrid_motor.json` come from one motor file: a FlightForge
+motor folder (`motor.json`, `case.yaml` and the print file it names), the one
+place they are kept. FlightForge reads it and gives them through its station API
+(`motor_spec`, FlightForge docs/station-api.md); the station never links
+FlightForge and runs the installed program, `data/flightforge/flightforge`.
+`tools/flight_profile/motor_spec.py` writes them into the spec:
+
+| from the motor file | into `hybrid_motor.json` |
+| --- | --- |
+| nozzle throat, exit, diverging half angle, throat erosion (`none` only) | `geometry`, and `model.eta_nozzle` = (1 + cos half angle)/2 |
+| tank bore, valve area and Cd, injector holes and Cd | `geometry` (the Cd values are priors) |
+| paraffin and ABS regression laws | `geometry` |
+| c* efficiency, longest burn | `model` (c* efficiency is a prior) |
+| the motor's grain: port (a printed star from the print file's port wall: points, root and tip radius), length, OD, paraffin density | the grain `fire_grain_default` names, which becomes the flight and fire default |
+
+The rest stays: the measured tank volume, assumed values (tank wall, stations)
+and the `calibrated` block, which overrides the priors. The spec records the
+source as `motor_file`: `{name, grain, grain_key, identity_sha256}`, the identity
+FlightForge gives every file a run of the motor reads. The station serves it as
+`derived_from` of the built-in model's motor file (docs/backend-contract.md).
+
+```sh
+python3 tools/flight_profile/motor_spec.py                       # check; exit 1 and the differences if they disagree
+python3 tools/flight_profile/motor_spec.py --write               # write, if the result is the version this build pins
+python3 tools/flight_profile/motor_spec.py --write --pin --motor NAME   # developers: write, rewrite the vectors, pin
+```
+
+The same motor file always gives the same bytes. So a station writes exactly
+the version its build pins, unless the motor file changed. Then nothing is
+written (the station keeps the file it can fly) and the tool lists the
+differences: a developer runs `--write --pin`, runs
+`scripts/check_private_motor_data.py --fingerprint data/motor_data`, commits the
+new pin and hands the new files out.
+
+**Drift cannot pass unseen:**
+
+- `./build.py flightforge` (and the FlightForge step of every build) runs the
+  write after installing FlightForge, for a program built for this machine.
+  Built for another machine (the Pi), it says to run the check on the station.
+- `tests/test_motor_spec.py` runs the check on a machine with the private files
+  and FlightForge installed and fails when the spec and the motor file differ.
+  Its other tests use made-up values.
+- A changed motor file changes its identity, so the check fails even when no
+  value changed.
+
 ## Without the files
 
 The reason everywhere is the same text: "Motor model unavailable:

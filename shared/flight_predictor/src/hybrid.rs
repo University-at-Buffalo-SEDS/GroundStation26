@@ -1564,11 +1564,11 @@ pub const GRAIN_FILE: &str = "sweet_v6_grain.json";
 /// The test vectors: read by the tests only, a station runs without them.
 pub const VECTORS_FILE: &str = "hybrid_vectors.json";
 /// The version of each file this build flies, as its SHA-256 (`tools/flight_profile/motor_data.py --pin` rewrites
-/// them after a calibration).
+/// them after a calibration, `motor_spec.py --write --pin` after a motor file change).
 pub const DATA_FILES: [(&str, &str); 4] = [
     (
         SPEC_FILE,
-        "eacfe9bdb3c822e4ef3773ccdd6e885773eee96e8e0eea5cb0a761710182a507",
+        "50d3e2efbdf857db183ef0f9b6cca07188ad65bbc1315ac5aebd850f51aba081",
     ),
     (
         CEA_FILE,
@@ -1580,7 +1580,7 @@ pub const DATA_FILES: [(&str, &str); 4] = [
     ),
     (
         VECTORS_FILE,
-        "3efc8c41a26a79d54e3cab958299bf87a761289cb91847a19fb2b26d0aec6396",
+        "65ab2b35b519af40f3cb9e5cbdc15298b43ccbf799026ddd693a714a74f8af14",
     ),
 ];
 

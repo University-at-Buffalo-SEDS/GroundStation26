@@ -175,8 +175,9 @@ def capture(tmp: Path, output: list, ready: str = "GS26-IMAGE-PRESENT", code: in
             "closing": {"backend": station_view.RESTART},
             "builds": [{"name": n, "title": t, "steps": [vars(s) for s in steps], "earlier": None, "optional": o}
                        for n, t, steps, o in builds]}
+    # No motor data: the install's motor model check (motor_spec.after_install) stays quiet on every machine.
     view_env = {events.DIR_ENV: str(folder), events.BUILD_ENV: "flightforge", ff.CHECKOUT_ENV: str(checkout),
-                ff.INSTALL_DIR_ENV: str(data)}
+                ff.INSTALL_DIR_ENV: str(data), "SEDS_MOTOR_DATA_DIR": str(tmp / "no-motor-data")}
 
     def git(cmd, cwd=None, env=None):
         return ff.subprocess.CompletedProcess(cmd, 0, COMMIT + "\n", "")

@@ -1027,6 +1027,25 @@ def _note(text: str) -> None:
     events.note(text)
 
 
+def sync_motor_model(repo_root: Path, data_dir: Path, target: str, say: Callable[[str], None] = print) -> None:
+    """The built-in model's motor values come from the motor file (docs/motor-data.md, "From the motor file"):
+    tools/flight_profile/motor_spec.py asks the installed program for them. A program built for another machine
+    cannot run here; the station checks with that tool itself."""
+    if not runs_here(target):
+        say("Motor model: FlightForge was built for another machine; on the station run "
+            "python3 tools/flight_profile/motor_spec.py to check the built-in model against the motor file.")
+        return
+    tools = str(repo_root / "tools" / "flight_profile")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    try:
+        import motor_spec
+    except ImportError as e:
+        say(f"Motor model: not checked against the motor file ({e}).")
+        return
+    motor_spec.after_install(data_dir, say)
+
+
 def install(repo_root: Path, pi: bool = False, remote: Optional[str] = None,
             say: Callable[[str], None] = print, docker: bool = False) -> bool:
     """The whole step. Never raises for a missing repository, key or build: returns False with the reason."""
@@ -1153,6 +1172,7 @@ def _attempt(repo_root: Path, data_dir: Path, pi: bool, remote: Optional[str], s
             prune_old_cache(checkout, say)
         step(VERIFY)
         answered = verify(data_dir, commit, target, say)
+        sync_motor_model(repo_root, data_dir, target, say)
         if current:
             return Outcome(CURRENT, f"up to date {named(tag, commit)}{answered} · data refreshed: {_counted(counts)}",
                            commit, tag=tag)

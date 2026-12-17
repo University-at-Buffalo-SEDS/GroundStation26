@@ -235,6 +235,18 @@ class ReviewFixTests(unittest.TestCase):
         with patch.object(ff.platform, "libc_ver", return_value=("glibc", "2.39")):
             ff.check_container_glibc(True, False, None)
 
+    def test_after_the_install_the_built_in_model_is_checked_against_the_motor_file(self) -> None:
+        messages: list = []
+        with tempfile.TemporaryDirectory() as d:
+            # A program built for another machine cannot answer here: the station checks itself.
+            ff.sync_motor_model(ROOT, Path(d), "made-up-cpu", messages.append)
+            self.assertIn("built for another machine", messages[0])
+            sys.path.insert(0, str(ROOT / "tools" / "flight_profile"))
+            import motor_spec
+            with patch.object(motor_spec, "after_install") as after:
+                ff.sync_motor_model(ROOT, Path(d), ff.platform.machine(), messages.append)
+            after.assert_called_once_with(Path(d), messages.append)
+
 
 if __name__ == "__main__":
     unittest.main()

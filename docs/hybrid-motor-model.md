@@ -26,19 +26,21 @@ both repositories fail until the copies match.
 | input | source |
 |---|---|
 | tank 15.854 L | measured (Rylan 2026-11-23, 967.45 in³); the preset agrees |
-| tank bore: (private motor data) | design preset |
-| valve Cd: (private motor data) | design preset |
-| injector: (private motor data) | design preset |
-| throat: (private motor data) | design preset |
-| c* efficiency: (private motor data) | design preset |
-| regression: (private motor data) | design preset |
+| tank bore: (private motor data) | the motor file |
+| valve Cd: (private motor data) | the motor file (prior) |
+| injector: (private motor data) | the motor file (Cd: prior) |
+| nozzle throat, exit and half angle: (private motor data) | the motor file |
+| c* efficiency: (private motor data) | the motor file (prior) |
+| regression: (private motor data) | the motor file |
 | cylindrical grain: (private motor data) | design preset; burned on 2026-11-16 |
-| star grain: (private motor data) | `motor_design/star_grain.stl`; the flight grain |
+| star grain: (private motor data) | the motor file's printed star (port wall of its print file, length and OD); the flight grain and the default |
 | thermochemistry | the preset's NASA CEA surface, sliced (section 3.3) |
 | ABS share vs radius | the preset's voxelised gyroid print (section 3.2) |
 
-The design preset is `tools/flight_profile/motor_design/current_single_port_baseline.preset.yaml`. Its full
-`.myrap` bundle stays out of git; its sha256 is recorded in `motor_design/README.md`.
+The motor file is the FlightForge motor folder the spec names (`motor_file`). `tools/flight_profile/motor_spec.py`
+writes its values into the spec and checks that the two agree (docs/motor-data.md, "From the motor file"); nothing
+else may change them. The design preset (`current_single_port_baseline`) is the source of the cylindrical grain
+only. Neither file is in git.
 
 Everything marked *assumed* in the spec is listed in section 10.
 
@@ -117,9 +119,11 @@ grain OD. The region stays star-shaped about the axis, so its boundary is r(θ, 
 - The summary reports `tip_burnthrough_s` (when the tips reach the OD), `liner_exposed_s` (how long the burn
   continues after that) and `sliver_kg`.
 
-**Star from the STL.** `hybrid_stl.py` slices `motor_design/star_grain.stl` and fits N, the tip radius and the root
-radius. The straight-sided star reproduces the slice exactly. The tips reach
-the OD first, the valleys last.
+**Star from the motor file.** The star is straight-sided, with the motor file's number of points; its root and tip
+radius are the smallest and largest radius of the port wall FlightForge finds in the print file (the gas side of the
+ABS wall), its length and OD the motor file's. The tips reach the OD first, the valleys last. `hybrid_stl.py` slices
+the design file `motor_design/star_grain.stl` (same shape, other size); its test checks the star geometry against
+that slice.
 
 **Geometry tests.**
 
@@ -308,7 +312,7 @@ The design allows a learned correction later (`hybrid_fit.rs`, `ResidualModel`):
 
 - The setting `motor_model` is `physics` (default) or `scaling` (the fitted impulse-per-kg curve scaling, kept as
   the fallback).
-- The physics motor flies the spec's flight grain (the STL star) with the station's fit.
+- The physics motor flies the spec's flight grain (the motor file's star) with the station's fit.
 - A plan reports `motor_model`, `physics_fit` (values, σ, fires, fit quality), `flight_grain` and
   `residual_active`.
 - The solver searches fill first, then supercharge, as before. Every trial burn runs the hybrid model at the
@@ -373,6 +377,9 @@ tank PT. The old Isp model stays as `motor.model = "isp"`.
 
 ## 9. Results
 
+These results are from before the motor file's nozzle and grain (2026-12-16): the earlier preset nozzle and the
+8 in star. Rerun the commands for current values; the calibration question is in section 10.
+
 At the 8 kg design fill (pad at 890 m; `python3 tools/flight_profile/hybrid_motor.py --fill 8 --tank-c 15
 --grain <name>` and `generate.py --motor hybrid --fill 8` reproduce these):
 
@@ -393,8 +400,10 @@ grain. Its tips reach the liner at about 3.6 s, about the end of the liquid phas
 
 - **Weigh the grain before and after each fire.** This turns on the regression-law fit and is the single best new
   datum.
-- **The star's own print file (.3mf/G-code).** The remapped preset profile is close, but the star's walls and infill
-  density can then be voxelised directly, as the preset's were.
+- **A calibration for the motor file's nozzle.** The `calibrated` block (injector Cd, c* efficiency, vapour scale,
+  wall coupling) was fitted to the 2026-11-16 fire with the earlier preset nozzle; that fire gets no weight now
+  (load cells unreliable). Until a fire of this motor is accepted, decide whether the model flies those values or
+  the motor file's priors. The print file's ABS share is not yet used: the preset profile is still remapped.
 - **Throat diameter before and after a fire.** Erosion is not modelled.
 - **Chamber PT check.** Is the 2026-10-31 reading about 2.7× low? Connect the PT on the next fire.
 - **Tank wall mass and the run-line/QD layout.** These give the injector-path losses that the fitted Cd 0.48
