@@ -274,7 +274,9 @@ fn check_channel(
             "The zero must be a finite number.",
         );
     }
-    Ok(with_zero(channel, save.zero))
+    let mut changed = with_zero(channel, save.zero);
+    changed.zero_changed_ms = Some(crate::telemetry_task::get_current_timestamp_ms() as i64);
+    Ok(changed)
 }
 
 /// Saves the zero in the load-cell store as one new revision, then publishes
@@ -291,7 +293,8 @@ pub fn commit_loadcell(
         }
         let channel = check_channel(save, current.extra_channels.get(&save.spec.channel))?;
         let mut cfg = current.clone();
-        loadcell::set_zero(&mut cfg, &save.spec.channel, save.zero);
+        let changed_ms = channel.zero_changed_ms.unwrap_or_default();
+        loadcell::set_zero(&mut cfg, &save.spec.channel, save.zero, changed_ms);
         (effects.persist)(&mut cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         *current = cfg.clone();
         let change = change(

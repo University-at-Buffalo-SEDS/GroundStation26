@@ -6,6 +6,45 @@ the points, the span and the MCP reference stamp are kept. A channel reads
 `base(raw) - base(zero_raw)`, so the curve shifts and keeps its shape: the
 new zero reads 0 and the slope is unchanged.
 
+## What the points and the fit mean after a re-zero
+
+The points and the fit stay as they were captured: the fit is still the fit
+of those points, in the cell's reading at calibration time. A re-zero
+changes what every reading is measured from. The fit reads `base(zero_raw)`
+at the new zero, the **re-zero offset**, and the live reading subtracts it
+everywhere. For a linear fit the live reading is `m·(raw − zero_raw)`, the
+same as `m·raw + (b − base(zero_raw))`. Each point's raw reading now reads
+its known load minus the offset. So after a re-zero at the empty cell,
+the offset is how far the cell's empty reading moved since the calibration,
+in kg. Readings are 0 kg at the current empty reading, as intended.
+
+Example (50 kg cell on P6, December 2026): fit `m = 14693.906 kg/V`,
+`b = −28.6865 kg` through six points, re-zeroed at 2.3790 mV, where the fit
+reads 6.27 kg. Live reads 0 kg at 2.3790 mV, and the 2.46 kg point's reading
+(2.1049 mV) reads −4.03 kg now: the empty reading moved 0.427 mV (6.27 kg)
+since the calibration. The DAQ subtracts the same `c[6] = base(zero_raw)`.
+
+The calibration page draws everything in this live reference: the line is
+the live curve, the zero is where it reads 0, and each point is drawn where
+it lies on that curve. For a linear fit that is moved by offset / slope
+along the reading axis; for a polynomial it is moved down by the offset. A
+point then sits off the line only by its fit residual, and a later re-zero
+moves points and line together. The page names the offset ("Points shifted
+by re-zero (+0.4268 mV = 6.271 kg on …)") and states the intercept after the
+re-zero. Above the station parameter `recalibrate_offset_kg` (default 2 kg,
+Settings > Ground Station > Loadcells, [station-parameters.md](station-parameters.md)),
+it suggests recalibrating (`/api/calibration_config` `sensors[].recalibrate_offset`).
+
+`zero_changed_ms` on the channel (station wall clock, omitted when unset)
+dates the last re-zero or undo. A zero captured for a calibration
+(`capture_zero`, the automatic zero) clears it. It is information only: no
+reading or fit uses it.
+
+A refit adds the zero as a 0 kg point (`points_for_channel`). After a
+re-zero that point is in the new reference and the other points are in the
+old one. So capture new points or refit only as part of a full
+recalibration (zero first); the page's suggestion says when one is due.
+
 Code: `backend/src/calibration_rezero.rs` (measurement, previews, history),
 `calibration_rezero/guards.rs` (owners), `calibration_rezero/routes.rs`
 (stores and HTTP). Tests: `calibration_rezero/tests.rs`.

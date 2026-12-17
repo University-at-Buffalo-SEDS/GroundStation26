@@ -2,6 +2,14 @@ use super::*;
 use crate::auth::{CalibrationAccess, CommandAccess, Permissions};
 
 fn principal(user: &str, send_commands: bool) -> AuthPrincipal {
+    let mut who = principal_with(user, send_commands, false);
+    // An operator here may also edit calibrations (the recalibration threshold).
+    who.calibration_access.edit = send_commands;
+    who.calibration_access.view = send_commands;
+    who
+}
+
+fn principal_with(user: &str, send_commands: bool, calibration_edit: bool) -> AuthPrincipal {
     AuthPrincipal {
         roles: Vec::new(),
         username: Some(user.into()),
@@ -14,7 +22,10 @@ fn principal(user: &str, send_commands: bool) -> AuthPrincipal {
         anonymous: false,
         session_type: Some("session".into()),
         command_access: CommandAccess::default(),
-        calibration_access: CalibrationAccess::default(),
+        calibration_access: CalibrationAccess {
+            view: calibration_edit,
+            edit: calibration_edit,
+        },
     }
 }
 
@@ -224,4 +235,34 @@ fn diagrams_draw_the_regulators_at_their_set_pressures() {
     assert_eq!(edge("n2o_supply")["through"], json!(["n2o_bottle_valve"]));
     assert_eq!(edge("n2o_branch")["from"], "n2o_reg");
     assert_eq!(edge("n2o_branch")["through"], json!(["nitrous"]));
+}
+
+#[test]
+fn the_recalibration_threshold_needs_calibration_edit_access() {
+    reset_for_test();
+    let dir = temp_dir("recalibrate");
+    let store = Store::default();
+    store.load(dir);
+    let commands_only = principal_with("commands", true, false);
+    let calibration_only = principal_with("calibration", false, true);
+    let editable = |who: &AuthPrincipal, id: &str| {
+        store
+            .list(Some(who))
+            .parameters
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .editable
+    };
+    assert!(!editable(&commands_only, RECALIBRATE_OFFSET_KG));
+    assert!(editable(&calibration_only, RECALIBRATE_OFFSET_KG));
+    assert!(!editable(&calibration_only, N2_REGULATOR_SET_PSI));
+    assert_eq!(current().get(RECALIBRATE_OFFSET_KG), 2.0);
+    let body = json!({"expected_revision": 0, "values": {RECALIBRATE_OFFSET_KG: 3.5}});
+    assert_eq!(
+        put(&store, &commands_only, body.clone()),
+        Err(StatusCode::FORBIDDEN)
+    );
+    assert!(put(&store, &calibration_only, body).is_ok());
+    assert_eq!(current().get(RECALIBRATE_OFFSET_KG), 3.5);
 }

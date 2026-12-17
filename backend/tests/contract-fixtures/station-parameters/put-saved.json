@@ -75,6 +75,25 @@
       "updated_at_ms": null,
       "updated_by": null,
       "value": 0.0
+    },
+    {
+      "configured": false,
+      "default": 2.0,
+      "edit_permission": "calibration_edit",
+      "editable": false,
+      "group": "Calibration",
+      "help": "How far a load cell's current zero may sit from its calibration fit before the Calibration page suggests recalibrating it. A re-zero moves the zero without refitting: the offset is what the fit reads at the current zero (on the page: re-zero offset).\n\nOnly the Calibration page reads it, as a suggestion. No reading, fill, vent, dump, abort or Launch decision uses it.",
+      "id": "recalibrate_offset_kg",
+      "label": "Suggest recalibration above",
+      "max": 100.0,
+      "min": 0.1,
+      "section": "loadcells",
+      "step": 0.1,
+      "type": "number",
+      "unit": "kg",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 2.0
     }
   ],
   "revision": 1,

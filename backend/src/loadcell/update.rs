@@ -643,14 +643,29 @@ pub fn upsert_point(
 pub fn capture_zero(cfg: &mut LoadcellCalibrationFile, sensor_id: &str, raw: f32) {
     let channel = CalibrationChannel::from_str(sensor_id);
     *zero_raw_mut(cfg, &channel) = Some(raw);
+    // A zero captured for a calibration is part of it, not a re-zero.
+    let CalibrationChannel::Custom(key) = &channel;
+    if let Some(entry) = cfg.extra_channels.get_mut(key) {
+        entry.zero_changed_ms = None;
+    }
     sync_extra_channels_into_legacy(cfg);
 }
 /// Set (or, with `None`, remove) only `channel`'s zero: points, fit, span
 /// and reference stamp are kept, so the curve shifts and keeps its shape
-/// (calibration re-zero, `calibration_rezero`). The legacy mirror follows.
-pub fn set_zero(cfg: &mut LoadcellCalibrationFile, channel: &str, zero_raw: Option<f32>) {
+/// (calibration re-zero, `calibration_rezero`); `changed_ms` dates it
+/// (`zero_changed_ms`). The legacy mirror follows.
+pub fn set_zero(
+    cfg: &mut LoadcellCalibrationFile,
+    channel: &str,
+    zero_raw: Option<f32>,
+    changed_ms: i64,
+) {
     let channel = CalibrationChannel::from_str(channel);
     *zero_raw_mut(cfg, &channel) = zero_raw;
+    let CalibrationChannel::Custom(key) = &channel;
+    if let Some(entry) = cfg.extra_channels.get_mut(key) {
+        entry.zero_changed_ms = Some(changed_ms);
+    }
     sync_extra_channels_into_legacy(cfg);
 }
 pub fn capture_span(cfg: &mut LoadcellCalibrationFile, sensor_id: &str, raw: f32, known_kg: f32) {

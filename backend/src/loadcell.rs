@@ -155,6 +155,13 @@ pub struct GenericCalibrationChannel {
         skip_serializing_if = "Option::is_none"
     )]
     pub fitted_mcp_vref_v: Option<f32>,
+    /// Station wall-clock ms of the last re-zero or re-zero undo
+    /// (`calibration_rezero`), so the calibration page can date the offset
+    /// between the fit and the current zero. `None`: the zero was not changed
+    /// by a re-zero since it was captured. Information only, never in a fit
+    /// or a reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_changed_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

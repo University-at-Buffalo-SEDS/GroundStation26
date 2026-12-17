@@ -72,7 +72,7 @@ async fn loadcell_station(root: &TestDirectory) -> (Arc<AppState>, mpsc::Receive
         ch1.fitted_mcp_vref_v = Some(cfg.mcp_vref_v);
         cfg.extra_channels.insert("ch1".into(), ch1);
         // Mirror it into the legacy fields as a save does.
-        loadcell::set_zero(&mut cfg, "ch1", Some(0.1));
+        loadcell::capture_zero(&mut cfg, "ch1", 0.1);
         cfg.revision = 40;
         cfg.thermal.clear();
         // KG50 not calibrated here.
@@ -190,7 +190,13 @@ async fn a_rezero_changes_only_the_zero_and_the_revision_and_undo_restores_it() 
     // Only zero_raw moved: points, fit, linear and the reference stamp kept.
     assert_eq!(new.zero_raw, Some(0.12));
     assert_eq!(after.ch1_zero_raw, Some(0.12));
-    let strip = |c: &GenericCalibrationChannel| serde_json::to_value(with_zero(c, None)).unwrap();
+    // The re-zero is dated for the calibration page.
+    assert!(old.zero_changed_ms.is_none() && new.zero_changed_ms.is_some());
+    let strip = |c: &GenericCalibrationChannel| {
+        let mut c = with_zero(c, None);
+        c.zero_changed_ms = None;
+        serde_json::to_value(c).unwrap()
+    };
     assert_eq!(strip(old), strip(new));
     let mut rest_before = serde_json::to_value(&before).unwrap();
     let mut rest_after = serde_json::to_value(&after).unwrap();
@@ -202,6 +208,10 @@ async fn a_rezero_changes_only_the_zero_and_the_revision_and_undo_restores_it() 
             .as_object_mut()
             .unwrap()
             .remove("zero_raw");
+        obj["extra_channels"]["ch1"]
+            .as_object_mut()
+            .unwrap()
+            .remove("zero_changed_ms");
     }
     assert_eq!(rest_before, rest_after);
     // 0 at the new zero, same slope: the curve shifted, its shape is kept.
@@ -596,4 +606,85 @@ fn a_p6_selection_reads_the_station_kg50_rows() {
         })
         .collect();
     assert!(average(&spec("KG50"), loadcell::Kg50Input::Amp2, raw.iter(), NOW).is_err());
+}
+
+/// The 50 kg P6 calibration of station 474e9dad (2026-12-16): six points, the
+/// least-squares line through them, and a later re-zero at 2.379 mV.
+fn kg50_p6_case() -> loadcell::LoadcellCalibrationFile {
+    let channel: GenericCalibrationChannel = serde_json::from_value(serde_json::json!({
+        "linear": {"m": 14693.906, "b": -28.686523}, "zero_raw": 0.0023790319,
+        "points": [
+            {"expected": 24.005638, "raw": 0.0036034803},
+            {"expected": 25.139618, "raw": 0.0036043602},
+            {"expected": 22.871656, "raw": 0.0035247714},
+            {"expected": 18.335733, "raw": 0.0032226066},
+            {"expected": 13.799809, "raw": 0.0029090384},
+            {"expected": 2.46, "raw": 0.0021049397}
+        ],
+        "fit": {"type": "linear"}, "fitted_mcp_vref_v": 2.4
+    }))
+    .unwrap();
+    let mut cfg = loadcell::LoadcellCalibrationFile::default();
+    cfg.kg50_input = loadcell::Kg50Input::P6Differential;
+    cfg.thermal.clear();
+    cfg.extra_channels.insert("kg50".into(), channel);
+    cfg
+}
+
+#[test]
+fn live_kg50_reads_zero_at_the_rezero_and_points_move_by_one_offset() {
+    let cfg = kg50_p6_case();
+    let channel = &cfg.extra_channels["kg50"];
+    let (m, b, zero) = (14693.906_f64, -28.686523_f64, 0.0023790319_f64);
+    let live = |v: f32| loadcell::calibrated_weight_kg(&cfg, "KG50", v).unwrap() as f64;
+    // Live is m*(V - zero_raw) = base(V) - base(zero_raw): 0 kg at the re-zero.
+    assert!(live(zero as f32).abs() < 1e-3, "{}", live(zero as f32));
+    let offset = m * zero + b; // what the fit reads at the zero
+    assert!((offset - 6.2707).abs() < 1e-3, "{offset}");
+    for p in &channel.points {
+        let fit = m * p.raw as f64 + b;
+        // Every point reads its fit value minus the one re-zero offset ...
+        assert!((live(p.raw) - (fit - offset)).abs() < 2e-3);
+        // ... and the fit itself is within 0.9 kg of the known load.
+        assert!((fit - p.expected as f64).abs() < 0.9);
+    }
+    // The 2.46 kg point reads -4.03 kg live: the cell's empty reading moved
+    // by 0.427 mV (6.27 kg) between the calibration and the re-zero.
+    assert!((live(0.0021049397) + 4.027).abs() < 5e-3);
+
+    // A further re-zero moves every reading by one constant, slope kept.
+    let mut moved = cfg.clone();
+    loadcell::set_zero(&mut moved, "kg50", Some(0.0025), NOW);
+    let shift = loadcell::calibrated_weight_kg(&moved, "KG50", 0.003).unwrap() as f64 - live(0.003);
+    for v in [0.0019_f32, 0.0023790319, 0.0029090384, 0.0036043602] {
+        let after = loadcell::calibrated_weight_kg(&moved, "KG50", v).unwrap() as f64;
+        assert!((after - live(v) - shift).abs() < 2e-3, "{v}");
+    }
+    assert!((shift + m * (0.0025 - zero)).abs() < 2e-3, "{shift}");
+    assert_eq!(moved.extra_channels["kg50"].zero_changed_ms, Some(NOW));
+    // The DAQ's own copy subtracts the same tare (c[6] = base(zero_raw)).
+    let c = loadcell::kg50_daq_coefficients(&cfg).unwrap();
+    assert!((c[6] as f64 - offset).abs() < 1e-3 && (c[1] as f64 - m).abs() < 1e-2);
+}
+
+#[test]
+fn kg_sensors_get_the_recalibration_threshold() {
+    let mut layout = layout();
+    loadcell::apply_recalibrate_offset(&mut layout, 2.0);
+    for sensor in &layout.sensors {
+        let expected = (sensor.expected_label == "kg").then_some(2.0);
+        assert_eq!(sensor.recalibrate_offset, expected, "{}", sensor.id);
+    }
+    assert!(
+        layout
+            .sensors
+            .iter()
+            .any(|s| s.recalibrate_offset.is_some())
+    );
+    assert!(
+        layout
+            .sensors
+            .iter()
+            .any(|s| s.recalibrate_offset.is_none())
+    );
 }

@@ -1,7 +1,7 @@
 # Station parameters
 
 Values that describe the station's equipment and are set ahead of time: the N2 and N2O regulator set pressures,
-the N2 bottle pressure and the Flight Computer's heading reference. The station serves them as one generic list, and the dashboard renders whatever the list
+the N2 bottle pressure, the Flight Computer's heading reference and the load-cell recalibration threshold. The station serves them as one generic list, and the dashboard renders whatever the list
 contains in **Settings > Ground Station** (`backend/src/station_parameters.rs`). Adding a parameter is a station
 change only: a new entry in `DEFINITIONS` appears in the UI without a UI release.
 
@@ -17,6 +17,8 @@ limits).
    its unit, range and default; the (i) button explains what uses it.
 3. Read the regulators' dials and the N2 bottle gauge, type the values and press **Save**. Values outside the range
    are refused before anything is saved; **Use default** returns a parameter to its default.
+   The recalibration threshold is in **Settings > Ground Station > Loadcells** (card Calibration) and needs
+   calibration edit access instead.
 4. The station keeps the values across restarts. Each change is a station message ("Station parameters changed by
    ...") and an audit entry.
 
@@ -70,6 +72,7 @@ targets (it does not mirror the primary's GSE settings), with the supercharge st
 | `n2_regulator_set_psi` | N2 regulator set pressure | psi | 0-3000 | 1000 | Live diagrams (regulator `n2_reg`, never above the N2 bottle); the station's software simulator (testing mode) pressurises the tank up to it |
 | `n2o_regulator_set_psi` | N2O regulator set pressure | psi | 0-1500 | 750 | Live diagrams (regulator `n2o_reg`, never above the drawn 745 psi bottle vapour pressure); the software simulator lets liquid in only below it and below the bottle's vapour pressure |
 | `n2_bottle_psi` | N2 bottle pressure | psi | 0-6000 | 2200 | Live diagrams (bottle `n2_bottle` label; caps the drawn N2 regulator pressure) |
+| `recalibrate_offset_kg` | Suggest recalibration above (section `loadcells`, card Calibration; edit: calibration edit access) | kg | 0.1-100 | 2 | The Calibration page suggests recalibrating a load cell whose re-zero offset (what its fit reads at its current zero) is larger. It is served as `sensors[].recalibrate_offset` on the kg sensors of `/api/calibration_config` ([calibration-rezero.md](calibration-rezero.md)). A suggestion only: no reading or decision uses it |
 | `fc_heading_reference_deg` | FC heading reference (section `flight`, card Vehicle attitude) | ° | 0-360 | 0 | The vehicle attitude's compass heading: the bearing the FC's +X faces when it calibrates on the pad (the FC has no magnetometer); the maps and watches point the rocket by it ([vehicle-attitude.md](../vehicle-attitude.md)) |
 
 The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle
@@ -131,8 +134,8 @@ All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..
 - `type` is `number` or `integer`. `step` is the input increment; the station checks only the range (and whole numbers
   for `integer`).
 - `value` is the effective value: the saved one when `configured`, otherwise `default`.
-- `edit_permission` is who may change it, in the station's permission terms: `send_commands` (every parameter so
-  far) or `admin` (reserved for administrator-only parameters, the launch site's rule). `editable` says whether the
+- `edit_permission` is who may change it, in the station's permission terms: `send_commands` (the supply and
+  heading parameters), `calibration_edit` (calibration edit access: `recalibrate_offset_kg`) or `admin` (reserved for administrator-only parameters, the launch site's rule). `editable` says whether the
   requesting account may.
 - Each parameter's definition also declares whether the UI confirms a change first and what the dialog says it
   affects; they are served with the parameter's `parameter:<id>` row of the settings access list

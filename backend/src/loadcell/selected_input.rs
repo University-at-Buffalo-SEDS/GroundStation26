@@ -147,6 +147,14 @@ pub fn selected_input_for(
 /// Fill each station-store DAQ load cell of `layout` with its selected input,
 /// reading unit and capture limits. Limits a calibration config file sets
 /// itself are kept.
+/// Serve the recalibration suggestion threshold (station parameter
+/// `recalibrate_offset_kg`) on every kg sensor.
+pub fn apply_recalibrate_offset(layout: &mut CalibrationTabLayout, offset_kg: f64) {
+    for sensor in &mut layout.sensors {
+        sensor.recalibrate_offset =
+            (sensor.expected_label == "kg" && offset_kg.is_finite()).then_some(offset_kg);
+    }
+}
 pub fn apply_selected_inputs(layout: &mut CalibrationTabLayout, cfg: &LoadcellCalibrationFile) {
     let rails = daq_rails_apply();
     for sensor in layout.sensors.iter_mut().filter(|s| s.store.is_none()) {

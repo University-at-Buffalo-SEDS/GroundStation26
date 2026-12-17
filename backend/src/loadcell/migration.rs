@@ -161,6 +161,13 @@ pub struct CalibrationSensorSpec {
     /// current calibration file; never read from a config file.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub input: Option<SensorInputSpec>,
+    /// The re-zero offset (what the fit reads at the current zero, in
+    /// `expected_label` units) above which the tab suggests recalibrating:
+    /// the station parameter `recalibrate_offset_kg` for the kg sensors,
+    /// served from the current value; never read from a config file.
+    /// Omitted: no suggestion.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub recalibrate_offset: Option<f64>,
 }
 /// Limits of one capture, in the sensor's stored units (volts). A sample at
 /// a rail refuses the capture. Spread, settling and outliers warn, or refuse
@@ -299,6 +306,7 @@ pub(super) fn built_in_calibration_tab_layout() -> CalibrationTabLayout {
             _ => None,
         },
         input: None,
+        recalibrate_offset: None,
     };
     let volts_kg = ("V", "kg");
     // The HTFP's AD7193 pins swing tens of mV: shown in mV, stored in V.

@@ -481,6 +481,19 @@
         ]
       ],
       "section": "flight"
+    },
+    {
+      "affects": "When every user's Calibration page suggests recalibrating a load cell.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:recalibrate_offset_kg",
+      "label": "Suggest recalibration above",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
     }
   ],
   "version": 2

@@ -900,3 +900,60 @@ async fn daq_input_health_shows_the_block_records_and_warns_once_per_episode() {
     }
     assert!(recorded, "the raw report is kept in the recording");
 }
+#[tokio::test]
+async fn re_zeroed_p6_kg50_fill_mass_reads_zero_at_the_new_zero() {
+    // The 50 kg P6 calibration of December 2026 (docs/backend/calibration-rezero.md):
+    // fit 14693.906 kg/V, -28.686523 kg; re-zeroed at 2.3790 mV, where the
+    // fit reads 6.27 kg. Fill mass is m * (V - zero): 0 at the re-zero.
+    let (db_tx, _) = mpsc::channel(64);
+    let state = test_app_state(db_tx.clone()).await;
+    let mut cfg = loadcell::LoadcellCalibrationFile {
+        kg50_input: loadcell::Kg50Input::P6Differential,
+        ..Default::default()
+    };
+    cfg.extra_channels.insert(
+        "kg50".into(),
+        serde_json::from_value(serde_json::json!({
+            "linear": {"m": 14693.906, "b": -28.686523}, "zero_raw": 0.0023790319,
+            "points": [{"expected": 13.799809, "raw": 0.0029090384}],
+            "fit": {"type": "linear"}, "fitted_mcp_vref_v": cfg.mcp_vref_v
+        }))
+        .unwrap(),
+    );
+    *state.loadcell_calibration.lock().unwrap() = cfg;
+    let mut targets = state.fill_targets_snapshot();
+    targets.fill_source = crate::fill_targets::FillSource::Kg50;
+    state.set_fill_targets(targets);
+    let overflow = test_db_overflow();
+    for (ts, volts, kg) in [
+        (200_000, 0.0023790319_f32, 0.0_f32),
+        (200_050, 0.0023790319, 0.0),
+        (200_100, 0.0032226066, 12.395),
+    ] {
+        let pkt = Packet::new(
+            crate::telemetry_schema::data_type("DAQ_KG50_SELECTED"),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            Board::DaqBoard.sender_id(),
+            ts,
+            f32_payload(&[1.0, volts]),
+        )
+        .unwrap();
+        handle_packet(&state, &db_tx, &overflow, pkt).await;
+        if kg == 0.0 {
+            let mass = state
+                .latest_fill_mass_kg
+                .lock()
+                .unwrap()
+                .expect("fill mass");
+            assert!(mass.abs() < 1e-3, "{mass}");
+        } else {
+            // Present and re-zeroed (the live filter may still be settling).
+            let mass = state
+                .latest_fill_mass_kg
+                .lock()
+                .unwrap()
+                .expect("fill mass");
+            assert!(mass > 0.0 && mass <= kg + 1e-3, "{mass}");
+        }
+    }
+}

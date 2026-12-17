@@ -61,12 +61,15 @@ pub enum Kind {
 #[serde(rename_all = "snake_case")]
 pub enum EditPermission {
     SendCommands,
+    /// Calibration access: edit (the Calibration page's own rule).
+    CalibrationEdit,
 }
 
 impl EditPermission {
     fn allows(self, principal: &AuthPrincipal) -> bool {
         match self {
             Self::SendCommands => principal.permissions.allows(Permission::SendCommands),
+            Self::CalibrationEdit => principal.calibration_access.edit,
         }
     }
     /// The same rule in the Settings access list's terms
@@ -74,11 +77,13 @@ impl EditPermission {
     pub fn needs(self) -> &'static [crate::settings_access::Need] {
         match self {
             Self::SendCommands => &[crate::settings_access::Need::SendCommands],
+            Self::CalibrationEdit => &[crate::settings_access::Need::CalibrationEdit],
         }
     }
     fn refusal(self) -> &'static str {
         match self {
             Self::SendCommands => "command permission",
+            Self::CalibrationEdit => "calibration edit access",
         }
     }
 }
@@ -110,6 +115,7 @@ pub const N2_REGULATOR_SET_PSI: &str = "n2_regulator_set_psi";
 pub const N2O_REGULATOR_SET_PSI: &str = "n2o_regulator_set_psi";
 pub const N2_BOTTLE_PSI: &str = "n2_bottle_psi";
 pub const FC_HEADING_REFERENCE_DEG: &str = "fc_heading_reference_deg";
+pub const RECALIBRATE_OFFSET_KG: &str = "recalibrate_offset_kg";
 const SUPPLY_GROUP: &str = "Fill system supply";
 
 /// Every parameter, in display order.
@@ -177,6 +183,22 @@ pub const DEFINITIONS: &[Definition] = &[
         edit: EditPermission::SendCommands,
         confirm: crate::settings_access::Confirm::Required,
         affects: "The rocket heading every user's maps and watches show.",
+    },
+    Definition {
+        id: RECALIBRATE_OFFSET_KG,
+        label: "Suggest recalibration above",
+        section: "loadcells",
+        group: "Calibration",
+        unit: "kg",
+        kind: Kind::Number,
+        min: 0.1,
+        max: 100.0,
+        step: 0.1,
+        default: 2.0,
+        help: "How far a load cell's current zero may sit from its calibration fit before the Calibration page suggests recalibrating it. A re-zero moves the zero without refitting: the offset is what the fit reads at the current zero (on the page: re-zero offset).\n\nOnly the Calibration page reads it, as a suggestion. No reading, fill, vent, dump, abort or Launch decision uses it.",
+        edit: EditPermission::CalibrationEdit,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "When every user's Calibration page suggests recalibrating a load cell.",
     },
 ];
 

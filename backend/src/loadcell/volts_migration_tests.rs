@@ -44,6 +44,7 @@ fn legacy_file(kg50_input: Kg50Input, kg50_fit: Option<FitMeta>) -> LoadcellCali
         ],
         fit: fit("linear", [0.0; 5], 0.0),
         fitted_mcp_vref_v: None,
+        zero_changed_ms: None,
     };
     let kg50 = GenericCalibrationChannel {
         linear: ChannelLinear {
@@ -58,6 +59,7 @@ fn legacy_file(kg50_input: Kg50Input, kg50_fit: Option<FitMeta>) -> LoadcellCali
         }],
         fit: kg50_fit,
         fitted_mcp_vref_v: None,
+        zero_changed_ms: None,
     };
     let mut cfg = LoadcellCalibrationFile {
         version: 1,

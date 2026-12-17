@@ -30,6 +30,7 @@ fn kg1000_update(
                 .collect(),
             fit: None,
             fitted_mcp_vref_v: None,
+            zero_changed_ms: None,
         },
     );
     calibration.temperature_captures.insert(

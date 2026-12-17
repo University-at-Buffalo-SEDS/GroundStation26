@@ -167,6 +167,10 @@ pub(super) async fn get_calibration_config(
     );
     let calibration = state.loadcell_calibration.lock().unwrap().clone();
     loadcell::apply_selected_inputs(&mut layout, &calibration);
+    loadcell::apply_recalibrate_offset(
+        &mut layout,
+        crate::station_parameters::current().get(crate::station_parameters::RECALIBRATE_OFFSET_KG),
+    );
     Json(layout).into_response()
 }
 #[derive(Serialize)]
