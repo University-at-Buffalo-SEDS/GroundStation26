@@ -13,24 +13,30 @@ fn seed_inputs() -> Vec<FitInput> {
     f
 }
 
+/// Option A (Rylan, 2026-12-16): the spec ships no calibration until the 2026-12-13 fire is accepted and the motor
+/// refitted, so without an accepted fire the station flies the motor file's priors (docs/hybrid-motor-model.md
+/// section 5). The station's own fit of the seed must still converge on that fire. The comparison of its values
+/// with hybrid_calibrate.py returns with the refit; until then there is no Python fit for this nozzle.
 #[test]
-fn the_station_fit_of_the_seed_matches_the_python_calibration() {
+fn the_shipped_fit_is_the_priors_and_the_station_fits_the_seed() {
     let Some(model) = hybrid::loaded_or_skip() else {
         return;
     };
+    let shipped = spec_fit(model);
+    assert!(
+        shipped.values.is_empty(),
+        "option A: no calibration is shipped"
+    );
+    let p = shipped.params(model);
+    for k in FIT_PARAMS {
+        let prior = hybrid::prior(&model.spec, k).map(|(v, _)| v);
+        assert_eq!(p.get(k), prior, "{k} is its prior");
+    }
     let inputs = seed_inputs();
     assert_eq!(inputs.len(), 1, "the 2026-11-16 seed is the accepted fire");
     assert!(inputs[0].tank.len() > 50, "the seed ships its tank trace");
     let fires = fire_data(model, &inputs);
     let f = fit(model, &fires).unwrap();
-    let spec = &model.spec["calibrated"]["values"];
-    for (k, v) in &f.values {
-        let want = spec[k].as_f64().unwrap();
-        assert!(
-            (v / want - 1.0).abs() < 0.05,
-            "{k}: station {v} vs hybrid_calibrate.py {want}"
-        );
-    }
     let q = &f.quality[0];
     assert!(q.impulse_error_pct.abs() < 8.0, "{q:?}");
     assert!(

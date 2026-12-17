@@ -833,13 +833,18 @@ async fn a_bundle_leaves_the_motor_data_out(
         .unwrap();
     let planner: Value = serde_json::from_slice(&planner.1).unwrap();
     assert_eq!(planner["last_plan"]["physics_fit"]["values"], json!([]));
-    let calibrated: Vec<String> = model.spec["calibrated"]["values"]
-        .as_object()
-        .unwrap()
-        .values()
-        .map(Value::to_string)
-        .filter(|v| v.len() >= 7)
-        .collect();
+    // The calibration's values; under option A (2026-12-16) the spec flies none and keeps the superseded fit,
+    // which is just as private.
+    let calibrated: Vec<String> = [
+        &model.spec["calibrated"]["values"],
+        &model.spec["calibrated"]["superseded_2026_11_16"]["values"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_object)
+    .flat_map(|o| o.values())
+    .map(Value::to_string)
+    .filter(|v| v.len() >= 7)
+    .collect();
     assert!(!calibrated.is_empty());
     for (name, bytes) in &entries {
         assert!(!name.contains("hybrid_motor") && !name.contains("sweet_v6"));

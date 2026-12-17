@@ -293,23 +293,37 @@ fn full_burns_match_the_python_vectors() {
     }
 }
 
+/// The flown model on the 2026-11-16 fire (tools/flight_profile/motors/testfire_20261116.csv), against the
+/// hand-kept `expected` block of the private vectors file: the model's results are private, so no value is written
+/// here. Option A (Rylan, 2026-12-16): the spec flies the motor file's priors until the 2026-12-13 fire is accepted
+/// and the motor refitted (docs/hybrid-motor-model.md section 10), so the block holds the priors' burn, not the
+/// measurement.
 #[test]
-fn the_calibrated_model_reproduces_the_2026_11_16_fire() {
+fn the_prior_model_on_the_2026_11_16_fire() {
     let Some(model) = loaded_or_skip() else {
         return;
     };
-    // The measured curve (tools/flight_profile/motors/testfire_20261116.csv): 9.19 kN s +-0.9, 5.65 s burn.
+    let vectors = vectors();
+    let expected = &vectors["expected"]["fire_20261116"];
+    assert!(
+        expected.is_object(),
+        "{VECTORS_FILE} has no expected.fire_20261116 (tools/flight_profile/hybrid_vectors.py)"
+    );
+    let check = |got: f64, key: &str, what: &str| {
+        let e = &expected[key];
+        let (want, tol) = (e[0].as_f64().unwrap(), e[1].as_f64().unwrap());
+        close(got, want, tol, what);
+    };
     // The grain that fire burned (its seed record names it), not the motor file's default.
     let p = model.calibrated(Some("cylindrical_preset")).unwrap();
     let tank_c = tsat((404.1 + 14.696) * PSI) - 273.15;
     let b = simulate(&p, &model.data, 5.65, tank_c, 0.0, p.test_ambient_pa, 0.01);
-    close(b.summary.impulse_ns, 9192.0, 0.08, "impulse");
-    close(b.summary.burn_time_s, 5.65, 0.15, "burn time");
-    close(
+    check(b.summary.impulse_ns, "impulse_ns", "impulse, N s");
+    check(b.summary.burn_time_s, "burn_time_s", "burn time, s");
+    check(
         b.summary.liquid_end_s,
-        3.0,
-        0.15,
-        "liquid phase (tank-pressure knee)",
+        "liquid_end_s",
+        "liquid phase (tank-pressure knee), s",
     );
     let csv = include_str!("../model/testfire_20261116.csv");
     let (mt, mf): (Vec<f64>, Vec<f64>) = csv
@@ -328,7 +342,11 @@ fn the_calibrated_model_reproduces_the_2026_11_16_fire() {
         }
     }
     let rms = (se / n).sqrt();
-    assert!(rms < 320.0, "thrust RMS {rms} N");
+    check(
+        rms,
+        "thrust_rms_n",
+        "thrust RMS against the measured curve, N",
+    );
 }
 
 #[test]

@@ -99,7 +99,10 @@ FlightForge and runs the installed program, `data/flightforge/flightforge`.
 | the motor's grain: port (a printed star from the print file's port wall: points, root and tip radius), length, OD, paraffin density | the grain `fire_grain_default` names, which becomes the flight and fire default |
 
 The rest stays: the measured tank volume, assumed values (tank wall, stations)
-and the `calibrated` block, which overrides the priors. The spec records the
+and the `calibrated` block, whose `values` override the priors. Since 2026-12-16
+(option A) it has none, so the model flies the motor file's priors until the
+2026-12-13 fire is accepted and the motor refitted (docs/hybrid-motor-model.md
+section 5). The spec records the
 source as `motor_file`: `{name, grain, grain_key, identity_sha256}`, the identity
 FlightForge gives every file a run of the motor reads. The station serves it as
 `derived_from` of the built-in model's motor file (docs/backend-contract.md).

@@ -219,8 +219,9 @@ The flight model takes (t, F, propellant left): the propellant curve replaces th
 
 `hybrid_calibrate.py` does the following:
 
-1. **Stage 2, used:** fits the accepted fires of the fire archive. Today that is the shipped 2026-11-16 seed, with
-   its thrust curve and now its ox tank trace (`tank.csv`).
+1. **Stage 2, used:** fits the accepted fires of the fire archive, with their thrust curves and ox tank traces
+   (`tank.csv`). The earlier fit used the 2026-11-16 seed; that fire now gets no weight (load cells unreliable)
+   and the shipped seed is excluded from the fit.
 2. **Fit set:** only the uncertain parameters: `injector_cd`, `eta_cstar`, `vapour_cd_scale` and `wall_coupling`.
    The preset geometry stays fixed.
 3. **Residuals:**
@@ -234,37 +235,34 @@ The flight model takes (t, F, propellant left): the propellant curve replaces th
    points are correlated, so the planner uses the fires' impulse σ (≥ 5 %), not the parameter σ.
 
 The station runs the same stage 2 on its own archive (`hybrid_fit.rs`), so every newly accepted fire refines the
-model there. With only the seed it reproduces the Python values to within 5 % (a test checks this).
+model there. With only the seed it reproduced the Python values to within 5 %; while the spec ships no calibration
+(option A, below) the test checks instead that the shipped fit is the priors and that the station's fit of the
+seed, accepted for the test only, still converges.
 
-**Result** (`calibrated` in the spec):
+**Flown now: the motor file's priors (option A, Rylan 2026-12-16).** The fit below was made with the earlier
+preset nozzle, before the motor file's nozzle (section 9), and the 2026-11-16 fire gets no weight
+(load cells unreliable). So the spec's `calibrated` block has no `values`: the model flies the motor file's injector
+Cd and c* efficiency priors and the model's priors for the vapour-tail Cd scale and the wall coupling. The earlier
+fit stays in the block as `superseded_2026_11_16`, for reference only. The prior model's impulse, burn time and
+fit to the 2026-11-16 fire are in the private data, not here: `hybrid_vectors.py` writes them into the vectors file
+(`expected`), and the tests (`the_prior_model_on_the_2026_11_16_fire`) compare the model with them and skip
+without the data. The priors are what the shipped spec flies: the
+burn report, the motor prediction and every station without an accepted fire. A station's own fit of its accepted
+fires (`hybrid_fit.rs`, used by the planner and the Simulator) replaces them once a fire is accepted. The
+2026-11-16 seed is not one: its load cells were unreliable, so it gets no weight (Rylan, 2026-12-09). It ships
+rejected and excluded from the fit, labelled `load_cells_unreliable`, and the review migration rejects it on
+stations seeded earlier (docs/apogee-planner.md section 9); its record and traces stay. **To do:** refit when the 2026-12-13 fire is accepted
+(`hybrid_calibrate.py`, `hybrid_vectors.py`, `motor_data.py --pin`), then compare the model with that fire's
+measurement again and restore the Python/station cross-check below.
 
-| parameter | prior | fitted |
-|---|---|---|
-| injector Cd | private | 0.476 |
-| c* efficiency | private | 0.903 |
-| vapour-tail Cd scale | 1.0 | 1.81 |
-| wall coupling | 0.3 | 0.56 |
-
-| 2026-11-16 | measured | model |
-|---|---|---|
-| impulse | 9.19 kN·s (±0.9) | 8.65 kN·s (-5.9 %) |
-| burn time (5 % of peak) | 5.65 s | 5.00 s |
-| peak thrust | 3.3 kN (startup, partly interpolated) | 2.78 kN |
-| thrust RMS (0.65 s to end) | | 284 N |
-| tank pressure RMS | | 5.7 psi |
-| liquid phase ends (tank knee) | about 2.9-3.0 s | 3.19 s |
-| reduced χ² | | 0.94 |
-
-The model has peak Pc 249 psia, mean O/F 11.5 and Isp 145 s on 5.6 kg N2O + 0.49 kg fuel.
-
-**With the preset's own values** before fitting, the model predicts 7.41 kN·s, 3.08 kN peak, a
-4.05 s burn and a 2.66 s liquid phase.
+**Earlier result** (`calibrated.superseded_2026_11_16` in the private spec, not flown): its fitted values, its
+predictions for the 2026-11-16 fire and the preset's own prediction are in the private spec. The fire measured
+9.19 kN·s (±0.9) over a 5.65 s burn (5 % of peak), with the tank knee at about 2.9-3.0 s.
 
 **Was the 11-16 fire this configuration?** Yes, most likely, with a reduced fill:
 
-- A fit that also frees the throat gives a throat about 9 % smaller than the preset's.
-- A fit that frees the fill reading-to-mass factor gives 0.97 against 1.
-- Both are within the fit's reach of the preset geometry, and neither improves the fit much (χ² 0.99 and 0.89).
+- Fits that also free the throat or the fill reading-to-mass factor stay within reach of the preset geometry, and
+  neither improves the fit much.
 - The fitted injector Cd (lower than the prior) is the clearest difference. It also absorbs any feed losses the
   model lacks, such as the QD, the run line and the valve's real opening.
 
@@ -353,7 +351,7 @@ tank PT. The old Isp model stays as `motor.model = "isp"`.
 - the nozzle C_F
 - regression
 - grain geometry against the STL and a raster
-- the 11-16 regression check (impulse within 8 %, burn time within 15 %, thrust RMS under 320 N)
+- the 11-16 check against the expected values in the private vectors (skipped without them)
 - the temperature effect
 - liner exposure
 - vectors current and backend copies identical
@@ -363,13 +361,15 @@ tank PT. The old Isp model stays as `motor.model = "isp"`.
 
 - the shared vectors (properties, injector, CEA, nozzle, grains, five full burns)
 - NIST points
-- the 11-16 check
+- the 11-16 check against the private vectors
 - the circle and star geometry
 - altitude and temperature effects
 
 **Also:**
 
-- `hybrid_fit` checks that the station fit matches the Python fit, and that the residual turns on and learns.
+- `hybrid_fit` checks that the shipped fit is the priors (option A) and that the station's fit of the seed
+  converges, and that the residual turns on and learns. After the refit it checks again that the station fit
+  matches the Python fit.
 - The planner adds a physics 10 kft plan test.
 - `ground_plant` checks the tank and the pilot flow.
 - In FirmwareSimulator, the model's own tests run unchanged, a copy-identity test checks the files against GS,
@@ -377,22 +377,14 @@ tank PT. The old Isp model stays as `motor.model = "isp"`.
 
 ## 9. Results
 
-These results are from before the motor file's nozzle and grain (2026-12-16): the earlier preset nozzle and the
-8 in star. Rerun the commands for current values; the calibration question is in section 10.
+The model's results (impulse, peak, burn, peak Pc, O/F, tip burn-through, liner exposure, sliver, apogee) come
+from the private data and are not kept in this repository. Run them with the data folder:
+`python3 tools/flight_profile/hybrid_motor.py --fill 8 --tank-c 15 --grain <name>` and
+`generate.py --motor hybrid --fill 8`. The planner's change tables live with the private data.
 
-At the 8 kg design fill (pad at 890 m; `python3 tools/flight_profile/hybrid_motor.py --fill 8 --tank-c 15
---grain <name>` and `generate.py --motor hybrid --fill 8` reproduce these):
-
-| grain | tank | impulse | peak | burn | peak Pc | O/F (mean, range) | tip burn-through / liner exposed | sliver | SWEET_V6 apogee |
-|---|---|---|---|---|---|---|---|---|---|
-| cylinder | 15 °C | 12.88 kN·s | 3.79 kN | 5.59 s | 324 psia | 12.6 (6.7-13.4) | no | 0.48 kg | 2652 m |
-| cylinder | 20 °C | 12.89 kN·s | 4.05 kN | 5.40 s | 343 psia | 12.8 | no | 0.48 kg | 2676 m |
-| star | 15 °C | 13.32 kN·s | 4.32 kN | 5.35 s | 363 psia | 11.0 (5.4-15.4) | 3.58 s / 1.88 s | 0.09 kg | 2830 m |
-| star | 20 °C | 13.35 kN·s | 4.63 kN | 5.16 s | 387 psia | 11.1 | 3.53 s / 1.74 s | 0.09 kg | 2864 m |
-
-The star burns more fuel (0.72 against 0.63 kg, mean O/F 11 against 12.7) from a shorter, lighter
-grain. Its tips reach the liner at about 3.6 s, about the end of the liquid phase. For the last 1.7 to
-1.9 s of the burn, up to 44 % of the liner sees the flame: a thermal point to check on the chamber liner.
+Qualitatively, the star burns more fuel from a shorter, lighter grain than the cylinder. Its tips reach the liner
+near the end of the liquid phase, and for the rest of the burn part of the liner sees the flame: a thermal point to
+check on the chamber liner.
 
 ## 10. What Rylan should supply
 
@@ -400,21 +392,17 @@ grain. Its tips reach the liner at about 3.6 s, about the end of the liquid phas
 
 - **Weigh the grain before and after each fire.** This turns on the regression-law fit and is the single best new
   datum.
-- **A calibration for the motor file's nozzle.** The `calibrated` block (injector Cd, c* efficiency, vapour scale,
-  wall coupling) was fitted to the 2026-11-16 fire with the earlier preset nozzle; that fire gets no weight now
-  (load cells unreliable). Until a fire of this motor is accepted, decide whether the model flies those values or
-  the motor file's priors. The print file's ABS share is not yet used: the preset profile is still remapped.
+- **A calibration for the motor file's nozzle.** The earlier `calibrated` values (injector Cd, c* efficiency,
+  vapour scale, wall coupling) were fitted to the 2026-11-16 fire with the earlier preset nozzle; that fire gets no
+  weight now (load cells unreliable). Decided (option A, 2026-12-16): the model flies the motor file's priors
+  (section 5). **To do:** refit after the 2026-12-13 fire is accepted. The print file's ABS share is not yet used:
+  the preset profile is still remapped.
 - **Throat diameter before and after a fire.** Erosion is not modelled.
 - **Chamber PT check.** Is the 2026-10-31 reading about 2.7× low? Connect the PT on the next fire.
-- **Tank wall mass and the run-line/QD layout.** These give the injector-path losses that the fitted Cd 0.48
-  absorbs today.
+- **Tank wall mass and the run-line/QD layout.** These give the injector-path losses that the earlier fitted Cd
+  absorbed and the prior Cd leaves out.
 - **Ignition delay and the igniter puck mass** (the preset leaves the puck null).
 - **Ambient temperature and supercharge at every fire.** The burn report takes them from the applied plan.
 
-**Assumed in the spec:**
-
-| item | assumed value |
-|---|---|
-| tank wall share | 6.6 kg |
-| tank and grain stations (CG output) | 0.95 m and 0.27 m from the nozzle exit |
-| static-fire ambient | 99 kPa |
+**Assumed in the spec** (values in the private spec): the tank wall share, the tank and grain stations from the
+nozzle exit, and the static-fire ambient pressure.

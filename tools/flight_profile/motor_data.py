@@ -77,6 +77,15 @@ def read_text(name: str) -> str:
     return path(name).read_text()
 
 
+def write_text(name: str, text: str) -> Path:
+    """Writes a file of the folder whole or not at all (a temporary file beside it, then a rename)."""
+    target = path(name)
+    tmp = target.with_name(f'.{target.name}.tmp')
+    tmp.write_text(text)
+    os.replace(tmp, target)
+    return target
+
+
 def reason(names=NAMES) -> str | None:
     """Why the files cannot be used, or None when all are there in the expected version."""
     pins = _pins()[3]

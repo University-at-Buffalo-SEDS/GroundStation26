@@ -6,6 +6,10 @@ simulator (FirmwareSimulator src/bay/hybrid_motor.rs) load hybrid_vectors.json i
 must reproduce every number (pure functions to 1e-9 relative, full burns to 1e-6). The file holds the calibrated
 values: it lives in the private motor data folder (docs/motor-data.md), like its inputs.
 
+Its `expected` block is kept by hand, not generated: what the model should give for a measured fire (value and
+relative tolerance per quantity), so the public tests check the model without holding a real motor's results. A
+rewrite carries it over unchanged; edit it after a calibration.
+
   python3 tools/flight_profile/hybrid_vectors.py          # rewrite the vectors
   python3 tools/flight_profile/hybrid_vectors.py --check  # exit 1 if they are stale
 """
@@ -116,16 +120,26 @@ def build():
     return out
 
 
+def expected() -> dict | None:
+    """The hand-kept `expected` block of the current vectors file, or None without one."""
+    try:
+        return json.loads(motor_data.read_text(motor_data.VECTORS)).get('expected')
+    except (motor_data.Unavailable, OSError, ValueError, AttributeError):
+        return None
+
+
 def main(argv):
-    text = json.dumps(build(), indent=1) + '\n'
+    out = build()
+    kept = expected()
+    if kept is not None:
+        out['expected'] = kept
+    text = json.dumps(out, indent=1) + '\n'
     if '--check' in argv:
         if motor_data.read_text(motor_data.VECTORS) != text:
             print('hybrid_vectors.json is stale: run tools/flight_profile/hybrid_vectors.py')
             return 1
         return 0
-    out = motor_data.path(motor_data.VECTORS)
-    out.write_text(text)
-    print(f'wrote {out}; then motor_data.py --pin')
+    print(f'wrote {motor_data.write_text(motor_data.VECTORS, text)}; then motor_data.py --pin')
     return 0
 
 

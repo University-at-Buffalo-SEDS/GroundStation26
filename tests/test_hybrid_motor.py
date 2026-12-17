@@ -164,6 +164,12 @@ class GrainGeometry(unittest.TestCase):
         stl = hybrid_stl.analyse()
         cfg = dict(hm.grain_config(SPEC, SPEC['flight_grain']))
         self.assertEqual(stl['points'], cfg['star_points'])
+        # The radii agree within an explicit tolerance. The print file's tips are about 0.43 mm further out than the
+        # motor file's (2026-12-16; its roots agree to under 0.1 mm), so the tip tolerance is 0.5 mm. The length is
+        # not compared: the STL is a shorter design file of the same section.
+        self.assertLess(abs(stl['tip_radius_mm'] / 1000 - cfg['star_tip_radius_m']), 0.5e-3, 'tip radius')
+        self.assertLess(abs(stl['root_radius_mm'] / 1000 - cfg['star_root_radius_m']), 0.1e-3, 'root radius')
+        # The slice checks below use the STL's own size.
         cfg.update(star_tip_radius_m=stl['tip_radius_mm'] / 1000, star_root_radius_m=stl['root_radius_mm'] / 1000,
                    grain_length_m=stl['length_mm'] / 1000)
         g = DATA.grain(cfg)
@@ -196,13 +202,24 @@ class GrainGeometry(unittest.TestCase):
 
 @needs_data
 class Burns(unittest.TestCase):
-    def test_calibrated_model_reproduces_the_2026_11_16_fire(self):
+    def test_prior_model_on_the_2026_11_16_fire(self):
+        # Against the hand-kept `expected` block of the private vectors file: the model's results are private, so
+        # no value is written here. Option A (2026-12-16): the block holds the priors' burn until the 2026-12-13 fire
+        # is refitted (docs/hybrid-motor-model.md section 10).
+        expected = (json.loads(motor_data.read_text(motor_data.VECTORS)).get('expected') or {}).get('fire_20261116')
+        self.assertIsInstance(expected, dict, 'hybrid_vectors.json has no expected.fire_20261116')
+
+        def check(got, key):
+            want, tol = expected[key]
+            self.assertLess(rel(got, want), tol, f'{key}: {got} against {want}')
+
         p = hm.params(SPEC, grain='cylindrical_preset')  # the grain that fire burned, not the default
         tc = hm.tsat((404.1 + 14.696) * hm.PSI) - 273.15
         res = hm.simulate(p, DATA, 5.65, tc, 0.0, p['test_ambient_pa'])
         sm = res['summary']
-        self.assertLess(rel(sm['impulse_ns'], 9192.0), 0.08)
-        self.assertLess(rel(sm['burn_time_s'], 5.65), 0.15)
+        check(sm['impulse_ns'], 'impulse_ns')
+        check(sm['burn_time_s'], 'burn_time_s')
+        check(sm['liquid_end_s'], 'liquid_end_s')
         s = res['series']
         curve = [l.split(',') for l in (TOOLS / 'motors' / 'testfire_20261116.csv').read_text().splitlines()
                  if l and l[0].isdigit()]
@@ -211,7 +228,7 @@ class Burns(unittest.TestCase):
             if t >= 0.65:
                 i = min(range(len(s['t'])), key=lambda j: abs(s['t'][j] - t))
                 err.append((s['thrust'][i] - f) ** 2)
-        self.assertLess(math.sqrt(sum(err) / len(err)), 320.0)
+        check(math.sqrt(sum(err) / len(err)), 'thrust_rms_n')
 
     def test_ambient_temperature_drives_the_motor(self):
         p = hm.params(SPEC)
