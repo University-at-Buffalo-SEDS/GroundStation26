@@ -12,6 +12,11 @@ path = "src/lib.rs"
 name = "flight-predict"
 path = "src/bin/flight-predict.rs"
 
+[features]
+# The made-up motor of the public tests and contract examples (src/hybrid/synthetic/): test builds only, enabled by
+# the backend's dev-dependency, never in a station or simulator build.
+synthetic-motor-data = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

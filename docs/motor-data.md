@@ -179,7 +179,15 @@ SEDS_MOTOR_DATA_DIR=/path/to/folder python3 -m unittest discover -s tests
 
 With the variable set, files that do not load fail those tests. The tests of a
 station without the files (`motor_data_tests`) and the contract fixtures run in a
-process without the folder, so they give the same result on every machine.
+process without the folder, so they give the same result on every machine. The
+physics motor's contract examples (`live-prediction/status`,
+`sim/run-ground-test`, and the ground test row of `sim/runs`) come from a
+made-up motor instead: `shared/flight_predictor/src/hybrid/synthetic/` holds a
+spec, a small table and a grain profile with invented values (no real motor, no
+CEA run). Only test builds have it (the `synthetic-motor-data` feature, which
+the backend enables as a dev-dependency); the fixture test runs it in its own
+process with `SEDS_MOTOR_DATA_DIR` set to `hybrid::SYNTHETIC_DATA`. No example
+holds a real motor's value, result, name or hash.
 
 ## Nothing private is tracked
 

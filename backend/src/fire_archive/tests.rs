@@ -58,6 +58,28 @@ fn seeds_load_once_and_neither_enters_the_fit() {
         .sum();
     assert!((impulse - 9192.0).abs() < 20.0, "{impulse}");
     assert!(curve(&data, "2026-10-31_static_fire").is_none());
+    // A seed archived before it named its grain or carried the label gets both at the next start,
+    // review kept.
+    let folder = archive_dir(&data).join("2026-11-16_static_fire");
+    let strip = |data: &Path| {
+        let mut old = read_record(&folder).unwrap();
+        old.grain = None;
+        old.quality_flags
+            .retain(|f| f.code != "load_cells_unreliable");
+        save_record(data, &old, None).unwrap();
+    };
+    let flagged = |data: &Path| {
+        get(data, "2026-11-16_static_fire")
+            .unwrap()
+            .quality_flags
+            .iter()
+            .any(|f| f.code == "load_cells_unreliable")
+    };
+    strip(&data);
+    ensure_seeded(&data).unwrap();
+    let upgraded = get(&data, "2026-11-16_static_fire").unwrap();
+    assert_eq!(upgraded.grain.as_deref(), Some("cylindrical_preset"));
+    assert!(flagged(&data) && upgraded.review.status == "rejected");
     // An administrator who accepts it puts it in the fit; a later start keeps that review.
     apply_patch(
         &data,
@@ -79,24 +101,13 @@ fn seeds_load_once_and_neither_enters_the_fit() {
         (fit[0].fill_kg, fit[0].impulse_ns, fit[0].impulse_sigma_ns),
         (5.65, 9192.0, 900.0)
     );
-    // A seed archived before it named its grain or carried the label gets both at the next start,
-    // review kept.
-    let folder = archive_dir(&data).join("2026-11-16_static_fire");
-    let mut old = read_record(&folder).unwrap();
-    old.grain = None;
-    old.quality_flags
-        .retain(|f| f.code != "load_cells_unreliable");
-    save_record(&data, &old, None).unwrap();
+    // That review overrules the label: a later start does not add "no weight in the fit" back.
+    strip(&data);
     ensure_seeded(&data).unwrap();
-    let upgraded = get(&data, "2026-11-16_static_fire").unwrap();
-    assert_eq!(upgraded.grain.as_deref(), Some("cylindrical_preset"));
-    assert!(
-        upgraded
-            .quality_flags
-            .iter()
-            .any(|f| f.code == "load_cells_unreliable")
-    );
-    assert!(upgraded.in_fit && upgraded.review.status == "accepted");
+    let accepted = get(&data, "2026-11-16_static_fire").unwrap();
+    assert_eq!(accepted.grain.as_deref(), Some("cylindrical_preset"));
+    assert!(!flagged(&data));
+    assert!(accepted.in_fit && accepted.review.status == "accepted");
     assert!(
         std::fs::read_dir(&folder).unwrap().count() >= 2,
         "record and traces stay"

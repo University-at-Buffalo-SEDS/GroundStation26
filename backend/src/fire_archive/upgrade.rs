@@ -21,6 +21,15 @@ const APPLIED_FILE: &str = "review_migrations.json";
 /// Who a migrated review names.
 pub(crate) const MIGRATION_REVIEWER: &str = "upgrade";
 
+/// Whether a person (an administrator's review) decided this review, not the
+/// seed, the station or an upgrade.
+pub(crate) fn by_administrator(review: &super::Review) -> bool {
+    review
+        .reviewed_by
+        .as_deref()
+        .is_some_and(|who| !matches!(who, "seed" | STATION_REVIEWER | MIGRATION_REVIEWER))
+}
+
 #[derive(Deserialize)]
 struct Migrations {
     migrations: Vec<Migration>,
@@ -69,11 +78,7 @@ pub(crate) fn run_with(
             continue;
         };
         super::real_source(data, &mut record);
-        let by_admin = record
-            .review
-            .reviewed_by
-            .as_deref()
-            .is_some_and(|who| !matches!(who, "seed" | STATION_REVIEWER | MIGRATION_REVIEWER));
+        let by_admin = by_administrator(&record.review);
         if !by_admin && record.id == m.id {
             // An accept needs a real burn; the migration does not override that.
             let refuse = m.status == "accepted" && (record.simulated || !record.burn_detected());

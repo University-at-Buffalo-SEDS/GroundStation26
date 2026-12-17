@@ -804,7 +804,8 @@ reports and `<date>_<label>` for imports; a recomputed report updates the same r
 (numbers and flags) and keeps its review. The seeds are compiled in from
 `backend/config/fire_archive_seed/` and written only when missing, so a review of a
 seed survives restarts; a quality flag a seed gained since it was archived is added at
-start (the review stays). The 2026-10-31 seed is `rejected` and excluded (lower bound
+start (the review stays), except to a seed an administrator accepted: that review
+overrules a flag such as "no weight in the fit". The 2026-10-31 seed is `rejected` and excluded (lower bound
 only). The 2026-11-16 seed is `rejected` and excluded too, with the flag
 `load_cells_unreliable`: its load cells were unreliable, so it gets no weight in the
 motor fit (Rylan, 2026-12-09). Its record, thrust curve and tank trace stay for

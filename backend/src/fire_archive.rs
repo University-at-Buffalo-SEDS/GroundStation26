@@ -618,7 +618,11 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
                 }
                 // A seed archived before a flag was shipped gets it (labels such as "load cells
                 // unreliable"); its review is changed only by the review migrations (upgrade.rs).
-                for flag in &shipped.quality_flags {
+                // A seed an administrator accepted gets none: the flag would say it has no weight
+                // in the fit, which that review overruled.
+                let accepted_by_admin =
+                    stored.review.status == "accepted" && upgrade::by_administrator(&stored.review);
+                for flag in shipped.quality_flags.iter().filter(|_| !accepted_by_admin) {
                     if !stored.quality_flags.iter().any(|f| f.code == flag.code) {
                         stored.quality_flags.push(flag.clone());
                         changed = true;

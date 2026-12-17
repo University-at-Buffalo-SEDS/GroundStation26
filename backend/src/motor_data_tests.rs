@@ -12,14 +12,31 @@ pub(crate) const NO_DATA: &str = "/station/data/motor_data";
 /// Runs the calling test in its own process without the data files, so that it
 /// proves the same on a machine that has them. True in that process.
 pub(crate) fn without_data() -> bool {
-    if std::env::var(hybrid::DATA_DIR_ENV).as_deref() == Ok(NO_DATA) {
+    if in_own_process(NO_DATA) {
         assert!(hybrid::loaded().is_err(), "{NO_DATA} has no files");
+        return true;
+    }
+    false
+}
+
+/// Runs the calling test in its own process with the made-up motor
+/// (`hybrid::SYNTHETIC_DATA`), so that it gives the same result on every
+/// machine, with or without the private files. True in that process.
+pub(crate) fn with_synthetic_data() -> bool {
+    in_own_process(hybrid::SYNTHETIC_DATA)
+}
+
+/// True in a process whose motor data folder is `dir`; elsewhere runs the
+/// calling test in a new process with that folder, checks that it passed, and
+/// gives false.
+fn in_own_process(dir: &str) -> bool {
+    if std::env::var(hybrid::DATA_DIR_ENV).as_deref() == Ok(dir) {
         return true;
     }
     let test = std::thread::current().name().unwrap().to_owned();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([test.as_str(), "--exact", "--nocapture"])
-        .env(hybrid::DATA_DIR_ENV, NO_DATA)
+        .env(hybrid::DATA_DIR_ENV, dir)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);

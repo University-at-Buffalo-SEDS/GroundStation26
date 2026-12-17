@@ -183,6 +183,11 @@ class Program(unittest.TestCase):
         path.write_text(motor_spec.text(spec))
         return path
 
+    def test_a_write_leaves_no_temporary_file(self):
+        written = motor_data.write_text(motor_data.SPEC, '{}\n')
+        self.assertEqual(written.read_text(), '{}\n')
+        self.assertEqual(sorted(p.name for p in self.data.iterdir()), [motor_data.SPEC])
+
     def test_ask_runs_the_installed_program(self):
         with self.assertRaises(motor_spec.Problem) as e:
             motor_spec.ask('MadeUpMotor')
@@ -199,6 +204,11 @@ class Program(unittest.TestCase):
         self.assertIn('There is no motor X.', str(e.exception))
         # An answer of another shape (a program that answers every op alike) is no motor_spec answer.
         self.install({'motor_spec': {'ok': True, 'op': 'describe', 'motors': []}})
+        with self.assertRaises(motor_spec.Problem) as e:
+            motor_spec.ask('MadeUpMotor')
+        self.assertIn('gave no motor_spec answer', str(e.exception))
+        # JSON that is no object at all.
+        self.install({'motor_spec': [1, 2]})
         with self.assertRaises(motor_spec.Problem) as e:
             motor_spec.ask('MadeUpMotor')
         self.assertIn('gave no motor_spec answer', str(e.exception))
@@ -264,6 +274,16 @@ INSTALLED = _installed_reason()
 
 @unittest.skipIf(INSTALLED, f'{INSTALLED}; this checks a station with its private files')
 class Installed(unittest.TestCase):
+    def setUp(self):
+        # A station can run a FlightForge older than motor_spec (station API 1.2, FlightForge 1.6.0): say so.
+        motor = json.loads(motor_data.read_text(motor_data.SPEC))['motor_file']['name']
+        try:
+            motor_spec.ask(motor)
+        except motor_spec.Problem as e:
+            if 'has no motor_spec' in str(e):
+                self.skipTest(f'{e}; update FlightForge (./build.py flightforge) to run this check')
+            raise
+
     def test_the_built_in_model_has_the_motor_files_values(self):
         lines = []
         self.assertEqual(motor_spec.main([], say=lines.append), 0, '\n'.join(lines))

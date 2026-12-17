@@ -1563,6 +1563,10 @@ pub const CEA_FILE: &str = "sweet_v6_cea.json";
 pub const GRAIN_FILE: &str = "sweet_v6_grain.json";
 /// The test vectors: read by the tests only, a station runs without them.
 pub const VECTORS_FILE: &str = "hybrid_vectors.json";
+/// The value of [`DATA_DIR_ENV`] that gives [`Loaded::synthetic`] in a test build with the `synthetic-motor-data`
+/// feature; anywhere else it names a folder that does not exist.
+#[doc(hidden)]
+pub const SYNTHETIC_DATA: &str = "/synthetic-motor-data/made-up";
 /// The version of each file this build flies, as its SHA-256 (`tools/flight_profile/motor_data.py --pin` rewrites
 /// them after a calibration, `motor_spec.py --write --pin` after a motor file change).
 pub const DATA_FILES: [(&str, &str); 4] = [
@@ -1589,6 +1593,8 @@ pub const DATA_FILES: [(&str, &str); 4] = [
 pub struct Loaded {
     pub spec: Value,
     pub data: ModelData,
+    /// The SHA-256 of the spec file this model was read from.
+    pub spec_sha256: String,
     flight: Params,
     /// The spec's `fire_grain_default`, when it names a grain of `grains`; no fallback.
     fire_grain: Option<String>,
@@ -1597,26 +1603,52 @@ pub struct Loaded {
 impl Loaded {
     /// Reads and checks the three files a burn needs. The error names the file and its folder, never its contents.
     pub fn load(dir: &std::path::Path) -> Result<Self, String> {
-        let bad = |name: &str, e: String| unavailable(dir, &format!("{name} is not usable ({e})"));
-        let spec: Value = serde_json::from_str(&read_data_file(dir, SPEC_FILE)?)
-            .map_err(|_| bad(SPEC_FILE, "not JSON".into()))?;
-        let cea = CeaTable::from_json(&read_data_file(dir, CEA_FILE)?)
-            .map_err(|_| bad(CEA_FILE, "not a table".into()))?;
-        let profile = AbsProfile::from_json(&read_data_file(dir, GRAIN_FILE)?)
-            .map_err(|_| bad(GRAIN_FILE, "not a grain profile".into()))?;
-        let flight = Params::from_spec(&spec, None, true).map_err(|e| bad(SPEC_FILE, e))?;
+        let spec = read_data_file(dir, SPEC_FILE)?;
+        let cea = read_data_file(dir, CEA_FILE)?;
+        let grain = read_data_file(dir, GRAIN_FILE)?;
+        Self::from_texts(&spec, &cea, &grain)
+            .map_err(|(name, e)| unavailable(dir, &format!("{name} is not usable ({e})")))
+    }
+
+    /// The model from the three files' texts; the error names the file that is not usable and why.
+    fn from_texts(spec_text: &str, cea: &str, grain: &str) -> Result<Self, (&'static str, String)> {
+        use sha2::Digest;
+        let spec: Value =
+            serde_json::from_str(spec_text).map_err(|_| (SPEC_FILE, "not JSON".to_string()))?;
+        let cea = CeaTable::from_json(cea).map_err(|_| (CEA_FILE, "not a table".to_string()))?;
+        let profile = AbsProfile::from_json(grain)
+            .map_err(|_| (GRAIN_FILE, "not a grain profile".to_string()))?;
+        let flight = Params::from_spec(&spec, None, true).map_err(|e| (SPEC_FILE, e))?;
         // No silent default grain: a spec without `fire_grain_default` has none, and the station asks for one
         // (docs/motor-provider.md).
         let fire_grain = spec["fire_grain_default"].as_str().map(str::to_string);
         if let Some(grain) = &fire_grain {
-            Params::from_spec(&spec, Some(grain), true).map_err(|e| bad(SPEC_FILE, e))?;
+            Params::from_spec(&spec, Some(grain), true).map_err(|e| (SPEC_FILE, e))?;
         }
+        let spec_sha256 = sha2::Sha256::digest(spec_text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         Ok(Self {
             spec,
             data: ModelData::new(cea, profile),
+            spec_sha256,
             flight,
             fire_grain,
         })
+    }
+
+    /// The made-up motor of the public tests and contract examples (`hybrid/synthetic/`, docs/motor-data.md): no
+    /// real motor's value and no CEA run. Only test builds that enable the `synthetic-motor-data` feature have it.
+    #[cfg(feature = "synthetic-motor-data")]
+    #[doc(hidden)]
+    pub fn synthetic() -> Self {
+        Self::from_texts(
+            include_str!("hybrid/synthetic/motor.json"),
+            include_str!("hybrid/synthetic/cea.json"),
+            include_str!("hybrid/synthetic/grain.json"),
+        )
+        .unwrap()
     }
 
     pub fn has_grain(&self, name: &str) -> bool {
@@ -1689,7 +1721,13 @@ pub fn read_data_file(dir: &std::path::Path, name: &str) -> Result<String, Strin
 pub fn loaded() -> Result<&'static Loaded, String> {
     static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
     LOADED
-        .get_or_init(|| Loaded::load(&data_dir()))
+        .get_or_init(|| {
+            #[cfg(feature = "synthetic-motor-data")]
+            if std::env::var(DATA_DIR_ENV).as_deref() == Ok(SYNTHETIC_DATA) {
+                return Ok(Loaded::synthetic());
+            }
+            Loaded::load(&data_dir())
+        })
         .as_ref()
         .map_err(Clone::clone)
 }

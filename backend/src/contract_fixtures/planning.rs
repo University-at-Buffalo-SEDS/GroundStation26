@@ -833,18 +833,18 @@ async fn a_bundle_leaves_the_motor_data_out(
         .unwrap();
     let planner: Value = serde_json::from_slice(&planner.1).unwrap();
     assert_eq!(planner["last_plan"]["physics_fit"]["values"], json!([]));
-    // The calibration's values; under option A (2026-12-16) the spec flies none and keeps the superseded fit,
-    // which is just as private.
-    let calibrated: Vec<String> = [
-        &model.spec["calibrated"]["values"],
-        &model.spec["calibrated"]["superseded_2026_11_16"]["values"],
-    ]
-    .into_iter()
-    .filter_map(Value::as_object)
-    .flat_map(|o| o.values())
-    .map(Value::to_string)
-    .filter(|v| v.len() >= 7)
-    .collect();
+    // Every number of the calibration (its values and whatever record it keeps), as it would be printed.
+    fn numbers(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Number(_) => out.push(v.to_string()),
+            Value::Array(a) => a.iter().for_each(|x| numbers(x, out)),
+            Value::Object(o) => o.values().for_each(|x| numbers(x, out)),
+            _ => {}
+        }
+    }
+    let mut calibrated = Vec::new();
+    numbers(&model.spec["calibrated"], &mut calibrated);
+    calibrated.retain(|v| v.len() >= 7);
     assert!(!calibrated.is_empty());
     for (name, bytes) in &entries {
         assert!(!name.contains("hybrid_motor") && !name.contains("sweet_v6"));
@@ -853,7 +853,9 @@ async fn a_bundle_leaves_the_motor_data_out(
     }
 }
 
-/// The examples of the physics motor, checked or rewritten with its data files.
+/// The examples of the physics motor, checked or rewritten with the made-up
+/// motor (docs/motor-data.md): the same on every machine, and no real motor's
+/// value or result in them.
 async fn motor_fixtures(model: &crate::apogee_planner::hybrid::Loaded) {
     let root = TestDirectory::new();
     let state = station(&root.0).await;
@@ -885,10 +887,20 @@ async fn motor_fixtures(model: &crate::apogee_planner::hybrid::Loaded) {
 #[tokio::test]
 async fn contract_fixtures_match_the_backend() {
     use crate::apogee_planner::hybrid;
+    // The physics motor's examples first: the examples below read the ground test run.
+    if crate::motor_data_tests::with_synthetic_data() {
+        motor_fixtures(hybrid::loaded().unwrap()).await;
+        return;
+    }
+    // With the private files, a bundle leaves their calibration out too.
     if std::env::var(hybrid::DATA_DIR_ENV).as_deref() != Ok(crate::motor_data_tests::NO_DATA)
         && let Some(model) = hybrid::loaded_or_skip()
     {
-        motor_fixtures(model).await;
+        let root = TestDirectory::new();
+        let state = station(&root.0).await;
+        crate::fire_archive::ensure_seeded(&crate::fire_archive::data_dir(&state)).unwrap();
+        let _mode = thread_mode(Mode::Normal);
+        a_bundle_leaves_the_motor_data_out(&root.0, &state, model).await;
     }
     if !crate::motor_data_tests::without_data() {
         return;

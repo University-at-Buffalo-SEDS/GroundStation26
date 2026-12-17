@@ -61,6 +61,8 @@ codec2 = "0.3.1"
 # Paused/advanced clocks for deterministic timing tests (test builds only).
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+# The made-up motor for the contract examples (docs/motor-data.md), in test builds only.
+flight_predictor = { path = "../shared/flight_predictor", features = ["synthetic-motor-data"] }
 
 [build-dependencies]
 SEDSnet = { version = "10.0.1", default-features = false, features = ["std"] }

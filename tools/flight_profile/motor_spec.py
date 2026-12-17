@@ -97,6 +97,8 @@ def ask(motor: str, grain: str | None = None, folder: Path | None = None) -> dic
         answer = json.loads(run.stdout)
     except ValueError:
         raise Problem(f'{program} gave no JSON answer (exit {run.returncode})') from None
+    if not isinstance(answer, dict):
+        raise Problem(f'the FlightForge in {folder} gave no motor_spec answer')
     if not answer.get('ok'):
         error = answer.get('error') or {}
         if 'Unknown op' in str(error.get('message', '')):
@@ -238,8 +240,8 @@ def main(argv, say=print, folder: Path | None = None) -> int:
             if new == text(spec) and '--pin' not in argv:
                 say(f'{motor_data.SPEC} has the values of motor file {motor}')
                 return 0
-            motor_data.path(motor_data.SPEC).write_text(new)
-            say(f'{motor_data.path(motor_data.SPEC)}: values of motor file {motor} written')
+            written = motor_data.write_text(motor_data.SPEC, new)
+            say(f'{written}: values of motor file {motor} written')
             if '--pin' in argv:
                 import hybrid_vectors
                 hybrid_vectors.main([])

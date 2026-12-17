@@ -39,10 +39,7 @@ pub fn offered(model: &hybrid::Loaded) -> OfferedMotor {
     OfferedMotor {
         file: MotorFile {
             name: MOTOR_FILE.into(),
-            sha256: hybrid::DATA_FILES
-                .iter()
-                .find(|f| f.0 == MOTOR_FILE)
-                .map(|f| f.1.to_owned()),
+            sha256: Some(model.spec_sha256.clone()),
             derived_from: derived_from(&model.spec).map(Box::new),
         },
         purpose: "built-in model".into(),
