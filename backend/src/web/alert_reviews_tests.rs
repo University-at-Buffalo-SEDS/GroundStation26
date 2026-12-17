@@ -55,8 +55,21 @@ fn occurrence(state: &AppState, key: Key) -> (String, String, ConditionState) {
     (row.authority, row.occurrence_id, row.state)
 }
 
-fn select(id: &(String, String, ConditionState), action: &str) -> serde_json::Value {
-    serde_json::json!({"authority":id.0,"occurrence_id":id.1,"action":action})
+/// A review of `id` at the version (`change`) `state` lists now, as a client
+/// showing the current snapshot sends it.
+fn select(
+    state: &AppState,
+    id: &(String, String, ConditionState),
+    action: &str,
+) -> serde_json::Value {
+    let change = state
+        .alert_conditions
+        .snapshot()
+        .records
+        .iter()
+        .find(|r| r.authority == id.0 && r.occurrence_id == id.1)
+        .map_or(0, |r| r.change);
+    serde_json::json!({"authority":id.0,"occurrence_id":id.1,"action":action,"change":change})
 }
 
 #[tokio::test]
@@ -81,13 +94,13 @@ async fn an_acknowledgement_is_shared_once_kept_with_its_reviewer_and_changes_no
     let id = occurrence(&state, key);
     let before = state.alert_conditions.snapshot();
     let mut hints = state.alert_reviews_tx.subscribe();
-    let (status, first) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let (status, first) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["review"]["reviewed_by"], "operator");
     assert_eq!(first["review"]["action"], "acknowledge");
     assert_eq!(first["review"]["occurrence_id"], id.1);
     assert!(hints.try_recv().is_ok(), "other viewers are told at once");
-    let (_, again) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let (_, again) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
     assert_eq!(again["review"], first["review"], "the first reviewer stays");
     assert!(hints.try_recv().is_err(), "a repeat is not news");
     let (_, listed) = call(&app, &headers, None).await;
@@ -106,17 +119,19 @@ async fn an_acknowledgement_is_shared_once_kept_with_its_reviewer_and_changes_no
     // An active condition cannot be dismissed; once resolved it can, and a
     // recurrence is a new occurrence with no review.
     assert_eq!(
-        call(&app, &headers, Some(select(&id, "dismiss"))).await.1["code"],
+        call(&app, &headers, Some(select(&state, &id, "dismiss")))
+            .await
+            .1["code"],
         "still_active"
     );
     crate::alert_condition_runtime::observe(&state, key, ConditionState::Resolved, "".into(), 20);
     assert_eq!(
-        call(&app, &headers, Some(select(&id, "acknowledge")))
+        call(&app, &headers, Some(select(&state, &id, "acknowledge")))
             .await
             .1["code"],
         "already_resolved"
     );
-    let (status, dismissed) = call(&app, &headers, Some(select(&id, "dismiss"))).await;
+    let (status, dismissed) = call(&app, &headers, Some(select(&state, &id, "dismiss"))).await;
     assert_eq!(status, StatusCode::OK, "{dismissed}");
     assert_eq!(dismissed["review"]["action"], "dismiss");
     crate::alert_condition_runtime::observe(
@@ -157,14 +172,18 @@ async fn board_outages_need_an_administrator_and_unknown_occurrences_are_refused
     );
     let app = super::router(state.clone(), String::new());
     let id = occurrence(&state, key);
-    let (status, refused) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let (status, refused) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(refused["code"], "admin_required");
     let unknown = (id.0.clone(), format!("{}:999", id.0), id.2);
     assert_eq!(
-        call(&app, &headers, Some(select(&unknown, "acknowledge")))
-            .await
-            .1["code"],
+        call(
+            &app,
+            &headers,
+            Some(select(&state, &unknown, "acknowledge"))
+        )
+        .await
+        .1["code"],
         "occurrence_changed"
     );
     make_admin(&dir.0);
@@ -172,7 +191,7 @@ async fn board_outages_need_an_administrator_and_unknown_occurrences_are_refused
         call(&app, &headers, None).await.1["can_review_outages"],
         true
     );
-    let (status, saved) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let (status, saved) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert!(
         state
@@ -215,7 +234,7 @@ async fn a_review_from_an_earlier_station_run_does_not_silence_the_restored_row(
     );
     let id = occurrence(&first, key);
     let app = super::router(first.clone(), String::new());
-    let (status, earlier) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let (status, earlier) = call(&app, &headers, Some(select(&first, &id, "acknowledge"))).await;
     assert_eq!(status, StatusCode::OK, "{earlier}");
     assert_eq!(earlier["review"]["run_authority"], id.0);
 
@@ -240,13 +259,18 @@ async fn a_review_from_an_earlier_station_run_does_not_silence_the_restored_row(
         "the restored row needs a fresh acknowledgement in this run"
     );
 
-    let (status, fresh) = call(&app, &headers, Some(select(&restored, "acknowledge"))).await;
+    let (status, fresh) = call(
+        &app,
+        &headers,
+        Some(select(&second, &restored, "acknowledge")),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{fresh}");
     assert_eq!(fresh["review"]["run_authority"], run);
     assert_eq!(fresh["review"]["occurrence_id"], id.1);
     let (_, listed) = call(&app, &headers, None).await;
     assert_eq!(listed["reviews"], serde_json::json!([fresh["review"]]));
-    let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_occurrence_reviews")
+    let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_occurrence_change_reviews")
         .fetch_one(&second.auth_db)
         .await
         .unwrap();
@@ -272,7 +296,7 @@ async fn only_an_actions_account_may_acknowledge_or_dismiss_and_a_viewer_still_r
     assert_eq!(status, StatusCode::OK, "reading stays at viewing data");
     assert_eq!(listed["can_review"], false);
     assert_eq!(listed["can_review_outages"], false);
-    let (status, refused) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let (status, refused) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(refused["code"], "actions_required");
     assert!(
@@ -281,13 +305,13 @@ async fn only_an_actions_account_may_acknowledge_or_dismiss_and_a_viewer_still_r
             .is_some_and(|reason| reason.contains("Actions permission")),
         "{refused}"
     );
-    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_occurrence_reviews")
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alert_occurrence_change_reviews")
         .fetch_one(&state.auth_db)
         .await
         .unwrap();
     assert_eq!(stored, 0, "a refused review records nothing");
     crate::alert_condition_runtime::observe(&state, key, ConditionState::Resolved, "".into(), 20);
-    let (status, refused) = call(&app, &headers, Some(select(&id, "dismiss"))).await;
+    let (status, refused) = call(&app, &headers, Some(select(&state, &id, "dismiss"))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(refused["code"], "actions_required");
 
@@ -298,7 +322,7 @@ async fn only_an_actions_account_may_acknowledge_or_dismiss_and_a_viewer_still_r
     config["users"][0]["permissions"] = serde_json::json!({"view_data":true,"send_commands":true});
     std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
     assert_eq!(call(&app, &headers, None).await.1["can_review"], true);
-    let (status, saved) = call(&app, &headers, Some(select(&id, "dismiss"))).await;
+    let (status, saved) = call(&app, &headers, Some(select(&state, &id, "dismiss"))).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["review"]["action"], "dismiss");
     assert!(matches!(
@@ -307,45 +331,129 @@ async fn only_an_actions_account_may_acknowledge_or_dismiss_and_a_viewer_still_r
     ));
 }
 
-/// Review msg360 item 2: an acknowledgement covers the occurrence as it was.
-/// After its message changes (`updated_at_ms` later than the review) the same
-/// occurrence can be acknowledged again and the review moves forward; a repeat
-/// without a change does nothing.
+/// Review msg361: a review names the version it saw. A POST for an older
+/// version (the operator's screen was stale when the reason escalated) is
+/// refused and stores nothing; the new version can then be acknowledged, and
+/// the first reviewer of the earlier version stays in the audit.
 #[tokio::test]
-async fn a_changed_occurrence_can_be_acknowledged_again() {
-    let (_dir, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
+async fn a_stale_acknowledgement_is_refused_and_the_new_version_can_be_acknowledged() {
+    let (_dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
     crate::alert_condition_runtime::restore_empty_for_test(&state);
     let key = Key::StationHeartbeatEnqueue;
-    let now = || crate::telemetry_task::get_current_timestamp_ms() as i64;
     crate::alert_condition_runtime::observe(
         &state,
         key,
         ConditionState::Active,
         "First".into(),
-        now(),
+        10,
     );
     let app = super::router(state.clone(), String::new());
     let id = occurrence(&state, key);
-    let (status, first) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
+    let shown = select(&state, &id, "acknowledge");
+    assert_eq!(shown["change"], 1);
+    let (status, first) = call(&app, &headers, Some(shown.clone())).await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    let reviewed = first["review"]["reviewed_at_ms"].as_i64().unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    let changed_at = now();
+    assert_eq!(first["review"]["change"], 1);
+
+    // The reason escalates; a screen still showing version 1 posts again.
     crate::alert_condition_runtime::observe(
         &state,
         key,
         ConditionState::Active,
         "Second".into(),
-        changed_at,
+        20,
     );
     assert_eq!(occurrence(&state, key).1, id.1, "the same occurrence");
-    assert!(changed_at > reviewed);
+    let before = state.alert_conditions.snapshot();
     let mut hints = state.alert_reviews_tx.subscribe();
-    let (status, again) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
-    assert_eq!(status, StatusCode::OK, "{again}");
-    assert!(again["review"]["reviewed_at_ms"].as_i64().unwrap() >= changed_at);
-    assert!(hints.try_recv().is_ok());
-    let (_, repeat) = call(&app, &headers, Some(select(&id, "acknowledge"))).await;
-    assert_eq!(repeat["review"], again["review"]);
-    assert!(hints.try_recv().is_err(), "an unchanged repeat is not news");
+    let (status, stale) = call(&app, &headers, Some(shown.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(stale["code"], "occurrence_changed");
+    assert_eq!(
+        stale["reason"],
+        "This alert changed. Check it again before acknowledging."
+    );
+    assert!(hints.try_recv().is_err(), "nothing stored");
+    let (_, listed) = call(&app, &headers, None).await;
+    assert_eq!(
+        listed["reviews"],
+        serde_json::json!([first["review"]]),
+        "version 2 is not covered"
+    );
+    assert_eq!(state.alert_conditions.snapshot().records, before.records);
+
+    // A client without a version (older app) is refused too.
+    let mut bare = shown.clone();
+    bare.as_object_mut().unwrap().remove("change");
+    let (status, refused) = call(&app, &headers, Some(bare)).await;
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (StatusCode::CONFLICT, Some("occurrence_changed"))
+    );
+
+    // Acknowledged at the new version: both versions' first reviewers kept.
+    let (status, second) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["review"]["change"], 2);
+    let (_, repeat) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
+    assert_eq!(
+        repeat["review"], second["review"],
+        "a repeat keeps the first reviewer"
+    );
+    let (_, listed) = call(&app, &headers, None).await;
+    assert_eq!(
+        listed["reviews"],
+        serde_json::json!([first["review"], second["review"]])
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+/// Review msg361: coverage does not use the clock. An escalation stamped
+/// earlier than the review (the station clock stepped back) is still a new
+/// version that no review covers.
+#[tokio::test]
+async fn a_backward_clock_step_cannot_make_an_escalation_look_acknowledged() {
+    let (_dir, state, _commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    crate::alert_condition_runtime::restore_empty_for_test(&state);
+    let key = Key::StationHeartbeatEnqueue;
+    let far = i64::MAX / 4;
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "First".into(),
+        far,
+    );
+    let app = super::router(state.clone(), String::new());
+    let id = occurrence(&state, key);
+    let (status, first) = call(&app, &headers, Some(select(&state, &id, "acknowledge"))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    crate::alert_condition_runtime::observe(
+        &state,
+        key,
+        ConditionState::Active,
+        "Second".into(),
+        5,
+    );
+    let record = state
+        .alert_conditions
+        .snapshot()
+        .records
+        .into_iter()
+        .find(|r| r.occurrence_id == id.1)
+        .unwrap();
+    assert!(record.updated_at_ms < first["review"]["reviewed_at_ms"].as_i64().unwrap());
+    assert_eq!(record.change, 2);
+    let (_, listed) = call(&app, &headers, None).await;
+    assert!(
+        listed["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["change"] != 2),
+        "no review of the escalated version"
+    );
 }

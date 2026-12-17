@@ -3,6 +3,10 @@
 //! every viewer. It sends no command and changes no condition, protection or
 //! board state: an acknowledged active condition stays active and visible.
 //!
+//! A review names the version it acknowledged: the record's `change` counter
+//! the viewer was shown. A request for an older version is refused, and a
+//! review covers its record only while that counter is unchanged, so an
+//! escalation nobody has seen is never covered (no wall-clock comparison).
 //! Each review also keeps the station run (snapshot authority) it was made in.
 //! Only reviews from the current run count: after a restart a restored Unknown
 //! row needs a fresh acknowledgement, while the earlier rows stay as history.
@@ -46,7 +50,12 @@ pub(super) struct Selection {
     authority: String,
     occurrence_id: String,
     action: Action,
+    /// The record's `change` the viewer was shown. Required: a request
+    /// without it (an older client) is refused.
+    change: Option<u64>,
 }
+
+const CHANGED: &str = "This alert changed. Check it again before acknowledging.";
 
 #[derive(Serialize, sqlx::FromRow, PartialEq, Debug)]
 struct Review {
@@ -55,6 +64,7 @@ struct Review {
     occurrence_id: String,
     source: String,
     action: String,
+    change: i64,
     reviewed_by: String,
     reviewed_at_ms: i64,
 }
@@ -71,14 +81,17 @@ fn storage_failure(_: sqlx::Error) -> Response {
     )
 }
 
+/// One review row per occurrence version (`change`), so the first reviewer of
+/// each version is kept. Rows of the earlier table without a version stay as
+/// history only (reviews count only in their own station run anyway).
 pub(crate) async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "CREATE TABLE IF NOT EXISTS alert_occurrence_reviews (
+        "CREATE TABLE IF NOT EXISTS alert_occurrence_change_reviews (
         run_authority TEXT NOT NULL, authority TEXT NOT NULL,
-        occurrence_id TEXT NOT NULL, action TEXT NOT NULL,
+        occurrence_id TEXT NOT NULL, action TEXT NOT NULL, change INTEGER NOT NULL,
         source TEXT NOT NULL, condition_key TEXT NOT NULL,
         reviewed_at_ms INTEGER NOT NULL, reviewed_by TEXT NOT NULL,
-        PRIMARY KEY (run_authority, authority, occurrence_id, action))",
+        PRIMARY KEY (run_authority, authority, occurrence_id, action, change))",
     )
     .execute(pool)
     .await?;
@@ -115,9 +128,10 @@ async fn reviews_for(
     let mut found = Vec::new();
     for record in records {
         let rows: Vec<Review> = sqlx::query_as(
-            "SELECT run_authority, authority, occurrence_id, source, action, reviewed_by,
-            reviewed_at_ms FROM alert_occurrence_reviews
-            WHERE run_authority = ? AND authority = ? AND occurrence_id = ? ORDER BY action",
+            "SELECT run_authority, authority, occurrence_id, source, action, change, reviewed_by,
+            reviewed_at_ms FROM alert_occurrence_change_reviews
+            WHERE run_authority = ? AND authority = ? AND occurrence_id = ?
+            ORDER BY action, change",
         )
         .bind(run)
         .bind(&record.authority)
@@ -155,7 +169,8 @@ pub(super) async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap)
 }
 
 /// `POST /api/alerts/reviews`: record one review of one current occurrence.
-/// Repeating it keeps the first reviewer and station time.
+/// Repeating it for the same version keeps the first reviewer and station
+/// time; a request for an older version is refused (409 `occurrence_changed`).
 pub(super) async fn review(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -188,6 +203,11 @@ pub(super) async fn review(
             "This alert is no longer listed by the station.",
         );
     };
+    // The version the viewer saw must be the current one (fail closed: an
+    // older client sends none). Otherwise nothing is stored.
+    if body.change != Some(record.change) {
+        return refuse(StatusCode::CONFLICT, "occurrence_changed", CHANGED);
+    }
     match (body.action, record.state) {
         (Action::Acknowledge, ConditionState::Resolved) => {
             return refuse(
@@ -213,25 +233,20 @@ pub(super) async fn review(
         );
     }
     let insert = sqlx::query(
-        "INSERT INTO alert_occurrence_reviews
-        (run_authority, authority, occurrence_id, action, source, condition_key,
-        reviewed_at_ms, reviewed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(run_authority, authority, occurrence_id, action) DO UPDATE SET
-        reviewed_at_ms = excluded.reviewed_at_ms, reviewed_by = excluded.reviewed_by
-        WHERE alert_occurrence_reviews.reviewed_at_ms < ?",
+        "INSERT INTO alert_occurrence_change_reviews
+        (run_authority, authority, occurrence_id, action, change, source, condition_key,
+        reviewed_at_ms, reviewed_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_authority, authority, occurrence_id, action, change) DO NOTHING",
     )
     .bind(&run)
     .bind(&record.authority)
     .bind(&record.occurrence_id)
     .bind(body.action.wire())
+    .bind(record.change as i64)
     .bind(&record.source)
     .bind(&record.key)
     .bind(super::alerts::now_ms_i64())
     .bind(name)
-    // A review covers the occurrence as it was (msg360): once its state or
-    // message changed after the stored review (`updated_at_ms` later), a new
-    // acknowledgement replaces it; a repeat of an unchanged one does nothing.
-    .bind(record.updated_at_ms)
     .execute(&state.auth_db)
     .await;
     match insert {
@@ -242,14 +257,16 @@ pub(super) async fn review(
         Err(error) => return storage_failure(error),
     }
     let saved: Option<Review> = match sqlx::query_as(
-        "SELECT run_authority, authority, occurrence_id, source, action, reviewed_by,
-        reviewed_at_ms FROM alert_occurrence_reviews
-        WHERE run_authority = ? AND authority = ? AND occurrence_id = ? AND action = ?",
+        "SELECT run_authority, authority, occurrence_id, source, action, change, reviewed_by,
+        reviewed_at_ms FROM alert_occurrence_change_reviews
+        WHERE run_authority = ? AND authority = ? AND occurrence_id = ? AND action = ?
+        AND change = ?",
     )
     .bind(&run)
     .bind(&record.authority)
     .bind(&record.occurrence_id)
     .bind(body.action.wire())
+    .bind(record.change as i64)
     .fetch_optional(&state.auth_db)
     .await
     {

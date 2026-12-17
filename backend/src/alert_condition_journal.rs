@@ -371,6 +371,7 @@ mod tests {
                 raised_at_ms: 100,
                 updated_at_ms: at,
                 resolved_at_ms: None,
+                change: 0,
                 while_needed: false,
             },
         };

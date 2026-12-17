@@ -46,6 +46,7 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
         raised_at_ms: 1,
         updated_at_ms: 1,
         resolved_at_ms: None,
+        change: 0,
         while_needed: false,
     };
     let keys = [
@@ -547,6 +548,7 @@ fn display_priority_follows_the_remaining_active_cause() {
             raised_at_ms: 1000,
             updated_at_ms: 1000,
             resolved_at_ms: None,
+            change: 0,
             while_needed: false,
         }
     }
@@ -594,4 +596,20 @@ fn display_priority_follows_the_remaining_active_cause() {
         );
         assert_eq!(rows.len(), 6);
     }
+}
+
+/// Review msg361: rows journaled before the version counter existed load
+/// with `change` 0 and restore as usual.
+#[test]
+fn journal_rows_without_a_version_load_as_change_zero() {
+    let row: Record = serde_json::from_str(
+        r#"{"key":"station_heartbeat_enqueue","cause_id":"station_heartbeat_enqueue","occurrence_id":"old:1","authority":"old","severity":"warning","source":"station","message":"queue","state":"active","raised_at_ms":1,"updated_at_ms":1,"resolved_at_ms":null}"#,
+    )
+    .unwrap();
+    assert_eq!((row.change, row.while_needed), (0, false));
+    let mut registry = Registry::new("now".into(), [Key::StationHeartbeatEnqueue]);
+    registry.restore(vec![row]).unwrap();
+    assert_eq!(registry.snapshot().records[0].change, 0);
+    let json = serde_json::to_value(&registry.snapshot().records[0]).unwrap();
+    assert_eq!(json["change"], 0, "served");
 }

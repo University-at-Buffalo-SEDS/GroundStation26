@@ -180,6 +180,12 @@ pub struct Record {
     pub raised_at_ms: i64,
     pub updated_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
+    /// Version of this occurrence: counts each change of `state` or `message`
+    /// (a repeat does not count). Journaled and served; an acknowledgement
+    /// names the version it saw and covers only that one. Rows journaled
+    /// before it existed load as 0.
+    #[serde(default)]
+    pub change: u64,
     /// Tank overpressure protection only: the row was active while the Valve
     /// Board was connected or needed (or for a reason other than the missing
     /// board), so it mattered. Journaled; restored after a restart such a row
@@ -601,9 +607,11 @@ impl Registry {
                 raised_at_ms: at_ms,
                 updated_at_ms: at_ms,
                 resolved_at_ms: None,
+                change: 0,
                 while_needed: false,
             }
         };
+        record.change = record.change.saturating_add(1);
         record.state = state;
         record.message = message;
         if key == Key::TankOverpressureProtectionDegraded

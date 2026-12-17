@@ -302,6 +302,7 @@ async fn a_restored_stale_reading_error_with_the_vb_absent_is_only_not_connected
             raised_at_ms: 10,
             updated_at_ms: 10,
             resolved_at_ms: None,
+            change: 0,
             while_needed: false,
         }],
     );
@@ -484,6 +485,7 @@ async fn the_tick_serves_the_absent_vb_error_only_while_the_vb_is_needed() {
             raised_at_ms: 10,
             updated_at_ms: 10,
             resolved_at_ms: None,
+            change: 0,
             while_needed: false,
         }],
     );
@@ -553,6 +555,7 @@ async fn a_restored_error_that_mattered_stays_listed_until_the_vb_is_heard() {
             raised_at_ms: 10,
             updated_at_ms: 10,
             resolved_at_ms: None,
+            change: 0,
             while_needed: true,
         }],
     );

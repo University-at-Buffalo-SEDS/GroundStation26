@@ -17,6 +17,7 @@ fn earlier_row(key: Key, n: u64) -> Record {
         raised_at_ms: 10,
         updated_at_ms: 10,
         resolved_at_ms: None,
+        change: 0,
         while_needed: false,
     }
 }
@@ -313,43 +314,52 @@ fn whether_the_row_mattered_is_journaled() {
     assert!(raised.journal.unwrap().record.while_needed);
 }
 
-/// Review msg360 item 2: `updated_at_ms` moves on a state or message change
+/// Review msg360/361: `change` (and `updated_at_ms`) move on a state or message change
 /// (an acknowledgement older than that no longer covers the row) and not on a
 /// repeat of the same message (debounce unchanged).
 #[test]
 fn a_state_or_message_change_moves_updated_at_and_a_repeat_does_not() {
     let mut registry = Registry::new("now".into(), [READOUT]);
     registry.restore(vec![earlier_row(READOUT, 2)]).unwrap();
-    let restored = registry.snapshot().records[0].updated_at_ms;
-    let active = registry.observe(
-        READOUT,
-        ConditionState::Active,
-        "from the earlier run".into(),
-        200,
-    );
+    let restored = &registry.snapshot().records[0];
     assert_eq!(
-        active.journal.unwrap().record.updated_at_ms,
-        200,
+        (restored.updated_at_ms, restored.change),
+        (10, 0),
+        "restoring is no change"
+    );
+    let observe = |registry: &mut Registry, message: &str, at: i64| {
+        registry.observe(READOUT, ConditionState::Active, message.into(), at)
+    };
+    let active = observe(&mut registry, "from the earlier run", 200)
+        .journal
+        .unwrap()
+        .record;
+    assert_eq!(
+        (active.updated_at_ms, active.change),
+        (200, 1),
         "Unknown to Active"
     );
-    assert!(restored < 200);
-    let repeat = registry.observe(
-        READOUT,
-        ConditionState::Active,
-        "from the earlier run".into(),
-        300,
+    assert!(
+        observe(&mut registry, "from the earlier run", 300)
+            .journal
+            .is_none()
     );
-    assert!(repeat.journal.is_none());
-    assert_eq!(registry.snapshot().records[0].updated_at_ms, 200);
-    let reason = registry.observe(
-        READOUT,
-        ConditionState::Active,
-        "stale during fill".into(),
-        400,
-    );
-    let record = reason.journal.unwrap().record;
+    let current = &registry.snapshot().records[0];
     assert_eq!(
-        (record.occurrence_id.as_str(), record.updated_at_ms),
-        ("earlier:2", 400)
+        (current.updated_at_ms, current.change),
+        (200, 1),
+        "a repeat is no change"
+    );
+    let record = observe(&mut registry, "stale during fill", 400)
+        .journal
+        .unwrap()
+        .record;
+    assert_eq!(
+        (
+            record.occurrence_id.as_str(),
+            record.updated_at_ms,
+            record.change
+        ),
+        ("earlier:2", 400, 2)
     );
 }
