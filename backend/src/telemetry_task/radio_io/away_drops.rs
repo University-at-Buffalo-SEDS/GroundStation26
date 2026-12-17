@@ -1,0 +1,348 @@
+//! Commands queued for a side while its peer is away (umbilical unplugged).
+//!
+//! Frames queued while the Pico-Fi peer is away used to wait, with no expiry,
+//! and go out on its return, possibly minutes later. VB and AB accept a plain
+//! VALVE_COMMAND newer than their abort/recovery cutoff, so a stale valve
+//! command could act on reconnect. The generic worker now drops the commands
+//! among the frames it moves off the queue while the peer is away (see
+//! `classify`), and once per absence the commands already moved while the
+//! peer was there but not yet written. No copy queued while the umbilical was
+//! away is written. The router may still retry a command within its retry
+//! span (about 5 s: 400 ms x 12); such a retry is a fresh copy. A frame
+//! moved after the transport reports the peer back is written as before, so
+//! a command queued at the return goes out.
+//!
+//! What is dropped and what is kept is decided per frame, once, when the
+//! worker moves it off the queue. Only CRC-valid canonical frames are ever
+//! dropped: a side-transport (SDT) frame may install or use the side's
+//! header templates, and removing one would desynchronize the peer's
+//! dictionary. Copies of a command sent over another side (the radio) are
+//! untouched.
+//!
+//! Each report is one journal line; when it includes actuating commands
+//! (valve, actuator, flight), also one operator notification naming only
+//! those, each as operator or automatic.
+
+use super::*;
+
+/// Commands dropped while the peer is away. Each entry: wire type, whether
+/// the operator is notified (actuating), and how the payload is read.
+const DROPPED_KINDS: &[(&str, Rule)] = &[
+    ("VALVE_COMMAND", Rule::Actuating),
+    ("ACTUATOR_COMMAND", Rule::Actuating),
+    ("FLIGHT_COMMAND", Rule::Actuating),
+    // Drive SET (byte 1 = 1). The drive and motion QUERY forms (byte 1 = 0)
+    // are read-only and kept. A dropped SET is followed by the tracked-change
+    // re-send (`actuator_plumbing::set_resend`), which runs the drive-change
+    // gates again before it sends.
+    ("AB_FILL_DRIVE_SETTINGS", Rule::OpByteOne),
+    // RECOVER / RESYNC / RESET_ANY (byte 1 = 1, 2, 3). The read-only QUERY
+    // (byte 1 = 0) is kept. The recovery coordinator reports its own result.
+    ("BOARD_RECOVERY_REQUEST", Rule::OpByteOne),
+    // The station re-sends the desired DAC command about once a second as a
+    // lease keepalive; a dropped one is logged, never shown to the operator.
+    ("DAQ_DAC_COMMAND", Rule::LogOnly),
+    ("DAQ_SD_RETRY", Rule::LogOnly),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// One command byte (bit 7: automatic origin); notified.
+    Actuating,
+    /// Read-only when payload byte 1 is 0 (kept, not counted); logged.
+    OpByteOne,
+    /// Always dropped; logged.
+    LogOnly,
+}
+
+/// Launch-class commands keep their dev behaviour (queued while away, written
+/// on the return) until Rylan decides: the launch path does not change
+/// without him. Matched on the command byte without the automatic tag.
+/// Removing an entry makes that command drop like the others.
+pub(super) const LAUNCH_CLASS_KEPT_PENDING_RYLAN: &[(&str, u8)] = &[
+    // FlightComputerCommands::Launch
+    ("FLIGHT_COMMAND", 1),
+    // ValveBoardCommands::Sequence
+    ("VALVE_COMMAND", 6),
+    // ActuatorBoardCommands::IgniterSequence
+    ("ACTUATOR_COMMAND", 14),
+];
+
+/// Automatic (0x80-tagged) commands toward the safe state are kept like
+/// ABORT, as before: the overpressure relief (Nitrous and Nitrogen close,
+/// Dump and Vent open), the pilot close that ends the overpressure window,
+/// and the Actuator Board overpressure abort (`gse::overpressure`). The tag
+/// marks the origin only, so the same automatic bytes from another station
+/// controller are kept too. Operator copies of these bytes are dropped.
+pub(super) const AUTOMATIC_SAFE_DIRECTION_KEPT: &[(&str, u8)] = &[
+    ("VALVE_COMMAND", 1),     // Vent open
+    ("VALVE_COMMAND", 2),     // Dump open
+    ("VALVE_COMMAND", 3),     // Pilot close
+    ("ACTUATOR_COMMAND", 12), // Nitrogen close
+    ("ACTUATOR_COMMAND", 13), // Nitrous close
+    ("ACTUATOR_COMMAND", 16), // Overpressure abort
+];
+
+const AUTOMATIC_TAG: u8 = 0x80;
+
+/// While the peer stays away, drops are reported at most this often.
+pub(super) const AWAY_DROP_REPORT_MS: u64 = 10_000;
+
+/// Who queued a dropped command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Origin {
+    Operator,
+    Automatic,
+    /// Not shown to the operator (keepalives, settings, recovery, SD retry).
+    LogOnly,
+}
+
+/// A queued frame that is dropped while the peer is away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Dropped {
+    pub(super) kind: &'static str,
+    pub(super) origin: Origin,
+    pub(super) packet_id: Option<u64>,
+}
+
+/// Whether a queued frame is dropped while the peer is away, and as what.
+/// None keeps it: ABORT, FLIGHT_STATE and the other station network
+/// variables, heartbeats, time sync, receipts, discovery, read-only queries,
+/// launch-class and automatic safe-direction commands, SDT frames, frames
+/// failing their CRC and everything else.
+pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
+    static KINDS: OnceLock<Vec<(sedsnet::config::DataType, &'static str, Rule)>> = OnceLock::new();
+    if sedsnet::side_peek::is_side_transport_frame(payload) {
+        return None;
+    }
+    let ty = serialize::peek_frame_info(payload).ok()?.envelope.ty;
+    let &(_, kind, rule) = KINDS
+        .get_or_init(|| {
+            DROPPED_KINDS
+                .iter()
+                .map(|(name, rule)| (crate::telemetry_schema::data_type(name), *name, *rule))
+                .collect()
+        })
+        .iter()
+        .find(|(known, _, _)| *known == ty)?;
+    let packet = serialize::unpack_packet(payload).ok()?;
+    let body = packet.payload();
+    let origin = match rule {
+        Rule::Actuating => {
+            let byte = body.first().copied().unwrap_or(0);
+            let command = byte & !AUTOMATIC_TAG;
+            let automatic = byte & AUTOMATIC_TAG != 0;
+            if LAUNCH_CLASS_KEPT_PENDING_RYLAN.contains(&(kind, command))
+                || (automatic && AUTOMATIC_SAFE_DIRECTION_KEPT.contains(&(kind, command)))
+            {
+                return None;
+            }
+            if automatic {
+                Origin::Automatic
+            } else {
+                Origin::Operator
+            }
+        }
+        Rule::OpByteOne => {
+            if body.get(1).copied().unwrap_or(0) == 0 {
+                return None;
+            }
+            Origin::LogOnly
+        }
+        Rule::LogOnly => Origin::LogOnly,
+    };
+    Some(Dropped {
+        kind,
+        origin,
+        packet_id: Some(packet.packet_id()),
+    })
+}
+
+/// Commands dropped since the last report: copies and distinct packets per
+/// kind and origin (end-to-end retries of one command share its packet id).
+#[derive(Default)]
+pub(super) struct AwayDrops {
+    copies: BTreeMap<(Origin, &'static str), usize>,
+    packets: BTreeMap<(Origin, &'static str), std::collections::BTreeSet<u64>>,
+    first_at_ms: Option<u64>,
+}
+
+/// Test record of every drop report: worker, journal line, notification.
+#[cfg(test)]
+pub(super) static DROP_REPORTS: Mutex<Vec<(String, String, Option<String>)>> =
+    Mutex::new(Vec::new());
+
+const GUARANTEE: &str = "no copy queued while the umbilical was away is written; \
+     the router may still retry a command within its retry span (about 5 s)";
+
+impl AwayDrops {
+    pub(super) fn note(&mut self, dropped: Dropped) {
+        let key = (dropped.origin, dropped.kind);
+        *self.copies.entry(key).or_default() += 1;
+        if let Some(id) = dropped.packet_id {
+            self.packets.entry(key).or_default().insert(id);
+        }
+        self.first_at_ms
+            .get_or_insert_with(get_current_timestamp_ms);
+    }
+
+    fn commands(&self, key: &(Origin, &'static str)) -> usize {
+        self.packets.get(key).map_or(0, |ids| ids.len()).max(1)
+    }
+
+    fn list(&self, keep: impl Fn(Origin) -> bool) -> (usize, String) {
+        let mut total = 0;
+        let mut parts = Vec::new();
+        for key in self.copies.keys().filter(|(origin, _)| keep(*origin)) {
+            let n = self.commands(key);
+            total += n;
+            parts.push(match key.0 {
+                Origin::Operator => format!("{} x{n} operator", key.1),
+                Origin::Automatic => format!("{} x{n} automatic", key.1),
+                Origin::LogOnly => format!("{} x{n}", key.1),
+            });
+        }
+        (total, parts.join(", "))
+    }
+
+    /// The journal line and, when actuating commands were dropped, the
+    /// operator notification. None when nothing was dropped.
+    pub(super) fn lines(&self, worker: &str, returned: bool) -> Option<(String, Option<String>)> {
+        self.first_at_ms?;
+        let (total, all) = self.list(|_| true);
+        let copies: usize = self.copies.values().sum();
+        let (actuating, named) = self.list(|origin| origin != Origin::LogOnly);
+        let noun = |n: usize| if n == 1 { "command" } else { "commands" };
+        let retries = if copies > total {
+            format!(", {copies} copies with retries")
+        } else {
+            String::new()
+        };
+        let still = if returned { "" } else { " (still away)" };
+        let journal = format!(
+            "{worker} peer away{still}: dropped {total} queued {} ({all}{retries}); {GUARANTEE}",
+            noun(total)
+        );
+        let notification = (actuating > 0).then(|| {
+            format!(
+                "Umbilical away{still}: dropped {actuating} queued {} ({named}). \
+                 No copy queued while the umbilical was away is written; the router may \
+                 still retry a command within its retry span (about 5 s). Check the board \
+                 state and command again if still wanted.",
+                noun(actuating)
+            )
+        });
+        Some((journal, notification))
+    }
+
+    /// Report everything dropped since the last report: on the pass that
+    /// sees the peer return, or while it stays away once the oldest
+    /// unreported drop is AWAY_DROP_REPORT_MS old.
+    pub(super) fn report(&mut self, worker: &str, state: &AppState, returned: bool) {
+        self.report_at(worker, state, returned, get_current_timestamp_ms());
+    }
+
+    pub(super) fn report_at(
+        &mut self,
+        worker: &str,
+        state: &AppState,
+        returned: bool,
+        now_ms: u64,
+    ) {
+        let Some(first_at_ms) = self.first_at_ms else {
+            return;
+        };
+        if !returned && now_ms.saturating_sub(first_at_ms) < AWAY_DROP_REPORT_MS {
+            return;
+        }
+        let Some((journal, notification)) = self.lines(worker, returned) else {
+            return;
+        };
+        eprintln!("{journal}");
+        if let Some(message) = &notification {
+            crate::web::emit_notification_warning(state, message.clone());
+        }
+        #[cfg(test)]
+        DROP_REPORTS
+            .lock()
+            .unwrap()
+            .push((worker.to_string(), journal, notification));
+        *self = Self::default();
+    }
+}
+
+fn release(
+    budget: Option<&TxQueueBudget>,
+    activity: Option<&TransportTxActivity>,
+    priority: u8,
+    bytes: &[u8],
+) {
+    if let Some(budget) = budget {
+        budget.complete(priority, bytes);
+    }
+    if let Some(activity) = activity {
+        activity.complete_frame(bytes);
+    }
+}
+
+impl WireBacklog {
+    /// Move every queued frame into the backlog. When `still_away()` (read
+    /// after the move) says the peer is still away, the commands among the
+    /// moved frames are dropped and their owners released, as a retired
+    /// write is. Each frame is classified once, here. False: queue closed.
+    pub(super) fn move_queue_while_away(
+        &mut self,
+        receiver: &mut mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
+        still_away: impl FnOnce() -> bool,
+        budget: Option<&TxQueueBudget>,
+        activity: Option<&TransportTxActivity>,
+        drops: &mut AwayDrops,
+    ) -> bool {
+        let mut moved = Vec::new();
+        let open = loop {
+            match receiver.try_recv() {
+                Ok(frame) => moved.push(frame),
+                Err(mpsc::error::TryRecvError::Empty) => break true,
+                Err(mpsc::error::TryRecvError::Disconnected) => break false,
+            }
+        };
+        // A frame moved after the transport reports the peer back is fresh.
+        let filter = !moved.is_empty() && still_away();
+        for (priority, bytes) in moved {
+            match filter.then(|| classify(&bytes)).flatten() {
+                Some(dropped) => {
+                    release(budget, activity, priority, &bytes);
+                    drops.note(dropped);
+                }
+                None => self.push(priority, bytes, false),
+            }
+        }
+        open
+    }
+
+    /// Drop the commands already in the backlog (moved while the peer was
+    /// there, not yet written): once, on the first pass of an absence.
+    /// Everything else keeps its place.
+    pub(super) fn drop_queued_commands(
+        &mut self,
+        budget: Option<&TxQueueBudget>,
+        activity: Option<&TransportTxActivity>,
+        drops: &mut AwayDrops,
+    ) {
+        let mut keep = |priority: u8, bytes: &[u8]| {
+            let Some(dropped) = classify(bytes) else {
+                return true;
+            };
+            release(budget, activity, priority, bytes);
+            drops.note(dropped);
+            false
+        };
+        self.ordered.retain(|(p, b)| keep(*p, b));
+        self.routing.retain(|(p, b)| keep(*p, b));
+        self.receipts.retain(|(p, b)| keep(*p, b));
+        self.priorities.retain(|p, q| {
+            q.retain(|b| keep(*p, b));
+            !q.is_empty()
+        });
+    }
+}

@@ -86,25 +86,42 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                 // Every queued frame moves into the backlog, as the old retry
                 // loop did, so the first writes after the return follow the
                 // same priority order as before (checked every millisecond).
-                // Queued commands are dropped there, never sent late
-                // (peer_link::DROPPED_WHILE_AWAY; ABORT is kept).
+                // While away, the commands among the frames moved are
+                // dropped (away_drops; ABORT and the others are kept).
                 if reports_presence {
                     let present = peer_watch.allows_write(
                         worker_name,
                         &**tx_worker_comms.lock().expect("failed to get lock"),
                         &transport_observation,
                     );
-                    if !present || peer_was_away {
-                        // Away, or the first pass back: drain the whole channel.
-                        let mut unbounded = usize::MAX;
-                        if !backlog.refill(&mut comms_handle.tx_rx, &mut unbounded) {
-                            return;
-                        }
+                    if !present && !peer_was_away {
+                        // First pass of an absence: commands moved while the
+                        // peer was there but not yet written.
                         backlog.drop_queued_commands(
                             comms_handle.tx_budget.as_deref(),
                             comms_handle.transport_activity.as_deref(),
                             &mut away_drops,
                         );
+                    }
+                    if !present || peer_was_away {
+                        // Away, or the first pass back: drain the whole channel.
+                        let still_away = || {
+                            !present
+                                && tx_worker_comms
+                                    .lock()
+                                    .expect("failed to get lock")
+                                    .peer_connected()
+                                    != Some(true)
+                        };
+                        if !backlog.move_queue_while_away(
+                            &mut comms_handle.tx_rx,
+                            still_away,
+                            comms_handle.tx_budget.as_deref(),
+                            comms_handle.transport_activity.as_deref(),
+                            &mut away_drops,
+                        ) {
+                            return;
+                        }
                         away_drops.report(worker_name, &tx_worker_state, present);
                     }
                     peer_was_away = !present;
