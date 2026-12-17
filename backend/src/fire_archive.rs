@@ -600,16 +600,25 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
                     write_atomic(&path, trace.as_bytes())?;
                 }
             }
-            // A seed archived before the seeds carried their ignition time gets it.
+            // A seed archived before the seeds carried their ignition time or their grain gets
+            // it (an unset grain is the motor file's default, which is not what the seed burned).
             let folder = archive_dir(data).join(seed.id);
             if let (Some(mut stored), Ok(shipped)) = (
                 read_record(&folder),
                 serde_json::from_str::<FireRecord>(seed.record),
-            ) && stored.ignition_ms.is_none()
-                && shipped.ignition_ms.is_some()
-            {
-                stored.ignition_ms = shipped.ignition_ms;
-                save_record(data, &stored, None)?;
+            ) {
+                let mut changed = false;
+                if stored.ignition_ms.is_none() && shipped.ignition_ms.is_some() {
+                    stored.ignition_ms = shipped.ignition_ms;
+                    changed = true;
+                }
+                if stored.grain.is_none() && shipped.grain.is_some() {
+                    stored.grain = shipped.grain;
+                    changed = true;
+                }
+                if changed {
+                    save_record(data, &stored, None)?;
+                }
             }
             continue;
         }

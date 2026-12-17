@@ -299,7 +299,8 @@ fn the_calibrated_model_reproduces_the_2026_11_16_fire() {
         return;
     };
     // The measured curve (tools/flight_profile/motors/testfire_20261116.csv): 9.19 kN s +-0.9, 5.65 s burn.
-    let p = model.calibrated(model.fire_grain()).unwrap();
+    // The grain that fire burned (its seed record names it), not the motor file's default.
+    let p = model.calibrated(Some("cylindrical_preset")).unwrap();
     let tank_c = tsat((404.1 + 14.696) * PSI) - 273.15;
     let b = simulate(&p, &model.data, 5.65, tank_c, 0.0, p.test_ambient_pa, 0.01);
     close(b.summary.impulse_ns, 9192.0, 0.08, "impulse");

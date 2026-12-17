@@ -6,6 +6,7 @@
   "source": "seed",
   "burn_report_id": null,
   "capture_id": "groundstation_recording_2026-11-17_00-59-46_065.db",
+  "grain": "cylindrical_preset",
   "fill_kg": 5.65,
   "fill_before_kg": null,
   "fill_after_kg": -6.56,

@@ -34,6 +34,9 @@ fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
         .find(|f| f.id == "2026-10-31_static_fire")
         .unwrap();
     assert!(!oct.in_fit && oct.review.exclude_from_fit);
+    // The November seed names the grain it burned: an unset grain is the motor file's default.
+    assert_eq!(nov.grain.as_deref(), Some("cylindrical_preset"));
+    assert_eq!(oct.grain, None);
     let fit = fit_inputs_in(&data);
     assert_eq!(fit.len(), 1);
     assert_eq!(fit[0].id, "2026-11-16_static_fire");
@@ -68,6 +71,15 @@ fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
             .exclude_from_fit
     );
     assert!(fit_inputs_in(&data).is_empty());
+    // A seed archived before it named its grain gets it at the next start, review kept.
+    let folder = archive_dir(&data).join("2026-11-16_static_fire");
+    let mut old = read_record(&folder).unwrap();
+    old.grain = None;
+    save_record(&data, &old, None).unwrap();
+    ensure_seeded(&data).unwrap();
+    let upgraded = get(&data, "2026-11-16_static_fire").unwrap();
+    assert_eq!(upgraded.grain.as_deref(), Some("cylindrical_preset"));
+    assert!(upgraded.review.exclude_from_fit);
     let _ = std::fs::remove_dir_all(&data);
 }
 

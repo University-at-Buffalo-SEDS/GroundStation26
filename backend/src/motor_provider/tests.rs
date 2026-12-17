@@ -6,7 +6,7 @@ use crate::auth::{AuthPrincipal, CalibrationAccess, CommandAccess, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicBool;
 
-const DESCRIBE: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"describe","program":{"name":"flightforge","version":"9.9.9"},"motors":[{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"},"grains":[{"name":"star"},{"name":"round"}],"grain_default":null,"problem":null},{"name":"Broken","use":null,"identity":null,"grains":[],"grain_default":null,"problem":"motors/Broken/motor.json is not JSON."}],"problem":null}"#;
+const DESCRIBE: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"describe","program":{"name":"flightforge","version":"9.9.9"},"motors":[{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"},"grains":[{"name":"star","label":"Star"},{"name":"round"}],"grain_default":null,"problem":null},{"name":"Broken","use":null,"identity":null,"grains":[],"grain_default":null,"problem":"motors/Broken/motor.json is not JSON."}],"problem":null}"#;
 const PREDICT: &str = r#"{"api":"flightforge.station","version":1,"minor":0,"ok":true,"op":"predict_burn","program":{"name":"flightforge","version":"9.9.9"},"motor":{"name":"MOTOR","use":"static fire","identity":{"sha256":"SHA"}},"grain":"GRAIN","inputs":{},"summary":{"impulse_ns":1234.5,"burn_time_s":2.5,"peak_thrust_n":900.0,"termination":"fuel_burnout"},"liquid_burn_s":1.5,"vapor_burn_s":1.0,"transition_s":1.5,"curve":[[0.0,0.0],[0.05,500.0],[0.1,900.0]],"tank_curve":[[0.0,700.0]],"chamber_curve":[[0.0,300.0]]}"#;
 
 /// A fake FlightForge's folder, removed when the test ends.
@@ -129,6 +129,33 @@ fn without_the_program_the_built_in_model_is_offered_and_nothing_mentions_flight
 }
 
 #[test]
+fn a_motor_file_is_served_with_a_short_hash_that_is_not_read_back() {
+    let file = MotorFile {
+        name: "m.json".into(),
+        sha256: Some("0123456789abcdef0123".into()),
+    };
+    let v = serde_json::to_value(&file).unwrap();
+    assert_eq!(v["sha256"], "0123456789abcdef0123");
+    assert_eq!(v["sha256_short"], "0123456789ab");
+    assert_eq!(serde_json::from_value::<MotorFile>(v).unwrap(), file);
+    let none = serde_json::to_value(MotorFile::default()).unwrap();
+    assert!(none["sha256_short"].is_null(), "{none}");
+}
+
+#[test]
+fn the_built_in_grains_carry_the_motor_files_labels() {
+    // Synthetic spec: a grain's `label` is its plain name; blank or missing labels are left out.
+    let spec = json!({"grains": {
+        "made_up_star": {"label": "Star"},
+        "made_up_round": {"label": " "},
+        "made_up_other": {},
+    }});
+    let labels = builtin::grain_labels(&spec);
+    assert_eq!(labels.len(), 1, "{labels:?}");
+    assert_eq!(labels["made_up_star"], "Star");
+}
+
+#[test]
 fn flightforge_is_offered_with_its_motors_and_grains() {
     let cfg = answering("describe", "DescribeMotor");
     let offer = check(&cfg);
@@ -140,6 +167,9 @@ fn flightforge_is_offered_with_its_motors_and_grains() {
     assert_eq!(m.file.name, "DescribeMotor");
     assert_eq!(m.file.sha256.as_deref(), Some("SHA"));
     assert_eq!(m.grains, ["star", "round"]);
+    // The plain name FlightForge gives a grain; one without is shown by its id.
+    assert_eq!(m.grain_label("star"), "Star");
+    assert_eq!(m.grain_label("round"), "round");
     assert_eq!(m.grain_default, None);
     assert!(offer.motors[1].problem.is_some());
     assert!(requests(&cfg).contains(r#""api":"flightforge.station""#));
@@ -542,6 +572,7 @@ fn ff_offer() -> Offer {
                 sha256: Some("s".into()),
             },
             grains: vec!["star".into(), "round".into()],
+            grain_labels: [("star".to_owned(), "Star".to_owned())].into(),
             grain_default: Some("round".into()),
             ..OfferedMotor::default()
         },
@@ -575,8 +606,16 @@ fn the_settings_list_offers_the_motor_files_grains_as_selects() {
     );
     // B is broken, so A is the motor and its grains are offered.
     assert_eq!(list[1]["id"], settings::GRAIN);
+    // The id is the stored value, the label the motor file's plain name (else the id) with
+    // "(default)" on the default, and `is_default` marks the motor file's default.
     assert_eq!(list[1]["options"][0]["value"], "star");
+    assert_eq!(list[1]["options"][0]["label"], "Star");
+    assert_eq!(list[1]["options"][0]["is_default"], false);
+    assert_eq!(list[1]["options"][1]["value"], "round");
     assert_eq!(list[1]["options"][1]["label"], "round (default)");
+    assert_eq!(list[1]["options"][1]["is_default"], true);
+    // No station default motor is set, so no motor option is the default.
+    assert_eq!(list[0]["options"][0]["is_default"], false);
     assert_eq!(view["setup"]["grain"], "round");
     assert_eq!(view["setup"]["grain_source"], GRAIN_FROM_MOTOR_FILE);
 

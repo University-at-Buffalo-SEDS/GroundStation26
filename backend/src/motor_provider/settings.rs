@@ -146,11 +146,15 @@ fn save(inner: &Inner) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// One choice as served: `disabled` options carry the reason.
+/// One choice as served: `value` is the id that is stored, `label` the plain
+/// name, `is_default` marks the default that applies while the setting is unset
+/// (the motor file's grain default, or the station's default motor for the
+/// purpose); `disabled` options carry the reason.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Choice {
     pub value: String,
     pub label: String,
+    pub is_default: bool,
     pub disabled: bool,
     pub reason: Option<String>,
 }
@@ -186,7 +190,8 @@ pub fn choices_for(offer: &Offer, chosen: &Chosen, id: &str, purpose: Purpose) -
                 if !m.purpose.is_empty() {
                     notes.push(m.purpose.clone());
                 }
-                if is_default(&m.file.name) {
+                let default = is_default(&m.file.name);
+                if default {
                     notes.push(format!("default for {}", purpose.label()));
                 }
                 Choice {
@@ -196,6 +201,7 @@ pub fn choices_for(offer: &Offer, chosen: &Chosen, id: &str, purpose: Purpose) -
                     } else {
                         format!("{} ({})", m.file.name, notes.join(", "))
                     },
+                    is_default: default,
                     disabled: m.problem.is_some(),
                     reason: m.problem.clone(),
                 }
@@ -217,6 +223,7 @@ pub fn choices_for(offer: &Offer, chosen: &Chosen, id: &str, purpose: Purpose) -
             } else {
                 motor.grain_label(g).to_owned()
             },
+            is_default: is_default(g),
             disabled: false,
             reason: None,
         })

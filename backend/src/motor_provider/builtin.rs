@@ -28,13 +28,14 @@ pub fn offer(inactive_reason: Option<String>) -> Offer {
     }
 }
 
-/// The motor file's grains (`grains`) and its own default
-/// (`fire_grain_default`), without any fallback.
+/// The motor file's grains (`grains`, each with its plain `label` when it has
+/// one) and its own default (`fire_grain_default`), without any fallback.
 pub fn offered(model: &hybrid::Loaded) -> OfferedMotor {
     let grains = model.spec["grains"]
         .as_object()
         .map(|g| g.keys().cloned().collect())
         .unwrap_or_default();
+    let grain_labels = grain_labels(&model.spec);
     OfferedMotor {
         file: MotorFile {
             name: MOTOR_FILE.into(),
@@ -45,10 +46,26 @@ pub fn offered(model: &hybrid::Loaded) -> OfferedMotor {
         },
         purpose: "built-in model".into(),
         grains,
+        grain_labels,
         grain_default: model.fire_grain().map(str::to_owned),
         problem: None,
-        grain_labels: Default::default(),
     }
+}
+
+/// The plain `label` of each grain of a spec that gives one, by grain id.
+pub fn grain_labels(spec: &serde_json::Value) -> std::collections::BTreeMap<String, String> {
+    spec["grains"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, g)| {
+            let label = g["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())?;
+            Some((id.clone(), label.to_owned()))
+        })
+        .collect()
 }
 
 /// The calibrated model's burn with this grain.

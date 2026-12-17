@@ -23,7 +23,7 @@
       "fill_before_kg": null,
       "fill_kg": 5.65,
       "fuel_used_kg": null,
-      "grain": null,
+      "grain": "cylindrical_preset",
       "id": "2026-11-16_static_fire",
       "ignition_ms": 1794877195353,
       "impulse_ns": 9192.0,

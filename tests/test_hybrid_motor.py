@@ -196,7 +196,7 @@ class GrainGeometry(unittest.TestCase):
 @needs_data
 class Burns(unittest.TestCase):
     def test_calibrated_model_reproduces_the_2026_11_16_fire(self):
-        p = hm.params(SPEC, grain=SPEC['fire_grain_default'])
+        p = hm.params(SPEC, grain='cylindrical_preset')  # the grain that fire burned, not the default
         tc = hm.tsat((404.1 + 14.696) * hm.PSI) - 273.15
         res = hm.simulate(p, DATA, 5.65, tc, 0.0, p['test_ambient_pa'])
         sm = res['summary']

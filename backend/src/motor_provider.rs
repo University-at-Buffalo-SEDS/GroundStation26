@@ -84,12 +84,37 @@ impl Config {
     }
 }
 
-/// A motor file and the hash that identifies its version.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A motor file and the hash that identifies its version. Served as
+/// `{name, sha256, sha256_short}`: `sha256_short` is the first 12 characters of
+/// `sha256` for display (null with it); it is not read back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct MotorFile {
     pub name: String,
     #[serde(default)]
     pub sha256: Option<String>,
+}
+
+/// Characters of [`MotorFile::sha256_short`].
+pub const SHORT_SHA_CHARS: usize = 12;
+
+impl MotorFile {
+    /// The first [`SHORT_SHA_CHARS`] characters of the hash, for display.
+    pub fn sha256_short(&self) -> Option<&str> {
+        self.sha256
+            .as_deref()
+            .map(|h| h.get(..SHORT_SHA_CHARS).unwrap_or(h))
+    }
+}
+
+impl Serialize for MotorFile {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("MotorFile", 3)?;
+        st.serialize_field("name", &self.name)?;
+        st.serialize_field("sha256", &self.sha256)?;
+        st.serialize_field("sha256_short", &self.sha256_short())?;
+        st.end()
+    }
 }
 
 /// One motor a provider offers, with the grains its file defines.

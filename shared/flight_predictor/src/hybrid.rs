@@ -1568,7 +1568,7 @@ pub const VECTORS_FILE: &str = "hybrid_vectors.json";
 pub const DATA_FILES: [(&str, &str); 4] = [
     (
         SPEC_FILE,
-        "9f5cab66d16297c6f06020c5bf67e14353654304e15a5f22b973625803de6c3f",
+        "eacfe9bdb3c822e4ef3773ccdd6e885773eee96e8e0eea5cb0a761710182a507",
     ),
     (
         CEA_FILE,

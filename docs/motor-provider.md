@@ -338,7 +338,14 @@ A prediction uses, in order:
 1. the grain an archived fire record names (a saved fire is rerun with what it burned);
 2. the Motor grain setting;
 3. the motor file's own default (`fire_grain_default` in `hybrid_motor.json`, `grain_default` in a
-   FlightForge `motor.json`).
+   FlightForge `motor.json`, or a FlightForge motor's only grain).
+
+The default lives only in the motor file. The team's motor is star: `fire_grain_default` is the star
+grain in the private `hybrid_motor.json` (since 2026-12-16; it was the cylindrical grain of the
+2026-11-16 fire), and the FlightForge static-fire motor's one grain is its star. Nothing in this
+repository names a default grain. The 2026-11-16 seed fire names its grain (`cylindrical_preset`)
+in its record, so it is still rerun and fitted with what it burned; a station whose archive holds
+the seed without a grain gets it at start.
 
 Each must be a grain the motor file defines. With none of them the prediction is **refused**: "No
 grain: the motor file hybrid_motor.json has no grain default and the Motor grain setting is not set.
@@ -349,17 +356,20 @@ no default, leaves the fire out with the reason instead of fitting it with anoth
 
 ## Stamps and the mismatch flag
 
-- Every prediction (`Predicted`) carries `provider`, `provider_label`, `motor_file: {name, sha256}`,
+- Every prediction (`Predicted`) carries `provider`, `provider_label`, `motor_file: {name, sha256, sha256_short}`,
   `grain` and `grain_source` (`record`, `setting` or `motor_file_default`).
 - Every capture's `details.motor_setup` holds the setup at its start: `{provider, provider_label,
-  motor: {name, sha256}, grain, grain_label, grain_source, purpose, motor_source, motor_reason,
-  refusal}` (from the last provider check and the saved
+  motor: {name, sha256, sha256_short}, grain, grain_label, grain_source, purpose, motor_source,
+  motor_reason, refusal}` (from the last provider check and the saved
   settings; it never runs FlightForge).
 - A burn report carries `motor_setup` (the capture's stamp, or the setup when it was computed) and
   `predicted_unavailable` (why there is no prediction). When the prediction used another provider,
   motor file, motor file version or grain than the stamp, the report has the warning flag
   `motor_setup_mismatch` with both values, e.g. "The prediction does not use the motor setup of the
   capture: grain star at the capture, round for the prediction."
+
+Wherever a motor file is served (`{name, sha256, sha256_short}`), `sha256_short` is the first 12
+characters of `sha256` for display (null when there is no hash); the full hash identifies the version.
 
 ## API
 
@@ -411,21 +421,28 @@ Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
  "settings": [
    {"id": "motor_grain", "label": "Motor grain", "section": "mission", "group": "Motor prediction",
     "type": "select",
-    "options": [{"value": "example_star", "label": "example_star", "disabled": false, "reason": null},
-                {"value": "example_round", "label": "example_round (default)",
+    "options": [{"value": "example_star", "label": "Star", "is_default": false,
+                 "disabled": false, "reason": null},
+                {"value": "example_round", "label": "Round (default)", "is_default": true,
                  "disabled": false, "reason": null}],
     "value": "example_star", "default": "example_round", "configured": true, "help": "...",
     "edit_permission": "send_commands", "editable": true, "edit_reason": null,
     "updated_at_ms": 1767225600000, "updated_by": "operator"}],
  "setup": {"provider": "built-in", "provider_label": "Built-in model",
-           "motor": {"name": "hybrid_motor.json", "sha256": "..."},
-           "grain": "example_star", "grain_label": "example_star", "grain_source": "setting",
+           "motor": {"name": "hybrid_motor.json", "sha256": "...", "sha256_short": "..."},
+           "grain": "example_star", "grain_label": "Star", "grain_source": "setting",
            "purpose": "flight", "motor_source": "only_motor", "motor_reason": "the only motor",
            "refusal": null}}
 ```
 
 - `settings` is a generic list: the app renders each entry by its `type` (`select`: the `options`,
-  disabled ones with their `reason`). `flightforge_motor` is listed only with FlightForge, before
+  disabled ones with their `reason`). A grain option's `value` is its id, the value that is stored
+  and sent back in `PUT`; `label` is the plain name the motor file gives it (`label` of a grain in
+  `hybrid_motor.json`, `grain_label` or a grain's `label` in a FlightForge `motor.json`), or the id
+  when the file gives none, with " (default)" on the default. `is_default` marks the option that
+  applies while the setting is unset (at most one): the motor file's grain default, or for
+  `flightforge_motor` the station's default motor for the purpose. The app shows `label` and maps
+  `setup.grain` to it. `flightforge_motor` is listed only with FlightForge, before
   `motor_grain`.
 - `default` is what is used while `value` is null: for `flightforge_motor` the station's default motor
   for the station mode's purpose (its option's label ends "default for static fire"), for
