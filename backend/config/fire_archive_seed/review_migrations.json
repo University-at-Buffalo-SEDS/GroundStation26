@@ -4,7 +4,7 @@
     {
       "id": "2026-11-16_static_fire",
       "status": "rejected",
-      "reason": "Not a valid fire for the motor model. The 2026-12-13 test fire replaces it."
+      "reason": "Load cells unreliable, so not used by the motor model. The 2026-12-13 test fire replaces it."
     },
     {
       "id": "2026-12-13_212233_hitl",

@@ -93,7 +93,7 @@ fn reasons_are_plain_sentences_beside_a_short_status_label() {
     assert_eq!(seed_1116.status_label, "Rejected");
     assert_eq!(
         seed_1116.reason,
-        "Not a valid fire for the motor model. The 2026-12-13 test fire replaces it."
+        "Load cells unreliable, so not used by the motor model. The 2026-12-13 test fire replaces it."
     );
     let seed_1031 = get(&data, "2026-10-31_static_fire").unwrap();
     assert_eq!(seed_1031.status_label, "Rejected");

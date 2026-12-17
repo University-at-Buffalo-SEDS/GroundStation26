@@ -532,7 +532,8 @@ async fn candidates_are_reviewed_versioned_and_reversible() {
     let r = rig(crate::station_mode::Mode::Normal).await;
     let state = &r.state;
     let data = data_dir(state);
-    crate::fire_archive::ensure_seeded(&data).unwrap();
+    // The 11-16 seed gets no weight by default (load cells unreliable); accepted here to drive the learning.
+    crate::fire_archive::seed_with_the_1116_fire_in_the_fit(&data).unwrap();
     assert!(matches!(
         build_candidate(state, Some("op".into())),
         Ok(_) | Err((StatusCode::CONFLICT, _))
@@ -879,7 +880,8 @@ async fn accepted_fires_teach_the_burn_phases_through_the_review_flow() {
     let r = rig(crate::station_mode::Mode::Normal).await;
     let state = &r.state;
     let data = data_dir(state);
-    crate::fire_archive::ensure_seeded(&data).unwrap();
+    // The 11-16 seed gets no weight by default (load cells unreliable); accepted here to drive the learning.
+    crate::fire_archive::seed_with_the_1116_fire_in_the_fit(&data).unwrap();
     crate::fire_archive::refresh_derived(&data).unwrap();
     let prepared = planner::prepare_base(state).unwrap();
     let inputs = crate::fire_archive::fit_inputs(state);

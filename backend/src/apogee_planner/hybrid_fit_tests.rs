@@ -7,7 +7,8 @@ fn seed_inputs() -> Vec<FitInput> {
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("hybrid-fit-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    crate::fire_archive::ensure_seeded(&dir).unwrap();
+    // The seed gets no weight by default (load cells unreliable); the fit's own tests accept it.
+    crate::fire_archive::seed_with_the_1116_fire_in_the_fit(&dir).unwrap();
     let f = crate::fire_archive::fit_records(&crate::fire_archive::fit_inputs_in(&dir));
     let _ = std::fs::remove_dir_all(&dir);
     f

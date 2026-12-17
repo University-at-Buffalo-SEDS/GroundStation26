@@ -28,13 +28,15 @@
     {"code": "kg50_supply_dip_spikes", "severity": "warn", "message": "11 KG50 spike samples during the burn (supply-dip/ground signature, docs/loadcell-investigation-2026-11.md 2.3); removed by the rolling median. Pre-burn KG50 read during the 11 V supply sag"},
     {"code": "gap_closing_transient", "severity": "info", "message": "KG50 reached its zero-load plateau at 0.19 s, inside the KG1000 startup gap"},
     {"code": "drop_back", "severity": "info", "message": "rocket back on KG50 from 5.45 s; the vapour tail to 7.5 s is seen only by KG50"},
+    {"code": "load_cells_unreliable", "severity": "bad", "message": "Load cells unreliable (broken calibration, drifting cells): this fire gets no weight in the motor fit (Rylan, 2026-12-09). Its recordings stay for reference."},
     {"code": "kg50_slope", "severity": "warn", "message": "KG50 slope 22 799 kg/V unverified (12 915 kg/V fit gives 8.27 kN s); the fill reading 5.65 kg is a GS reading, not a verified mass"}
   ],
   "simulated": false,
   "review": {
-    "status": "accepted",
-    "exclude_from_fit": false,
-    "notes": "Seeded from tools/flight_profile/motors/testfire_20261116.json (extract_thrust.py, KG50 unloading included): 9.19 kN s, range 7.6-10.1.",
+    "status": "rejected",
+    "exclude_from_fit": true,
+    "reason": "Load cells unreliable, so not used by the motor model. The 2026-12-13 test fire replaces it.",
+    "notes": "Load cells unreliable: no weight in the motor fit (Rylan, 2026-12-09); kept for reference. Seeded from tools/flight_profile/motors/testfire_20261116.json (extract_thrust.py, KG50 unloading included): 9.19 kN s, range 7.6-10.1.",
     "reviewed_by": "seed",
     "reviewed_ms": null
   }

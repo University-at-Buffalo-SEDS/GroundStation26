@@ -99,7 +99,14 @@ fn recorded_flights_and_fires_replay() {
     let Some(_) = planner::hybrid::loaded_or_skip() else {
         return;
     };
-    let fires = replay::replay_fires(None);
+    // The seeded archive has no fire in the fit: the 2026-11-16 seed gets no weight (load cells
+    // unreliable), so there is nothing to replay until a fire is accepted.
+    assert!(replay::replay_fires(None).is_empty());
+    let dir = std::env::temp_dir().join(format!("gs-validation-accepted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::fire_archive::seed_with_the_1116_fire_in_the_fit(&dir).unwrap();
+    let fires = replay::replay_fires(Some(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
     println!("{fires:?}");
     assert!(!fires.is_empty());
     for f in &fires {

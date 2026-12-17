@@ -613,8 +613,16 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
                     changed = true;
                 }
                 if stored.grain.is_none() && shipped.grain.is_some() {
-                    stored.grain = shipped.grain;
+                    stored.grain = shipped.grain.clone();
                     changed = true;
+                }
+                // A seed archived before a flag was shipped gets it (labels such as "load cells
+                // unreliable"); its review is changed only by the review migrations (upgrade.rs).
+                for flag in &shipped.quality_flags {
+                    if !stored.quality_flags.iter().any(|f| f.code == flag.code) {
+                        stored.quality_flags.push(flag.clone());
+                        changed = true;
+                    }
                 }
                 if changed {
                     save_record(data, &stored, None)?;
@@ -628,6 +636,19 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
         written += 1;
     }
     Ok(written)
+}
+
+/// The 2026-11-16 seed gets no weight in the motor fit (load cells unreliable). Tests of the fit itself use
+/// this: the seeded archive with that fire accepted into the fit, as an administrator could do.
+#[cfg(test)]
+pub(crate) fn seed_with_the_1116_fire_in_the_fit(data: &Path) -> std::io::Result<()> {
+    ensure_seeded(data)?;
+    let mut r = read_record(&archive_dir(data).join("2026-11-16_static_fire"))
+        .ok_or_else(|| std::io::Error::other("no 2026-11-16 seed"))?;
+    r.review.status = "accepted".into();
+    r.review.exclude_from_fit = false;
+    r.review.reason.clear();
+    save_record(data, &r, None)
 }
 
 /// Called once at start, beside the other persisted settings.

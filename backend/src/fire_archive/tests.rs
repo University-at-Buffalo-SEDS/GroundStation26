@@ -13,8 +13,11 @@ fn temp(tag: &str) -> PathBuf {
     dir
 }
 
+/// Neither seed enters the motor fit by default: the 2026-11-16 fire's load cells were unreliable, so it
+/// gets no weight (Rylan, 2026-12-09); its record and traces stay, labelled. An administrator can still
+/// accept it, and a later start does not undo that.
 #[test]
-fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
+fn seeds_load_once_and_neither_enters_the_fit() {
     let data = temp("seed");
     assert_eq!(ensure_seeded(&data).unwrap(), 2);
     assert_eq!(ensure_seeded(&data).unwrap(), 0, "idempotent");
@@ -24,7 +27,17 @@ fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
         .iter()
         .find(|f| f.id == "2026-11-16_static_fire")
         .unwrap();
-    assert!(nov.in_fit && nov.review.status == "accepted");
+    assert!(!nov.in_fit && nov.review.exclude_from_fit && nov.review.status == "rejected");
+    assert!(
+        nov.reason.starts_with("Load cells unreliable"),
+        "{}",
+        nov.reason
+    );
+    assert!(
+        nov.quality_flags
+            .iter()
+            .any(|f| f.code == "load_cells_unreliable")
+    );
     assert_eq!(
         (nov.fill_kg, nov.impulse_ns, nov.tank_psi_at_ignition),
         (Some(5.65), Some(9192.0), Some(404.1))
@@ -37,13 +50,7 @@ fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
     // The November seed names the grain it burned: an unset grain is the motor file's default.
     assert_eq!(nov.grain.as_deref(), Some("cylindrical_preset"));
     assert_eq!(oct.grain, None);
-    let fit = fit_inputs_in(&data);
-    assert_eq!(fit.len(), 1);
-    assert_eq!(fit[0].id, "2026-11-16_static_fire");
-    assert_eq!(
-        (fit[0].fill_kg, fit[0].impulse_ns, fit[0].impulse_sigma_ns),
-        (5.65, 9192.0, 900.0)
-    );
+    assert!(fit_inputs_in(&data).is_empty());
     let points = curve(&data, "2026-11-16_static_fire").unwrap();
     let impulse: f64 = points
         .windows(2)
@@ -51,12 +58,13 @@ fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
         .sum();
     assert!((impulse - 9192.0).abs() < 20.0, "{impulse}");
     assert!(curve(&data, "2026-10-31_static_fire").is_none());
-    // A reviewed seed is not overwritten by a later start.
+    // An administrator who accepts it puts it in the fit; a later start keeps that review.
     apply_patch(
         &data,
         "2026-11-16_static_fire",
         Patch {
-            exclude_from_fit: Some(true),
+            status: Some("accepted".into()),
+            exclude_from_fit: Some(false),
             ..Default::default()
         },
         "op",
@@ -64,22 +72,35 @@ fn seeds_load_once_and_only_the_accepted_fire_enters_the_fit() {
     )
     .unwrap();
     ensure_seeded(&data).unwrap();
-    assert!(
-        get(&data, "2026-11-16_static_fire")
-            .unwrap()
-            .review
-            .exclude_from_fit
+    let fit = fit_inputs_in(&data);
+    assert_eq!(fit.len(), 1);
+    assert_eq!(fit[0].id, "2026-11-16_static_fire");
+    assert_eq!(
+        (fit[0].fill_kg, fit[0].impulse_ns, fit[0].impulse_sigma_ns),
+        (5.65, 9192.0, 900.0)
     );
-    assert!(fit_inputs_in(&data).is_empty());
-    // A seed archived before it named its grain gets it at the next start, review kept.
+    // A seed archived before it named its grain or carried the label gets both at the next start,
+    // review kept.
     let folder = archive_dir(&data).join("2026-11-16_static_fire");
     let mut old = read_record(&folder).unwrap();
     old.grain = None;
+    old.quality_flags
+        .retain(|f| f.code != "load_cells_unreliable");
     save_record(&data, &old, None).unwrap();
     ensure_seeded(&data).unwrap();
     let upgraded = get(&data, "2026-11-16_static_fire").unwrap();
     assert_eq!(upgraded.grain.as_deref(), Some("cylindrical_preset"));
-    assert!(upgraded.review.exclude_from_fit);
+    assert!(
+        upgraded
+            .quality_flags
+            .iter()
+            .any(|f| f.code == "load_cells_unreliable")
+    );
+    assert!(upgraded.in_fit && upgraded.review.status == "accepted");
+    assert!(
+        std::fs::read_dir(&folder).unwrap().count() >= 2,
+        "record and traces stay"
+    );
     let _ = std::fs::remove_dir_all(&data);
 }
 
@@ -456,7 +477,8 @@ async fn routes_serve_review_and_guard_the_archive() {
 fn archived_fires_get_their_burn_phases_and_recompute_on_a_new_detector() {
     use crate::burn_report::phases::DETECTOR_VERSION;
     let data = temp("phases");
-    ensure_seeded(&data).unwrap();
+    // The fit inputs below need a fire in the fit: the 11-16 seed, accepted for this test.
+    seed_with_the_1116_fire_in_the_fit(&data).unwrap();
     assert_eq!(refresh_derived(&data).unwrap(), 2, "both seeds derived");
     assert_eq!(refresh_derived(&data).unwrap(), 0, "idempotent");
     let fires = load_all(&data);

@@ -770,8 +770,9 @@ one-time review changes keyed by archive id (`{id, status, reason}`), applied at
 reviewed (`reviewed_by` empty, `seed`, `station` or `upgrade`), then remembered in
 `<data>/fire_archive/review_migrations.json` so a later review is never overwritten. A
 station without the record is not changed; no fire id is written in code. Shipped: the
-2026-11-16 seed is rejected (not a valid fire for the motor model; the 2026-12-13 test
-fire replaces it) and the 2026-12-13 test fire (`2026-12-13_212233_hitl`) is accepted.
+2026-11-16 seed is rejected (load cells unreliable, so it gets no weight in the motor
+fit; the 2026-12-13 test fire replaces it) and the 2026-12-13 test fire
+(`2026-12-13_212233_hitl`) is accepted.
 An administrator can change either afterwards with the review route. A migrated review
 is served with the reason as the station ships it now.
 
@@ -802,8 +803,12 @@ Record ids are `<YYYY-MM-DD>_<HHMMSS>_<kind>` (UTC of the ignition reference) fo
 reports and `<date>_<label>` for imports; a recomputed report updates the same record
 (numbers and flags) and keeps its review. The seeds are compiled in from
 `backend/config/fire_archive_seed/` and written only when missing, so a review of a
-seed survives restarts. The 2026-10-31 seed is `rejected` and excluded (lower bound
-only). The motor fit reads `fire_archive::fit_inputs(state)`: accepted, not excluded,
+seed survives restarts; a quality flag a seed gained since it was archived is added at
+start (the review stays). The 2026-10-31 seed is `rejected` and excluded (lower bound
+only). The 2026-11-16 seed is `rejected` and excluded too, with the flag
+`load_cells_unreliable`: its load cells were unreliable, so it gets no weight in the
+motor fit (Rylan, 2026-12-09). Its record, thrust curve and tank trace stay for
+reference, and an administrator can still accept it or a newer fire. The motor fit reads `fire_archive::fit_inputs(state)`: accepted, not excluded,
 not simulated records with a burn and a fill (σ defaults to 10 % when missing).
 The supercharge recorded for a burn is the station's nitrous pressure target when the
 report was saved; ambient temperature and weather come from the launch capture's
