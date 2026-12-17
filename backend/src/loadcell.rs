@@ -10,12 +10,14 @@ use std::path::PathBuf;
 mod fit;
 mod input_settings;
 mod migration;
+mod point_reference;
 mod selected_input;
 mod thermal;
 mod update;
 pub use fit::*;
 pub use input_settings::*;
 pub use migration::*;
+pub use point_reference::*;
 pub use selected_input::*;
 pub use thermal::*;
 pub use update::*;
@@ -134,6 +136,14 @@ pub struct CalibrationPoint {
     /// When the point was captured (the capturing client's wall clock, ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_ms: Option<i64>,
+    /// The channel's `zero_raw` when the point was captured: the zero its
+    /// `raw` is relative to (`point_reference`). A refit and the calibration
+    /// page use the point at `raw + (zero_raw - zero_raw_ref)`, so a re-zero
+    /// or an automatic zero that moves only `zero_raw` keeps the points in
+    /// step. Missing (points from before it existed): where the stored fit
+    /// reads 0 (`fit_root`). Never in a reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_raw_ref: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -409,6 +419,8 @@ fn divide(value: &mut Option<f32>, divisor: f64) {
     }
 }
 
+#[cfg(test)]
+mod point_reference_tests;
 #[cfg(test)]
 mod tests;
 

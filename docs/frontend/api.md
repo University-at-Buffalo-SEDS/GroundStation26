@@ -377,8 +377,9 @@ Expected response:
   `POST {store endpoint}/rezero` (load-cell store: `/api/calibration/rezero`). The shipped config
   marks every sensor (docs/backend/calibration-rezero.md).
 - `recalibrate_offset` (kg sensors; served from the station parameter `recalibrate_offset_kg`,
-  default 2): the tab suggests recalibrating when the channel's re-zero offset (what its fit reads at
-  its `zero_raw`) is larger. Omitted: no suggestion (docs/backend/calibration-rezero.md).
+  default 2): the tab suggests recalibrating when the channel's drift (how far its zero is from the
+  zeros its points were captured against, on the current fit) is larger. Omitted: no suggestion
+  (docs/backend/calibration-rezero.md).
 - `repeat_points: true` (omitted: false): every capture is kept, also several at the same known
   value, each with `direction` (`up`/`down`) and `at_ms`. Omitted: a known value has one point.
 - `capture_limits: {rail_low, rail_high, max_spread, max_settle, outlier_floor, refuse_unsteady}`
@@ -827,7 +828,8 @@ is its own: saving it never changes the load-cell revision or publishes anything
 
 `POST /api/calibration/rezero` and `POST /api/calibration/htfp/rezero`: re-zero one channel from
 the live stream (`action` `preview`, `apply`, `undo`); only `zero_raw` changes (and
-`zero_changed_ms`, the station time of the change; points and fit are kept), one new revision of
+`zero_changed_ms`, the station time of the change; points and fit are kept, each point keeps the
+`zero_raw_ref` it was captured against, so a refit maps it to the new zero), one new revision of
 that store, one DAQ publish for the load-cell store. Calibration edit access; refused with a reason
 while the channel is absent, faulted or not live, during the countdown and fire window, while fill
 work runs or propellant is loaded, or while an automatic zero of that load cell runs. Each change is
@@ -848,8 +850,13 @@ DAQ's `COMBUSTION_CHAMBER_PRESSURE`; no automatic decision reads it.
 Calibration documents keep legacy fields for `ch1` and `iadc`. Additional channels use
 `extra_channels[channel_id]` with generic `linear`, `zero_raw`, `points`, and `fit` fields, and
 `zero_changed_ms` (omitted unless a re-zero set the zero). Generic
-points use `{ "expected": number, "raw": number }`. A channel reads `base(raw) - base(zero_raw)`;
-`base(zero_raw)` is the re-zero offset (docs/backend/calibration-rezero.md).
+points use `{ "expected": number, "raw": number, "zero_raw_ref"?: number }`: `zero_raw_ref` is the
+channel's `zero_raw` when the point was captured (omitted on points from before it; their
+reference is where the stored fit reads 0). A channel reads `base(raw) - base(zero_raw)`; a refit
+and the calibration page use each point at `raw + (zero_raw - reference)`, so re-zeros and
+automatic zeros, which move only `zero_raw`, keep a refit at the calibration's slope. Send
+`zero_raw_ref` back unchanged on a save (a point sent without it keeps the station's reference
+when it is otherwise unchanged) (docs/backend/calibration-rezero.md).
 
 #### Calibration revisions and reference provenance
 

@@ -31,6 +31,7 @@ pub(super) fn migrate_channel(channel: &mut GenericCalibrationChannel, k: f64) {
     scale_x(&mut channel.zero_raw, k);
     for point in &mut channel.points {
         point.raw = (point.raw as f64 * k) as f32;
+        scale_x(&mut point.zero_raw_ref, k);
     }
 }
 pub(super) fn migrate_sensor_extras(

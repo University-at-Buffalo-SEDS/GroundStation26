@@ -285,6 +285,7 @@ pub fn merge_channel_update(
     );
     if let Some(entry) = result.extra_channels.get_mut(channel) {
         entry.fitted_mcp_vref_v = fitted;
+        stamp_from(current.extra_channels.get(channel), entry);
     }
     result.thermal.remove(sensor);
     if let Some(value) = incoming.thermal.get(sensor) {
@@ -544,6 +545,8 @@ pub(super) fn confirm_existing_calibration_durability(
         Err("matching calibration durability remains uncertain: file/path identity verification is unavailable".into())
     }
 }
+/// The points a refit uses: each in the current zero's reference
+/// (`mapped_raw`), plus the zero as a 0 point.
 pub(super) fn points_for_channel(
     cfg: &LoadcellCalibrationFile,
     channel: &CalibrationChannel,
@@ -556,7 +559,7 @@ pub(super) fn points_for_channel(
                 let mut points: Vec<(f64, f64)> = channel
                     .points
                     .iter()
-                    .map(|p| (p.raw as f64, p.expected as f64))
+                    .map(|p| (mapped_raw(channel, p) as f64, p.expected as f64))
                     .collect();
                 if let Some(zero_raw) = channel.zero_raw {
                     points.push((zero_raw as f64, 0.0));
@@ -622,16 +625,22 @@ pub fn upsert_point(
     match &channel {
         CalibrationChannel::Custom(key) => {
             let channel = cfg.extra_channels.entry(key.clone()).or_default();
+            // The points already there keep their reference; the new one is
+            // relative to the zero it is captured against.
+            stamp_points(channel);
+            let zero_raw_ref = channel.zero_raw;
             if let Some(p) = channel
                 .points
                 .iter_mut()
                 .find(|p| (p.expected - expected).abs() < 1e-6)
             {
                 p.raw = raw;
+                p.zero_raw_ref = zero_raw_ref;
             } else {
                 channel.points.push(CalibrationPoint {
                     expected,
                     raw,
+                    zero_raw_ref,
                     ..Default::default()
                 });
             }
@@ -653,7 +662,9 @@ pub fn capture_zero(cfg: &mut LoadcellCalibrationFile, sensor_id: &str, raw: f32
 /// Set (or, with `None`, remove) only `channel`'s zero: points, fit, span
 /// and reference stamp are kept, so the curve shifts and keeps its shape
 /// (calibration re-zero, `calibration_rezero`); `changed_ms` dates it
-/// (`zero_changed_ms`). The legacy mirror follows.
+/// (`zero_changed_ms`). The points keep the zero they were captured against
+/// (`zero_raw_ref`), so a refit maps them to the new zero. The legacy mirror
+/// follows.
 pub fn set_zero(
     cfg: &mut LoadcellCalibrationFile,
     channel: &str,

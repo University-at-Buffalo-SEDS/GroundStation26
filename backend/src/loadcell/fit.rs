@@ -289,6 +289,11 @@ pub fn refit_channel(
     channel: CalibrationChannel,
     mode: FitMode,
 ) -> Result<(), String> {
+    // The points keep the reference they have under the current fit.
+    let CalibrationChannel::Custom(key) = &channel;
+    if let Some(entry) = cfg.extra_channels.get_mut(key) {
+        stamp_points(entry);
+    }
     let pts = points_for_channel(cfg, &channel);
     if pts.len() < 2 {
         return Err("need at least 2 points".to_string());

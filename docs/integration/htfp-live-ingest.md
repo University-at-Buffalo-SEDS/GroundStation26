@@ -635,7 +635,9 @@ to the HTFP, so both sides compute the same numbers.
   changes only that channel's `zero_raw` (in the channel's raw units:
   volts, for `htfp_pt` the PT connector volts; null means no zero), never
   its fit, so a channel's usability is unchanged; an undo puts the old zero
-  back. Each is a new, higher `htfp_calibration_revision` (the counter only
+  back. Points may carry `zero_raw_ref` (the zero they were captured
+  against; the calibration tab's refit uses it); the HTFP's value does not
+  depend on it and may ignore it. Each is a new, higher `htfp_calibration_revision` (the counter only
   increases): refetching on a changed revision is all the HTFP does.
   The station refuses re-zeros during the countdown and the fire window
   (T0 - 3 s .. T0 + 20 s), so the calibration does not change mid-burn.

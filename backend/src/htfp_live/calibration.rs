@@ -250,6 +250,7 @@ pub fn merge(current: &Store, save: &EditorSave) -> Result<Store, Refusal> {
             check_channel(incoming).map_err(|m| (StatusCode::UNPROCESSABLE_ENTITY, m))?;
             let mut incoming = incoming.clone();
             incoming.fitted_mcp_vref_v = None;
+            crate::loadcell::stamp_from(current.channels.get(channel), &mut incoming);
             next.channels.insert(channel.into(), incoming);
         }
         None => {

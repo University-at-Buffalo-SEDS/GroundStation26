@@ -24,30 +24,83 @@ reads 6.27 kg. Live reads 0 kg at 2.3790 mV, and the 2.46 kg point's reading
 (2.1049 mV) reads −4.03 kg now: the empty reading moved 0.427 mV (6.27 kg)
 since the calibration. The DAQ subtracts the same `c[6] = base(zero_raw)`.
 
-The calibration page draws everything in this live reference: the line is
-the live curve, the zero is where it reads 0, and each point is drawn where
-it lies on that curve. For a linear fit that is moved by offset / slope
-along the reading axis; for a polynomial it is moved down by the offset. A
-point then sits off the line only by its fit residual, and a later re-zero
-moves points and line together. The page names the offset ("Points shifted
-by re-zero (+0.4268 mV = 6.271 kg on …)") and states the intercept after the
-re-zero. Above the station parameter `recalibrate_offset_kg` (default 2 kg,
-Settings > Ground Station > Loadcells, [station-parameters.md](station-parameters.md)),
-it suggests recalibrating (`/api/calibration_config` `sensors[].recalibrate_offset`).
+## Points and the zero
+
+A re-zero, the automatic zero before fill or Launch and a captured zero all
+move only `zero_raw`. The points and the fit are never rewritten, so a
+reading changes only by the zero's own move (`base(raw) - base(zero_raw)`),
+for linear and polynomial fits alike. Instead each point
+keeps the zero it was captured against, `points[].zero_raw_ref` (the
+channel's `zero_raw` at the capture), and everything that uses the points
+moves them into the current zero's reference first
+(`loadcell/point_reference.rs`):
+
+    raw_now = raw + (zero_raw - reference)
+
+where `reference` is the point's `zero_raw_ref`, or for a point without one
+(captured before the field existed) **where the stored fit reads 0**
+(`fit_root`: `-b/m` for a linear fit; for a polynomial the crossing nearest
+the zero within twice the span of the points and zero). If the fit does not
+cross 0 there, the point has no reference and is used as stored; the
+calibration page says so.
+
+- A **refit** (`refit_channel` via `points_for_channel`, and the
+  calibration page's own refit) uses `raw_now` for every point plus the zero
+  as a 0 point. Before a refit, or before a point is captured into a channel,
+  the points without a reference are given the one they have under the
+  current fit (`stamp_points`): a new fit has a new root, and the points must
+  not move with it. So refitting the same points twice gives the same fit.
+- A **captured point** (`capture_span`, the calibration page) gets
+  `zero_raw_ref` = the zero it was captured against.
+- An **editor save** that sends back points without `zero_raw_ref` keeps the
+  reference each unchanged point (same known value and reading) had in the
+  station's copy (`stamp_from`), in the load-cell and the HTFP store.
+- A **file loads unchanged**: nothing is migrated or rewritten.
+
+Example (50 kg cell on P6, December 2026, the Pi's file with no
+`zero_raw_ref` and no `zero_changed_ms`): fit `m = 14693.906 kg/V`,
+`b = −28.6865 kg`, zero 2.3790 mV. The fit reads 0 at 1.9523 mV, so its six
+points are 0.4268 mV (6.271 kg) behind the zero and a refit moves them up by
+that: 14693.906 kg/V again. Before this, a refit put the zero next to points
+6.27 kg away and gave 16578 kg/V (12.8% steep). Live it reads 0 kg at
+2.3790 mV and the 2.46 kg point's stored reading (2.1049 mV) reads −4.03 kg.
+
+The same holds after any mix: KG1000 captured at a 0.1 V zero, then an
+automatic zero, a re-zero and another automatic zero, refits at its
+calibration slope (`point_reference_tests.rs`).
+
+## Drift since the calibration
+
+The **drift** of a channel is how far, in its units, the current zero is
+from the zeros its points were captured against, on the current fit:
+
+    drift = base(zero_raw) - mean over the points of base(reference)
+
+(the calibration page computes it; `base` is the fit, `reference` as above;
+points without a reference count as 0). For the 50 kg cell above it is
+6.271 kg. Re-zeros and automatic zeros change it; a refit of the same points
+does not (their references do not change), and only points captured at the
+current zero bring it down. Above the station parameter
+`recalibrate_offset_kg` (default 2 kg, Settings > Ground Station >
+Loadcells, [station-parameters.md](station-parameters.md)) the page suggests
+recalibrating (`/api/calibration_config` `sensors[].recalibrate_offset`).
+
+The calibration page draws everything in the live reference: the line is the
+live curve `base(V) - base(zero_raw)`, the zero is where it reads 0, and each
+point is drawn at `raw_now`. It names the move ("Points captured 0.4268 mV
+(6.271 kg) below the current zero: drawn and refitted there") and lists each
+point's error on the drawn line and what its stored reading reads now.
 
 `zero_changed_ms` on the channel (station wall clock, omitted when unset)
 dates the last re-zero or undo. A zero captured for a calibration
 (`capture_zero`, the automatic zero) clears it. It is information only: no
-reading or fit uses it.
-
-A refit adds the zero as a 0 kg point (`points_for_channel`). After a
-re-zero that point is in the new reference and the other points are in the
-old one. So capture new points or refit only as part of a full
-recalibration (zero first); the page's suggestion says when one is due.
+reading, fit or reference uses it.
 
 Code: `backend/src/calibration_rezero.rs` (measurement, previews, history),
 `calibration_rezero/guards.rs` (owners), `calibration_rezero/routes.rs`
-(stores and HTTP). Tests: `calibration_rezero/tests.rs`.
+(stores and HTTP), `loadcell/point_reference.rs` (point references, refit
+mapping). Tests: `calibration_rezero/tests.rs`,
+`loadcell/point_reference_tests.rs`.
 
 ## Which channels
 
