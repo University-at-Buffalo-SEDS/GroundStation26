@@ -23,6 +23,7 @@ pub fn offer(inactive_reason: Option<String>) -> Offer {
         program_release: None,
         api_version: None,
         motors,
+        motor_defaults: Default::default(),
         unavailable,
     }
 }
@@ -46,6 +47,7 @@ pub fn offered(model: &hybrid::Loaded) -> OfferedMotor {
         grains,
         grain_default: model.fire_grain().map(str::to_owned),
         problem: None,
+        grain_labels: Default::default(),
     }
 }
 

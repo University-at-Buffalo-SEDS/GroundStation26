@@ -253,6 +253,19 @@ pub fn describe(cfg: &Config, cancel: Option<&AtomicBool>) -> Result<Description
                             .unwrap_or_default(),
                         grain_default: text(&m["grain_default"]),
                         problem: m["problem"].as_str().map(|p| cut(&local(cfg, p))),
+                        // Plain labels, when FlightForge names them (`grains[].label`).
+                        grain_labels: m["grains"]
+                            .as_array()
+                            .map(|g| {
+                                g.iter()
+                                    .filter_map(|g| {
+                                        let label =
+                                            text(&g["label"]).filter(|l| !l.trim().is_empty())?;
+                                        Some((text(&g["name"])?, cut(&label)))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     })
                 })
                 .collect()

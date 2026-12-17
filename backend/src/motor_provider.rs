@@ -10,6 +10,10 @@
 //!   files, docs/motor-data.md) otherwise, labelled so with the reason
 //!   FlightForge is not used.
 //!
+//! The FlightForge motor is the setting when set, else the station's default
+//! for the station mode's purpose ([`DEFAULTS_FILE`] in FlightForge's private
+//! data folder), else the only motor; otherwise the prediction is refused.
+//!
 //! The grain is explicit (`settings.rs`): the Motor grain setting lists the
 //! grains the motor file defines. A prediction uses the grain an archived
 //! record names, else the setting, else the motor file's own default; with
@@ -26,6 +30,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub(crate) mod builtin;
+#[cfg(test)]
+mod default_tests;
 pub(crate) mod flightforge;
 pub(crate) mod live;
 pub(crate) mod settings;
@@ -98,6 +104,123 @@ pub struct OfferedMotor {
     /// Why this motor cannot be used (its file is unreadable), else None.
     #[serde(default)]
     pub problem: Option<String>,
+    /// A grain's plain label (FlightForge's `grains[].label`), by grain name;
+    /// a grain without one is shown by its name.
+    #[serde(default)]
+    pub grain_labels: std::collections::BTreeMap<String, String>,
+}
+
+impl OfferedMotor {
+    /// A grain as an operator reads it: its label, else its name.
+    pub fn grain_label<'a>(&'a self, grain: &'a str) -> &'a str {
+        self.grain_labels
+            .get(grain)
+            .map(String::as_str)
+            .unwrap_or(grain)
+    }
+}
+
+/// What the station's motor is for now. The station mode decides: a test
+/// fire or an integrated ground test burns the static-fire motor on the
+/// stand; every other mode (normal, HITL, testing) is the flight vehicle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    StaticFire,
+    Flight,
+}
+
+impl Purpose {
+    pub fn for_mode(mode: crate::station_mode::Mode) -> Self {
+        use crate::station_mode::Mode;
+        match mode {
+            Mode::TestFire | Mode::IntegratedGroundTest => Self::StaticFire,
+            Mode::Normal | Mode::Hitl | Mode::Testing => Self::Flight,
+        }
+    }
+    /// The purpose of the station mode in force now.
+    pub fn now() -> Self {
+        Self::for_mode(crate::station_mode::local_mode())
+    }
+    /// Its key in [`DEFAULTS_FILE`] and in `setup.purpose`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::StaticFire => "static_fire",
+            Self::Flight => "flight",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StaticFire => "static fire",
+            Self::Flight => "flight",
+        }
+    }
+}
+
+/// The station's default FlightForge motor per purpose, in FlightForge's
+/// data folder beside `motors/` (private, never in this repository; the
+/// installer leaves it alone): `{"static_fire": "NAME", "flight": "NAME"}`.
+pub const DEFAULTS_FILE: &str = "station_motor_defaults.json";
+
+/// The default motors [`DEFAULTS_FILE`] names, or why it was not used.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MotorDefaults {
+    pub static_fire: Option<String>,
+    pub flight: Option<String>,
+    /// Why the file was not used (unreadable, not valid); None when it is
+    /// fine or simply absent.
+    pub problem: Option<String>,
+}
+
+impl MotorDefaults {
+    pub fn for_purpose(&self, purpose: Purpose) -> Option<&str> {
+        match purpose {
+            Purpose::StaticFire => self.static_fire.as_deref(),
+            Purpose::Flight => self.flight.as_deref(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultsFile {
+    #[serde(default)]
+    static_fire: Option<String>,
+    #[serde(default)]
+    flight: Option<String>,
+}
+
+/// Reads [`DEFAULTS_FILE`] from FlightForge's data folder. Absent: no
+/// defaults. Unreadable or not valid: no defaults, with the problem.
+pub fn read_defaults(cfg: &Config) -> MotorDefaults {
+    let bytes = match std::fs::read(cfg.data_dir.join(DEFAULTS_FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return MotorDefaults::default(),
+        Err(e) => {
+            return MotorDefaults {
+                problem: Some(format!(
+                    "{DEFAULTS_FILE} in FlightForge's data folder cannot be read ({}); no default motor is used.",
+                    e.kind()
+                )),
+                ..MotorDefaults::default()
+            };
+        }
+    };
+    match serde_json::from_slice::<DefaultsFile>(&bytes) {
+        Ok(f) => {
+            let name = |v: Option<String>| v.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+            MotorDefaults {
+                static_fire: name(f.static_fire),
+                flight: name(f.flight),
+                problem: None,
+            }
+        }
+        Err(e) => MotorDefaults {
+            problem: Some(format!(
+                "{DEFAULTS_FILE} in FlightForge's data folder is not valid ({e}); no default motor is used. It holds {{\"static_fire\": \"NAME\", \"flight\": \"NAME\"}}."
+            )),
+            ..MotorDefaults::default()
+        },
+    }
 }
 
 /// Which provider the station offers now, and why.
@@ -122,6 +245,9 @@ pub struct Offer {
     /// The station API version FlightForge speaks.
     pub api_version: Option<u64>,
     pub motors: Vec<OfferedMotor>,
+    /// The station's default FlightForge motor per purpose ([`DEFAULTS_FILE`]);
+    /// empty for the built-in model.
+    pub motor_defaults: MotorDefaults,
     /// Why the provider's model cannot run at all (the built-in model without its data files).
     pub unavailable: Option<String>,
 }
@@ -156,6 +282,7 @@ pub fn check(cfg: &Config) -> Offer {
             api_version: Some(flightforge::API_VERSION),
             unavailable: d.problem.clone(),
             motors: d.motors,
+            motor_defaults: read_defaults(cfg),
         },
         Err(why) => builtin::offer(Some(format!(
             "FlightForge is installed but not usable: {why}"
@@ -290,44 +417,87 @@ pub fn resolve_grain(
     }
 }
 
-/// The motor a prediction uses: the FlightForge motor setting, or the only
-/// motor offered. The built-in provider has one motor file.
+/// Where the motor of a prediction came from.
+pub const MOTOR_FROM_SETTING: &str = "setting";
+pub const MOTOR_FROM_DEFAULT: &str = "station_default";
+pub const MOTOR_FROM_ONLY: &str = "only_motor";
+
+/// The motor a prediction uses, for the station mode in force now
+/// ([`resolve_motor_for`]).
 pub fn resolve_motor<'a>(
     offer: &'a Offer,
     setting: Option<&str>,
 ) -> Result<&'a OfferedMotor, String> {
+    resolve_motor_for(offer, setting, Purpose::now()).map(|(m, _)| m)
+}
+
+/// The motor a prediction uses and where it came from: the FlightForge
+/// motor setting when it is set (it always wins), else the station's default
+/// for this purpose ([`DEFAULTS_FILE`]), else the only usable motor. A default
+/// that names a missing or broken motor refuses; it never falls back to
+/// another motor. The built-in provider has one motor file.
+pub fn resolve_motor_for<'a>(
+    offer: &'a Offer,
+    setting: Option<&str>,
+    purpose: Purpose,
+) -> Result<(&'a OfferedMotor, &'static str), String> {
     let usable: Vec<&OfferedMotor> = offer
         .motors
         .iter()
         .filter(|m| m.problem.is_none())
         .collect();
-    let chosen = match setting.filter(|_| offer.provider == FLIGHTFORGE) {
-        Some(name) => offer
-            .motors
-            .iter()
-            .find(|m| m.file.name == name)
-            .ok_or_else(|| {
-                format!(
-                    "The FlightForge motor setting {name} is not in FlightForge's data folder (it has {}).",
-                    names(&offer.motors)
-                )
-            })?,
-        None if usable.len() == 1 => usable[0],
-        None if usable.is_empty() => {
+    let flightforge = offer.provider == FLIGHTFORGE;
+    let default = flightforge
+        .then(|| offer.motor_defaults.for_purpose(purpose))
+        .flatten();
+    let (chosen, source) = match (setting.filter(|_| flightforge), default) {
+        (Some(name), _) => (
+            offer
+                .motors
+                .iter()
+                .find(|m| m.file.name == name)
+                .ok_or_else(|| {
+                    format!(
+                        "The FlightForge motor setting {name} is not in FlightForge's data folder (it has {}).",
+                        names(&offer.motors)
+                    )
+                })?,
+            MOTOR_FROM_SETTING,
+        ),
+        (None, Some(name)) => (
+            offer
+                .motors
+                .iter()
+                .find(|m| m.file.name == name)
+                .ok_or_else(|| {
+                    format!(
+                        "The station's default FlightForge motor for {} ({name}, named in {DEFAULTS_FILE}) is not in FlightForge's data folder (it has {}). Choose the FlightForge motor in Settings > Ground Station > Motor prediction.",
+                        purpose.label(),
+                        names(&offer.motors)
+                    )
+                })?,
+            MOTOR_FROM_DEFAULT,
+        ),
+        (None, None) if usable.len() == 1 => (usable[0], MOTOR_FROM_ONLY),
+        (None, None) if usable.is_empty() => {
             return Err(offer.unavailable.clone().unwrap_or_else(|| {
                 format!("{} offers no usable motor file.", offer.label)
             }));
         }
-        None => {
+        (None, None) => {
+            let why = match &offer.motor_defaults.problem {
+                Some(problem) => format!(" {problem}"),
+                None => format!(" No station default is set for {}.", purpose.label()),
+            };
             return Err(format!(
-                "Choose the FlightForge motor in Settings > Ground Station > Motor prediction (FlightForge has {}).",
+                "Choose the FlightForge motor in Settings > Ground Station > Motor prediction (FlightForge has {}).{why}",
                 names(&offer.motors)
             ));
         }
     };
     match &chosen.problem {
         Some(why) => Err(why.clone()),
-        None => Ok(chosen),
+        None => Ok((chosen, source)),
     }
 }
 
@@ -373,25 +543,58 @@ pub struct Setup {
     pub provider_label: String,
     pub motor: Option<MotorFile>,
     pub grain: Option<String>,
+    /// The grain's plain label (FlightForge's), else its name.
+    pub grain_label: Option<String>,
     pub grain_source: Option<String>,
+    /// The purpose of the station mode (`static_fire` or `flight`).
+    pub purpose: Option<String>,
+    /// Where the motor came from: `setting`, `station_default` or `only_motor`.
+    pub motor_source: Option<String>,
+    /// Why this motor, for the operator: "set by NAME", "default for static
+    /// fire", "the only motor".
+    pub motor_reason: Option<String>,
     /// Why no prediction can be made with this setup.
     pub refusal: Option<String>,
 }
 
 /// The setup for an offer and the saved settings.
 pub fn setup_for(offer: &Offer, chosen: &settings::Chosen, record_grain: Option<&str>) -> Setup {
+    setup_for_purpose(offer, chosen, record_grain, Purpose::now())
+}
+
+/// [`setup_for`] for a given purpose.
+pub fn setup_for_purpose(
+    offer: &Offer,
+    chosen: &settings::Chosen,
+    record_grain: Option<&str>,
+    purpose: Purpose,
+) -> Setup {
     let mut s = Setup {
         provider: offer.provider.into(),
         provider_label: offer.label.clone(),
+        purpose: Some(purpose.key().into()),
         ..Setup::default()
     };
-    let resolved = resolve_motor(offer, chosen.flightforge_motor.as_deref()).and_then(|m| {
-        s.motor = Some(m.file.clone());
-        resolve_grain(m, record_grain, chosen.grain.as_deref())
-    });
+    let resolved = resolve_motor_for(offer, chosen.flightforge_motor.as_deref(), purpose).and_then(
+        |(m, source)| {
+            s.motor = Some(m.file.clone());
+            s.motor_source = Some(source.into());
+            s.motor_reason = Some(match source {
+                MOTOR_FROM_SETTING => match settings::updated_by(settings::FLIGHTFORGE_MOTOR) {
+                    Some(by) => format!("set by {by}"),
+                    None => "set in Settings > Ground Station > Motor prediction".into(),
+                },
+                MOTOR_FROM_DEFAULT => format!("default for {}", purpose.label()),
+                _ => "the only motor".into(),
+            });
+            resolve_grain(m, record_grain, chosen.grain.as_deref())
+                .map(|(g, from)| (m.grain_label(&g).to_owned(), g, from))
+        },
+    );
     match resolved {
-        Ok((g, from)) => {
+        Ok((label, g, from)) => {
             s.grain = Some(g);
+            s.grain_label = Some(label);
             s.grain_source = Some(from.into());
         }
         Err(why) => s.refusal = Some(why),

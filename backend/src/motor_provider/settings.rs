@@ -6,7 +6,7 @@
 //! must be one of the choices offered now; `null` clears it. Nothing here
 //! sends a command or changes anything but this file: a checklist only
 //! shows the grain, it is set here.
-use super::{FLIGHTFORGE, Offer, Setup};
+use super::{FLIGHTFORGE, Offer, Purpose, Setup};
 use crate::auth::{AuthPrincipal, Permission};
 use crate::state::AppState;
 use axum::{
@@ -110,6 +110,11 @@ pub fn chosen() -> Chosen {
     with(|i| i.file.chosen.clone())
 }
 
+/// Who last changed a setting, if it was changed here.
+pub fn updated_by(id: &str) -> Option<String> {
+    with(|i| i.file.updated_by.get(id).cloned())
+}
+
 /// Reads the saved file from the station's data directory (beside the
 /// station database). An unreadable file is logged and ignored.
 pub fn load(dir: PathBuf) {
@@ -150,25 +155,56 @@ pub struct Choice {
     pub reason: Option<String>,
 }
 
+/// The default of a setting now: the station's default motor for the station
+/// mode's purpose, or the grain default of the motor in use.
+pub fn default_value(offer: &Offer, chosen: &Chosen, id: &str, purpose: Purpose) -> Option<String> {
+    if id == FLIGHTFORGE_MOTOR {
+        return (offer.provider == FLIGHTFORGE)
+            .then(|| offer.motor_defaults.for_purpose(purpose).map(str::to_owned))
+            .flatten();
+    }
+    super::resolve_motor_for(offer, chosen.flightforge_motor.as_deref(), purpose)
+        .ok()
+        .and_then(|(m, _)| m.grain_default.clone())
+}
+
 /// The choices of a setting for this offer and the saved values.
 pub fn choices(offer: &Offer, chosen: &Chosen, id: &str) -> Vec<Choice> {
+    choices_for(offer, chosen, id, Purpose::now())
+}
+
+/// [`choices`] for a given purpose. The default is marked "(default)".
+pub fn choices_for(offer: &Offer, chosen: &Chosen, id: &str, purpose: Purpose) -> Vec<Choice> {
+    let default = default_value(offer, chosen, id, purpose);
+    let is_default = |v: &str| default.as_deref() == Some(v);
     if id == FLIGHTFORGE_MOTOR {
         return offer
             .motors
             .iter()
-            .map(|m| Choice {
-                value: m.file.name.clone(),
-                label: if m.purpose.is_empty() {
-                    m.file.name.clone()
-                } else {
-                    format!("{} ({})", m.file.name, m.purpose)
-                },
-                disabled: m.problem.is_some(),
-                reason: m.problem.clone(),
+            .map(|m| {
+                let mut notes: Vec<String> = Vec::new();
+                if !m.purpose.is_empty() {
+                    notes.push(m.purpose.clone());
+                }
+                if is_default(&m.file.name) {
+                    notes.push(format!("default for {}", purpose.label()));
+                }
+                Choice {
+                    value: m.file.name.clone(),
+                    label: if notes.is_empty() {
+                        m.file.name.clone()
+                    } else {
+                        format!("{} ({})", m.file.name, notes.join(", "))
+                    },
+                    disabled: m.problem.is_some(),
+                    reason: m.problem.clone(),
+                }
             })
             .collect();
     }
-    let Ok(motor) = super::resolve_motor(offer, chosen.flightforge_motor.as_deref()) else {
+    let Ok((motor, _)) =
+        super::resolve_motor_for(offer, chosen.flightforge_motor.as_deref(), purpose)
+    else {
         return Vec::new();
     };
     motor
@@ -176,10 +212,10 @@ pub fn choices(offer: &Offer, chosen: &Chosen, id: &str) -> Vec<Choice> {
         .iter()
         .map(|g| Choice {
             value: g.clone(),
-            label: if motor.grain_default.as_deref() == Some(g) {
-                format!("{g} (the motor file's default)")
+            label: if is_default(g) {
+                format!("{} (default)", motor.grain_label(g))
             } else {
-                g.clone()
+                motor.grain_label(g).to_owned()
             },
             disabled: false,
             reason: None,
@@ -209,14 +245,40 @@ fn help(id: &str) -> &'static str {
             "The grain the motor prediction burns: the burn report's Predicted column, the live motor prediction and the reruns of saved fires. The list is the grains the motor file defines. Unset, the motor file's own default is used; a motor file without one refuses the prediction and says why. A saved fire that names its grain is rerun with that grain. The pre-fire checklist shows this value; nothing else reads it and it sends no command."
         }
         _ => {
-            "The FlightForge motor folder the prediction uses (FlightForge's data folder, motors/NAME). Unset with exactly one motor there, that one is used."
+            "The FlightForge motor folder the prediction uses (FlightForge's data folder, motors/NAME). A value set here always wins. Unset, the station's default for the station mode is used (static fire in test fire and integrated ground test modes, flight otherwise), else the only motor there; with several motors and no default the prediction is refused."
         }
+    }
+}
+
+/// Whether this principal may change the settings: command permission
+/// (an administrator always holds it).
+fn may_edit(p: &AuthPrincipal) -> bool {
+    p.is_admin() || p.permissions.allows(Permission::SendCommands)
+}
+
+/// Why a principal may not change the settings; None when it may.
+pub fn edit_reason(principal: Option<&AuthPrincipal>) -> Option<String> {
+    match principal {
+        Some(p) if may_edit(p) => None,
+        Some(p) if !p.anonymous => Some(
+            "Changing it needs command permission (send_commands); this account has view access only."
+                .into(),
+        ),
+        _ => Some("Sign in with an account that has command permission to change it.".into()),
     }
 }
 
 /// The list as served, with the provider and the setup a prediction uses now.
 pub fn view(offer: &Offer, principal: Option<&AuthPrincipal>) -> Value {
-    let editable = principal.is_some_and(|p| p.permissions.allows(Permission::SendCommands));
+    view_for(offer, principal, Purpose::now())
+}
+
+/// [`view`] for a given purpose.
+pub fn view_for(offer: &Offer, principal: Option<&AuthPrincipal>, purpose: Purpose) -> Value {
+    let edit_reason = edit_reason(principal);
+    let editable = edit_reason.is_none();
+    // Outside the store's lock: the setup reads who set the motor.
+    let setup: Setup = super::setup_for_purpose(offer, &chosen(), None, purpose);
     with(|i| {
         let c = &i.file.chosen;
         let settings: Vec<Value> = ids(offer)
@@ -228,19 +290,19 @@ pub fn view(offer: &Offer, principal: Option<&AuthPrincipal>) -> Value {
                     "section": SECTION,
                     "group": GROUP,
                     "type": "select",
-                    "options": choices(offer, c, id),
+                    "options": choices_for(offer, c, id, purpose),
                     "value": c.get(id),
-                    "default": null,
+                    "default": default_value(offer, c, id, purpose),
                     "configured": c.get(id).is_some(),
                     "help": help(id),
                     "edit_permission": "send_commands",
                     "editable": editable,
+                    "edit_reason": edit_reason,
                     "updated_at_ms": i.file.updated_at_ms.get(id),
                     "updated_by": i.file.updated_by.get(id),
                 })
             })
             .collect();
-        let setup: Setup = super::setup_for(offer, c, None);
         json!({
             "version": 1,
             "revision": i.file.revision,
@@ -253,6 +315,7 @@ pub fn view(offer: &Offer, principal: Option<&AuthPrincipal>) -> Value {
                 "program_release": offer.program_release,
                 "api_version": offer.api_version,
                 "unavailable": offer.unavailable,
+                "motor_defaults": (offer.provider == FLIGHTFORGE).then_some(&offer.motor_defaults),
             },
             "settings": settings,
             "setup": setup,
@@ -277,7 +340,7 @@ pub fn update(
     if body.len() > MAX_BODY_BYTES {
         return Err((StatusCode::PAYLOAD_TOO_LARGE, "Request too large".into()));
     }
-    if !principal.permissions.allows(Permission::SendCommands) {
+    if !may_edit(principal) {
         return Err((
             StatusCode::FORBIDDEN,
             "Changing the motor prediction settings requires command permission.".into(),

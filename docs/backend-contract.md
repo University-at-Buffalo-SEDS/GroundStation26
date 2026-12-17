@@ -39,10 +39,21 @@ Full description: [motor-provider.md](motor-provider.md).
   FlightForge's, null when unknown) and a generic list of `select` settings (`motor_grain`, and `flightforge_motor`
   with FlightForge), each `{id, label, section, group, type, options: [{value,
   label, disabled, reason}], value, default, configured, help,
-  edit_permission, editable, updated_at_ms, updated_by}`, plus `setup`
-  `{provider, provider_label, motor: {name, sha256}, grain, grain_source,
-  refusal}`: what a prediction uses now. The pre-fire checklist shows
-  `setup.grain` read-only; it is set only on this card. Both ids are in
+  edit_permission, editable, edit_reason, updated_at_ms, updated_by}`, plus
+  `setup` `{provider, provider_label, motor: {name, sha256}, grain,
+  grain_label, grain_source, purpose, motor_source, motor_reason, refusal}`:
+  what a prediction uses now. `default` is what applies while `value` is null:
+  the station's default motor for the station mode's purpose (`static_fire` in
+  test fire and integrated ground test modes, `flight` otherwise), or the motor
+  file's grain default; show it as the select's default, never as a set value.
+  `setup.motor_reason` says why this motor ("set by NAME", "default for static
+  fire", "the only motor"); show it beside the motor. Grain option labels are
+  plain ("Star (default)"). `editable` false comes with `edit_reason`; the
+  station reads the session from `Authorization: Bearer` only, so the card's
+  requests must send it (without it the reply is the anonymous, view-only
+  card). `provider.motor_defaults` is `{static_fire, flight, problem}` with
+  FlightForge, else null. The pre-fire checklist shows `setup.grain_label`
+  (else `setup.grain`) read-only; it is set only on this card. Both ids are in
   `/api/station/settings/access`.
 - Burn reports: `predicted` adds `provider`, `provider_label`, `motor_file:
   {name, sha256}` and `grain_source` (`record`, `setting`,

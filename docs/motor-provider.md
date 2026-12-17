@@ -290,9 +290,48 @@ named by its code only.
 ## Grain
 
 The **Motor grain** setting (`motor_grain`) lists the grains the provider's motor file defines: the
-built-in model's `hybrid_motor.json` `grains`, or the FlightForge motor's grains. With FlightForge and
-more than one usable motor, the **FlightForge motor** setting (`flightforge_motor`) chooses the motor
-folder first.
+built-in model's `hybrid_motor.json` `grains`, or the FlightForge motor's grains, each by its plain
+label when FlightForge names one (`grains[].label`, e.g. "Star"), else by its name; the motor file's
+default is marked "(default)" and is the setting's `default`. With FlightForge, the **FlightForge
+motor** setting (`flightforge_motor`) chooses the motor folder first.
+
+## Motor
+
+With FlightForge, a prediction uses, in order:
+
+1. the FlightForge motor setting, when it is set: a set value always wins;
+2. the station's default motor for the station mode's purpose (below);
+3. the only usable motor, when there is exactly one.
+
+Otherwise it is refused: "Choose the FlightForge motor in Settings > Ground Station > Motor prediction
+(FlightForge has A, B). No station default is set for static fire." A set value or a default that names
+a motor that is missing or does not open refuses with the reason; it never falls back to another
+motor. The built-in model has one motor file and ignores the defaults.
+
+**Purpose.** The station mode decides what the motor is for:
+
+| Station mode | Purpose (`setup.purpose`) |
+|---|---|
+| `test_fire`, `integrated_ground_test` | `static_fire` (the motor burns on the stand) |
+| `normal`, `hitl`, `testing` | `flight` |
+
+**Defaults.** The default motor of each purpose is private data, so it is not in this repository: it
+is the file `station_motor_defaults.json` in FlightForge's data folder (`SEDS_FLIGHTFORGE_DATA_DIR`,
+by default `data/flightforge/station_motor_defaults.json`, beside `motors/`):
+
+```json
+{"static_fire": "STAND_MOTOR_FOLDER", "flight": "FLIGHT_MOTOR_FOLDER"}
+```
+
+Each value is a folder name under `motors/`; either key may be left out (no default for that purpose).
+The file is placed by hand on the station; the FlightForge installer never writes or removes it. It is
+read with each provider check (at most every 30 s), so a change needs no restart. An unknown key or a
+file that is not valid JSON is not used: with several motors the prediction is refused and the
+refusal names the file's problem (also `provider.motor_defaults.problem`).
+
+`setup` says which motor is in use now and why: `motor_source` is `setting`, `station_default` or
+`only_motor`, and `motor_reason` says it for the operator: "set by NAME" (who last set it here),
+"default for static fire" / "default for flight", or "the only motor".
 
 A prediction uses, in order:
 
@@ -313,7 +352,8 @@ no default, leaves the fire out with the reason instead of fitting it with anoth
 - Every prediction (`Predicted`) carries `provider`, `provider_label`, `motor_file: {name, sha256}`,
   `grain` and `grain_source` (`record`, `setting` or `motor_file_default`).
 - Every capture's `details.motor_setup` holds the setup at its start: `{provider, provider_label,
-  motor: {name, sha256}, grain, grain_source, refusal}` (from the last provider check and the saved
+  motor: {name, sha256}, grain, grain_label, grain_source, purpose, motor_source, motor_reason,
+  refusal}` (from the last provider check and the saved
   settings; it never runs FlightForge).
 - A burn report carries `motor_setup` (the capture's stamp, or the setup when it was computed) and
   `predicted_unavailable` (why there is no prediction). When the prediction used another provider,
@@ -366,24 +406,37 @@ Two answers in one: the app's **one sidebar entry**, and who predicts the burns.
 {"version": 1, "revision": 2,
  "provider": {"id": "built-in", "label": "Built-in model",
               "inactive_reason": null,
-              "program_version": null, "api_version": null, "unavailable": null},
+              "program_version": null, "api_version": null, "unavailable": null,
+              "motor_defaults": null},
  "settings": [
    {"id": "motor_grain", "label": "Motor grain", "section": "mission", "group": "Motor prediction",
     "type": "select",
     "options": [{"value": "example_star", "label": "example_star", "disabled": false, "reason": null},
-                {"value": "example_round", "label": "example_round (the motor file's default)",
+                {"value": "example_round", "label": "example_round (default)",
                  "disabled": false, "reason": null}],
-    "value": "example_star", "default": null, "configured": true, "help": "...",
-    "edit_permission": "send_commands", "editable": true,
+    "value": "example_star", "default": "example_round", "configured": true, "help": "...",
+    "edit_permission": "send_commands", "editable": true, "edit_reason": null,
     "updated_at_ms": 1767225600000, "updated_by": "operator"}],
  "setup": {"provider": "built-in", "provider_label": "Built-in model",
            "motor": {"name": "hybrid_motor.json", "sha256": "..."},
-           "grain": "example_star", "grain_source": "setting", "refusal": null}}
+           "grain": "example_star", "grain_label": "example_star", "grain_source": "setting",
+           "purpose": "flight", "motor_source": "only_motor", "motor_reason": "the only motor",
+           "refusal": null}}
 ```
 
 - `settings` is a generic list: the app renders each entry by its `type` (`select`: the `options`,
   disabled ones with their `reason`). `flightforge_motor` is listed only with FlightForge, before
   `motor_grain`.
+- `default` is what is used while `value` is null: for `flightforge_motor` the station's default motor
+  for the station mode's purpose (its option's label ends "default for static fire"), for
+  `motor_grain` the grain default of the motor in use. `configured` is true only for a set value.
+- `editable` is true for an account with command permission (an administrator always has it); when
+  false, `edit_reason` says why ("Changing it needs command permission (send_commands); this account
+  has view access only.", or "Sign in ..." for a request without a session). The station reads the
+  session from the `Authorization: Bearer TOKEN` header only (there is no session cookie): a request
+  without it is the anonymous viewer and gets `editable: false`.
+- `provider.motor_defaults` (FlightForge only, else null) is `{static_fire, flight, problem}` as read
+  from `station_motor_defaults.json`.
 - `setup` is what a prediction uses now, or `refusal` says why there is none. The pre-fire checklist
   shows `setup.grain` read-only.
 

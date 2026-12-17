@@ -576,10 +576,7 @@ fn the_settings_list_offers_the_motor_files_grains_as_selects() {
     // B is broken, so A is the motor and its grains are offered.
     assert_eq!(list[1]["id"], settings::GRAIN);
     assert_eq!(list[1]["options"][0]["value"], "star");
-    assert_eq!(
-        list[1]["options"][1]["label"],
-        "round (the motor file's default)"
-    );
+    assert_eq!(list[1]["options"][1]["label"], "round (default)");
     assert_eq!(view["setup"]["grain"], "round");
     assert_eq!(view["setup"]["grain_source"], GRAIN_FROM_MOTOR_FILE);
 
