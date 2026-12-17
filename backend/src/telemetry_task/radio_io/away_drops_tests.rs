@@ -2,7 +2,7 @@
 //! launch-class and automatic safe-direction commands, read-only queries and
 //! every other frame keep their dev behaviour and priority order.
 use super::away_drops::{
-    AUTOMATIC_SAFE_DIRECTION_KEPT, AwayDrops, DROP_REPORTS, Dropped,
+    AUTOMATIC_KEPT_PENDING_RYLAN, AUTOMATIC_SAFE_DIRECTION_KEPT, AwayDrops, DROP_REPORTS, Dropped,
     LAUNCH_CLASS_KEPT_PENDING_RYLAN, Origin, classify,
 };
 use super::peer_link_tests::{Fixture, changes, frame};
@@ -343,11 +343,15 @@ fn classification_keeps_abort_launch_class_safe_direction_and_queries() {
             "{kind} {byte}"
         );
     }
-    // Automatic but not toward the safe state: dropped, named automatic.
+    // Automatic Pilot open (overpressure window): kept pending Rylan; an
+    // operator Pilot open is dropped.
+    assert_eq!(AUTOMATIC_KEPT_PENDING_RYLAN, &[("VALVE_COMMAND", 0)]);
+    assert_eq!(dropped(&valve(0x80, 1)), None, "automatic Pilot open kept");
     assert_eq!(
-        dropped(&valve(0x80, 1)),
-        Some(("VALVE_COMMAND", Origin::Automatic))
-    ); // Pilot open
+        dropped(&valve(0, 1)),
+        Some(("VALVE_COMMAND", Origin::Operator))
+    );
+    // Automatic but not toward the safe state: dropped, named automatic.
     assert_eq!(
         dropped(&actuator(9 | 0x80, 1)),
         Some(("ACTUATOR_COMMAND", Origin::Automatic))

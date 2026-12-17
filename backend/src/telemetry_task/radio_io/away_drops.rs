@@ -83,6 +83,14 @@ pub(super) const AUTOMATIC_SAFE_DIRECTION_KEPT: &[(&str, u8)] = &[
     ("ACTUATOR_COMMAND", 16), // Overpressure abort
 ];
 
+/// Automatic (0x80-tagged) commands kept with their dev behaviour until
+/// Rylan decides: removing automatic overpressure behaviour needs him first.
+/// The overpressure window's Pilot open (950 psi, `gse::overpressure`); an
+/// operator Pilot open is dropped. Removing the entry makes it drop.
+pub(super) const AUTOMATIC_KEPT_PENDING_RYLAN: &[(&str, u8)] = &[
+    ("VALVE_COMMAND", 0), // Pilot open
+];
+
 const AUTOMATIC_TAG: u8 = 0x80;
 
 /// While the peer stays away, drops are reported at most this often.
@@ -133,7 +141,9 @@ pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
             let command = byte & !AUTOMATIC_TAG;
             let automatic = byte & AUTOMATIC_TAG != 0;
             if LAUNCH_CLASS_KEPT_PENDING_RYLAN.contains(&(kind, command))
-                || (automatic && AUTOMATIC_SAFE_DIRECTION_KEPT.contains(&(kind, command)))
+                || (automatic
+                    && (AUTOMATIC_SAFE_DIRECTION_KEPT.contains(&(kind, command))
+                        || AUTOMATIC_KEPT_PENDING_RYLAN.contains(&(kind, command))))
             {
                 return None;
             }

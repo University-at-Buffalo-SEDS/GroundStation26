@@ -48,7 +48,8 @@ Dropped:
 Kept, with their dev behaviour and priority order:
 - `ABORT` (a late Abort still drives toward the safe state);
 - launch-class commands, until Rylan decides (`LAUNCH_CLASS_KEPT_PENDING_RYLAN`): `FLIGHT_COMMAND` Launch (1), `VALVE_COMMAND` Sequence (6), `ACTUATOR_COMMAND` IgniterSequence (14);
-- automatic (0x80-tagged) commands toward the safe state (`AUTOMATIC_SAFE_DIRECTION_KEPT`): Vent open, Dump open and Pilot close (`VALVE_COMMAND` 1, 2, 3), Nitrogen close, Nitrous close and the overpressure abort (`ACTUATOR_COMMAND` 12, 13, 16). These are the overpressure relief and the Actuator Board overpressure abort; the same automatic bytes from another station controller are kept too. Operator copies of those bytes are dropped, and so is the automatic Pilot open of the overpressure window;
+- automatic (0x80-tagged) commands toward the safe state (`AUTOMATIC_SAFE_DIRECTION_KEPT`): Vent open, Dump open and Pilot close (`VALVE_COMMAND` 1, 2, 3), Nitrogen close, Nitrous close and the overpressure abort (`ACTUATOR_COMMAND` 12, 13, 16). These are the overpressure relief and the Actuator Board overpressure abort; the same automatic bytes from another station controller are kept too. Operator copies of those bytes are dropped;
+- the automatic Pilot open of the overpressure window (`VALVE_COMMAND` 0 with the 0x80 tag), until Rylan decides (`AUTOMATIC_KEPT_PENDING_RYLAN`); an operator Pilot open is dropped;
 - read-only queries: `BOARD_RECOVERY_REQUEST` QUERY and the `AB_FILL_DRIVE_SETTINGS` drive and motion QUERY forms (byte 1 = 0), never counted;
 - `FLIGHT_STATE` and the other station network variables, heartbeats, time sync, receipts, discovery and every other frame;
 - every side-transport (SDT) frame and every frame failing its CRC: only CRC-valid canonical frames are dropped, since removing a template frame would desynchronize the peer's dictionary.
