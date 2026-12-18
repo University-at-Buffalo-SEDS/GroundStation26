@@ -353,7 +353,7 @@ def cmd_status(a) -> int:
 
 
 STAGE_REPOS = ["FirmwareSimulator", "SEDSnet", "SEDSLaunchCore", *NODE_REPO.values()]
-LAUNCHCORE_PIN = "f2a8d996bc06a310be73345d77cb6c2a12acccad"  # LaunchCore 3.2.0, the boards' pin (cmake/launchcore_stm32.cmake)
+LAUNCHCORE_PIN = "32f52fafe88bad91f0884d6c53d6cfe482ee433a"  # LaunchCore 3.3.0, the boards' pin (cmake/launchcore_stm32.cmake)
 FILEX_PIN = ("firmware-public439-qualification-20261103/deps/DAQ-Board/filex-src", "b93ac4ae77ee12196f15f341cffb0a9810d2484f")
 
 
