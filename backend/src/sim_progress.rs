@@ -68,7 +68,8 @@ impl TaskState {
 /// What a finished task made: open it with this.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ResultRef {
-    /// `sim_run`, `refined` or `flight_setup`.
+    /// `sim_run`, `refine`, `flight_setup`, `ff_flight` (a FlightForge flight
+    /// of a run) or `motor_refine` (a motor burnt with chosen factors).
     pub kind: &'static str,
     pub id: String,
 }

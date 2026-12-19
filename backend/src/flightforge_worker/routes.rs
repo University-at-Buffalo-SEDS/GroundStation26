@@ -1,7 +1,9 @@
-//! `/api/flightforge/...`: the worker's status, the refines and the refined
-//! values (docs/flightforge-worker.md). Viewing needs view_data; starting a
+//! `/api/flightforge/...`: the worker's status, the refines, the refined
+//! values, FlightForge flights of a run and motors burnt by hand
+//! (docs/flightforge-worker.md). Viewing needs view_data; starting a
 //! refine or keeping refined values needs send_commands; deleting a refine
 //! record needs an administrator.
+use super::coupled;
 use super::refine::{self, Inputs, Refined};
 use crate::auth::{AuthPrincipal, Permission};
 use crate::sim_progress::{self, List, Source};
@@ -140,6 +142,7 @@ async fn inputs(
             measured,
             vehicle,
             rail,
+            run,
         },
         run_name,
         review.label,
@@ -421,6 +424,244 @@ async fn delete_refined(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     no_store(json!({"format": "gs26.flightforge_refined", "refined": null}))
 }
 
+pub(crate) const FLIGHTS_PATH: &str = "/api/flightforge/flights";
+pub(crate) const MOTOR_PATH: &str = "/api/flightforge/motor_refines";
+
+/// A record without its curves and track (the lists).
+fn brief(mut doc: Value) -> Value {
+    if let Some(r) = doc.get_mut("result").and_then(|r| r.as_object_mut()) {
+        r.remove("curves");
+        r.remove("track");
+    }
+    doc
+}
+
+async fn get_flights(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = viewer(&state, &headers).await {
+        return r;
+    }
+    let dir = coupled::flights_dir(&state);
+    let flights: Vec<Value> = blocking(move || coupled::list(&dir))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(brief)
+        .collect();
+    no_store(
+        json!({"format": "gs26.flightforge_flights", "label": "SIMULATION", "flights": flights}),
+    )
+}
+
+async fn get_flight(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    if let Err(r) = viewer(&state, &headers).await {
+        return r;
+    }
+    match coupled::load(&coupled::flights_dir(&state), &id) {
+        Some(doc) => no_store(doc),
+        None => refuse(StatusCode::NOT_FOUND, "No such FlightForge flight."),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewFlight {
+    run_id: String,
+    #[serde(default)]
+    nozzle_flow: Option<String>,
+}
+
+async fn post_flight(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<NewFlight>,
+) -> Response {
+    let p = match editor(&state, &headers, "Flying a run in FlightForge").await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if body
+        .nozzle_flow
+        .as_deref()
+        .is_some_and(|n| n != "attached" && n != "separated")
+    {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "nozzle_flow is attached or separated.",
+        );
+    }
+    let worker = match blocking(|| super::for_feature("manual_refine")).await {
+        Some(Ok(w)) => w,
+        Some(Err(why)) => return refuse(StatusCode::SERVICE_UNAVAILABLE, why),
+        None => {
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The worker could not be reached.",
+            );
+        }
+    };
+    let runs = crate::sim_runs::store::directory(&state);
+    let Some(run) = crate::sim_runs::store::load(&runs, &body.run_id) else {
+        return refuse(StatusCode::NOT_FOUND, "No such sim run.");
+    };
+    if run["kind"] != "flight" || run["status"] != "done" {
+        return refuse(
+            StatusCode::CONFLICT,
+            "Only a finished flight run can be flown.",
+        );
+    }
+    let st = state.clone();
+    let craft = match blocking(move || refine::vehicle_of(&st, (None, None))).await {
+        Some(Ok(v)) => v,
+        Some(Err(why)) => return refuse(StatusCode::CONFLICT, why),
+        None => {
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The planner's vehicle could not be read.",
+            );
+        }
+    };
+    let basis = coupled::basis(&worker, &run);
+    let now = refine::now_ms();
+    let id = format!("ffflight-{now}");
+    let run_name = run["name"].as_str().unwrap_or(&body.run_id).to_owned();
+    let doc = json!({
+        "format": "gs26.flightforge_flight", "id": id, "label": format!("{run_name} in FlightForge"),
+        "simulated": true, "created_ms": now, "by": p.username, "run_id": body.run_id, "run_name": run_name,
+        "basis": if matches!(basis, coupled::Basis::Coupled { .. }) { "coupled" } else { "pad_curve" },
+        "basis_reason": match &basis { coupled::Basis::PadCurve { reason } => Some(reason.clone()), _ => None },
+        "nozzle_flow": body.nozzle_flow,
+        "program": {"api": worker.hello.api, "program": worker.hello.program, "commit": worker.hello.commit},
+        "state": "running", "error": null, "ended_ms": null, "result": null,
+    });
+    if let Err(e) = coupled::save(&coupled::flights_dir(&state), &doc) {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("Not saved: {e}"));
+    }
+    let progress = super::progress_id(&id);
+    sim_progress::start(
+        &progress,
+        Source::Flightforge,
+        "coupled_flight",
+        &format!("Fly {run_name} in FlightForge"),
+        p.username.clone(),
+        Some(super::canceller(&progress)),
+    );
+    sim_progress::bump(List::Runs);
+    let (st, saved, nozzle) = (state.clone(), doc.clone(), body.nozzle_flow);
+    tokio::task::spawn_blocking(move || coupled::run_flight(st, worker, saved, run, nozzle, craft));
+    (StatusCode::ACCEPTED, Json(doc)).into_response()
+}
+
+/// The FlightForge motors the station offers (their names).
+fn offered_motors() -> Vec<String> {
+    let offer = crate::motor_provider::status();
+    if offer.provider != crate::motor_provider::FLIGHTFORGE {
+        return Vec::new();
+    }
+    offer.motors.into_iter().map(|m| m.file.name).collect()
+}
+
+async fn get_motor(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(r) = viewer(&state, &headers).await {
+        return r;
+    }
+    let dir = coupled::motor_dir(&state);
+    let records: Vec<Value> = blocking(move || coupled::list(&dir))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(brief)
+        .collect();
+    let motors = blocking(offered_motors).await.unwrap_or_default();
+    no_store(json!({
+        "format": "gs26.flightforge_motor_refines", "label": "SIMULATION",
+        "factors": coupled::FACTORS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
+        "motors": motors, "records": records,
+    }))
+}
+
+#[derive(Deserialize)]
+struct NewMotor {
+    motor: String,
+    values: Value,
+    #[serde(default)]
+    fire: Option<String>,
+}
+
+async fn post_motor(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<NewMotor>,
+) -> Response {
+    let p = match editor(&state, &headers, "Burning the motor with chosen factors").await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let values = match coupled::checked_values(&body.values) {
+        Ok(v) => v,
+        Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
+    };
+    if !blocking(offered_motors)
+        .await
+        .unwrap_or_default()
+        .contains(&body.motor)
+    {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "The station's FlightForge offers no such motor.",
+        );
+    }
+    let worker = match blocking(|| super::for_feature("manual_motor_refine")).await {
+        Some(Ok(w)) => w,
+        Some(Err(why)) => return refuse(StatusCode::SERVICE_UNAVAILABLE, why),
+        None => {
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The worker could not be reached.",
+            );
+        }
+    };
+    let now = refine::now_ms();
+    let id = format!("motorfit-{now}");
+    let doc = json!({
+        "format": "gs26.flightforge_motor_refine", "id": id, "simulated": true, "created_ms": now, "by": p.username,
+        "motor": body.motor, "values": values, "fire": body.fire,
+        "state": "running", "error": null, "ended_ms": null, "result": null,
+    });
+    if let Err(e) = coupled::save(&coupled::motor_dir(&state), &doc) {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("Not saved: {e}"));
+    }
+    let progress = super::progress_id(&id);
+    sim_progress::start(
+        &progress,
+        Source::Flightforge,
+        "manual_motor_refine",
+        &format!("Burn {} with chosen factors", body.motor),
+        p.username.clone(),
+        Some(super::canceller(&progress)),
+    );
+    sim_progress::bump(List::Refined);
+    let (st, saved) = (state.clone(), doc.clone());
+    tokio::task::spawn_blocking(move || coupled::run_motor(st, worker, saved));
+    (StatusCode::ACCEPTED, Json(doc)).into_response()
+}
+
+async fn get_motor_one(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    if let Err(r) = viewer(&state, &headers).await {
+        return r;
+    }
+    match coupled::load(&coupled::motor_dir(&state), &id) {
+        Some(doc) => no_store(doc),
+        None => refuse(StatusCode::NOT_FOUND, "No such motor refine."),
+    }
+}
+
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(WORKER_PATH, get(get_worker))
@@ -434,4 +675,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             REFINED_PATH,
             get(get_refined).put(put_refined).delete(delete_refined),
         )
+        .route(FLIGHTS_PATH, get(get_flights).post(post_flight))
+        .route(&format!("{FLIGHTS_PATH}/{{id}}"), get(get_flight))
+        .route(MOTOR_PATH, get(get_motor).post(post_motor))
+        .route(&format!("{MOTOR_PATH}/{{id}}"), get(get_motor_one))
 }

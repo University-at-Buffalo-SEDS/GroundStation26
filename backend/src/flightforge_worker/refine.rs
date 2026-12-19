@@ -7,6 +7,7 @@
 //! Records live in `<data>/flightforge_refine/`: one `<id>.json` per refine
 //! and `refined.json` for the values in use. Nothing here changes the
 //! planner, the fill targets or any board.
+use super::coupled::Basis;
 use super::{Worker, progress_id, put_blob, task_id, track, untrack, wait_task};
 use crate::sim_progress::{self, List, ResultRef, Step, TaskState};
 use crate::state::AppState;
@@ -205,6 +206,8 @@ pub(crate) struct Inputs {
     pub measured: Vec<[f64; 2]>,
     pub vehicle: Value,
     pub rail: Value,
+    /// The run's whole document (its FlightForge motor package, if any).
+    pub run: Value,
 }
 
 fn fail(dir: &Path, doc: &mut Value, task: &str, state: TaskState, why: &str) {
@@ -224,13 +227,15 @@ pub(crate) fn now_ms() -> i64 {
     crate::telemetry_task::get_current_timestamp_ms() as i64
 }
 
-/// Flies the run's motor with `vehicle` (flight.submit, simple model) and
-/// returns (FlightForge flight task, its result).
+/// Flies the run's motor with `vehicle` (flight.submit, simple model, coupled
+/// when it can) and returns (FlightForge flight task, its result).
+#[allow(clippy::too_many_arguments)]
 fn fly(
     state: &Arc<AppState>,
     worker: &Worker,
     progress: &str,
-    motor_blob: &str,
+    basis: &Basis,
+    motor_blob: Option<&str>,
     inputs: &Inputs,
     vehicle: &Value,
     label: &str,
@@ -240,8 +245,7 @@ fn fly(
     track(state, &task, progress);
     let submitted = worker.conn.call(
         "flight.submit",
-        json!({"task": task, "motor_file": {"blob": motor_blob, "name": "motor.csv"},
-               "vehicle": vehicle, "rail": inputs.rail, "model": "simple", "label": label}),
+        super::coupled::submit_params(&task, basis, motor_blob, vehicle, &inputs.rail, label, None),
         Duration::from_secs(30),
     );
     let out = match submitted {
@@ -267,16 +271,21 @@ pub(crate) fn run_fit(state: Arc<AppState>, worker: Arc<Worker>, mut doc: Value,
         &progress,
         Step::stage("Sending the files to FlightForge", 0.05),
     );
-    let blobs =
-        put_blob(&worker, &format!("{id}-motor"), inputs.motor_csv.as_bytes()).and_then(|m| {
-            put_blob(
-                &worker,
-                &format!("{id}-rec"),
-                inputs.recording_csv.as_bytes(),
-            )
-            .map(|r| (m, r))
-        });
-    let (motor_blob, rec_blob) = match blobs {
+    let basis = basis_of(&worker, &inputs, &mut doc);
+    let motor_blob = match &basis {
+        Basis::PadCurve { .. } => {
+            match put_blob(&worker, &format!("{id}-motor"), inputs.motor_csv.as_bytes()) {
+                Ok(b) => Some(b),
+                Err(p) => return fail(&dir, &mut doc, &progress, TaskState::Failed, &p.text),
+            }
+        }
+        Basis::Coupled { .. } => None,
+    };
+    let rec_blob = match put_blob(
+        &worker,
+        &format!("{id}-rec"),
+        inputs.recording_csv.as_bytes(),
+    ) {
         Ok(b) => b,
         Err(p) => return fail(&dir, &mut doc, &progress, TaskState::Failed, &p.text),
     };
@@ -289,7 +298,8 @@ pub(crate) fn run_fit(state: Arc<AppState>, worker: Arc<Worker>, mut doc: Value,
         &state,
         &worker,
         &progress,
-        &motor_blob,
+        &basis,
+        motor_blob.as_deref(),
         &inputs,
         &inputs.vehicle,
         &label,
@@ -341,6 +351,22 @@ pub(crate) fn run_fit(state: Arc<AppState>, worker: Arc<Worker>, mut doc: Value,
         }
         Err((s, why)) => fail(&dir, &mut doc, &progress, s, &why),
     }
+}
+
+/// How the refine's flight burns the motor, noted in the record.
+fn basis_of(worker: &Worker, inputs: &Inputs, doc: &mut Value) -> Basis {
+    let b = super::coupled::basis(worker, &inputs.run);
+    match &b {
+        Basis::Coupled { .. } => {
+            doc["basis"] = json!("coupled");
+            doc["basis_reason"] = Value::Null;
+        }
+        Basis::PadCurve { reason } => {
+            doc["basis"] = json!("pad_curve");
+            doc["basis_reason"] = json!(reason);
+        }
+    }
+    b
 }
 
 /// What the station keeps of FlightForge's refine result.
@@ -469,12 +495,18 @@ pub(crate) fn run_manual(
         &progress,
         Step::stage("Sending the motor to FlightForge", 0.05),
     );
-    let motor_blob = match put_blob(&worker, &format!("{id}-motor"), inputs.motor_csv.as_bytes()) {
-        Ok(b) => b,
-        Err(p) => {
-            sim_progress::end(&progress, TaskState::Failed, Some(p.text), None);
-            return;
+    let basis = super::coupled::basis(&worker, &inputs.run);
+    let motor_blob = match &basis {
+        Basis::PadCurve { .. } => {
+            match put_blob(&worker, &format!("{id}-motor"), inputs.motor_csv.as_bytes()) {
+                Ok(b) => Some(b),
+                Err(p) => {
+                    sim_progress::end(&progress, TaskState::Failed, Some(p.text), None);
+                    return;
+                }
+            }
         }
+        Basis::Coupled { .. } => None,
     };
     let mut vehicle = inputs.vehicle.clone();
     if let Some(c) = values.0 {
@@ -492,7 +524,8 @@ pub(crate) fn run_manual(
         &state,
         &worker,
         &progress,
-        &motor_blob,
+        &basis,
+        motor_blob.as_deref(),
         &inputs,
         &vehicle,
         &label,
@@ -508,6 +541,11 @@ pub(crate) fn run_manual(
                 );
                 return;
             };
+            cmp["basis"] = json!(if matches!(basis, Basis::Coupled { .. }) {
+                "coupled"
+            } else {
+                "pad_curve"
+            });
             cmp["cd_scale"] = vehicle["cd_scale"].clone();
             cmp["dry_mass_kg"] = vehicle["dry_mass_kg"].clone();
             cmp["at_ms"] = json!(now_ms());

@@ -11,7 +11,8 @@ or copies its files, models or data.
    with `{DATA}` replaced by the FlightForge data folder, `SEDS_FLIGHTFORGE_DATA_DIR`).
 2. The station starts it when a feature first needs it, and again after it
    exited. Closing its input stops it.
-3. `system.hello` with profile `station` and API 1.6 or newer. The answer's
+3. `system.hello` with profile `station` and API 1.6 or newer (versions are
+   compared as numbers: 1.10 is newer than 1.9). The answer's
    `api` and `capabilities` decide which features are on.
 
 `GET /api/flightforge/worker` (view data) shows the worker, its API and each
@@ -24,6 +25,8 @@ the rest of the Simulator works as before.
 | `progress`: FlightForge task progress in `/api/sim/progress` | API 1.6, `tasks` | `task.watch` (events), `task.get` |
 | `refine`: fit the simple flight model to a recording | API 1.8, `tasks`, `flight_simple`, `flight_refine` | `blob.put`, `flight.submit` (model `simple`), `flights.refine`, `task.watch`, `task.get`, `task.cancel` |
 | `manual_refine`: fly chosen drag and mass values | API 1.8, `tasks`, `flight_simple` | `blob.put`, `flight.submit`, `task.watch`, `task.get`, `task.cancel` |
+| `manual_motor_refine`: burn a motor with chosen factors | API 1.9, `tasks`, `fires`, `adapt` | `fires.adapt` with `values`, `task.watch`, `task.get`, `task.cancel` |
+| `coupled_flight`: burn the motor in flight | API 1.10, `tasks`, `flight_simple`, `coupled_flight` | `flight.submit` with `motor`, `inputs`, `nozzle_flow` |
 
 Those, `system.hello` and `system.allow` are the only calls the station
 makes. Nothing is relayed from the app to the worker.
@@ -74,3 +77,46 @@ labelled `refined` (`<data>/flightforge_refine/refined.json`); `DELETE`
 clears them. The station reads them through
 `flightforge_worker::refine::refined_values` for the live prediction; nothing
 puts them into the planner, a plan or the fill targets by itself.
+
+## Flights in FlightForge (coupled)
+
+`POST /api/flightforge/flights {run_id, nozzle_flow?}` (send commands) flies a
+finished flight run through FlightForge with the planner's vehicle and rail.
+How the motor burns (`basis`):
+
+- `coupled`: the worker has `coupled_flight` (API 1.10) and the run's motor
+  is a FlightForge motor package. The station sends the package and the
+  run's inputs (fill as `oxidizer_mass_kg`, supercharge as `nitrogen_to_psig`,
+  tank temperature as `tank_temperature_c`), no motor file: FlightForge burns
+  the motor in the air of the heights it flies through and repeats until the
+  apogee moves less than its tolerance. No static-fire run is needed.
+  `nozzle_flow` is `attached` (FlightForge's default) or `separated`.
+- `pad_curve`: an older worker, or a run with the built-in motor. The run's
+  thrust curve (burnt at the pad's pressure) is uploaded and flown, and
+  `basis_reason` says why, for the app to show.
+
+The record keeps `result {basis, basis_reason, apogee_m, coupled {passes,
+converged, model, last_change_m, tolerance_m, nozzle_flow, tries},
+impulse_ns, pad_impulse_ns, impulse_gain_ns, impulse_gain_percent,
+peak_thrust_n, pad_peak_thrust_n, curves, track, model, warnings}`; the
+impulse and coupling fields are null for `pad_curve`. Curves and track are
+thinned to 300 points. Records are in `<data>/flightforge_flights/`.
+
+The Refine page's flights use the same basis: with a coupled worker and a
+FlightForge motor, the run's motor burns in flight there too, and the refine
+record says which (`basis`, `basis_reason`).
+
+## Motor by hand
+
+`POST /api/flightforge/motor_refines {motor, values, fire?}` (send commands)
+burns one of the motors the station's FlightForge offers once with its own
+values and once with the typed factors (`fires.adapt` with `values`, API 1.9),
+against the newest accepted fire FlightForge holds for it, or `fire`. The
+factors are FlightForge's: `injector_cd`, `cstar_efficiency`,
+`regression_scale`, `vapor_cd_area_mm2`, each a number above 0; nothing is
+fitted. `GET /api/flightforge/motor_refines` lists the factors with labels,
+the motors offered and the records; the result keeps FlightForge's
+`comparison` (measured, before, after), `factors`, `run_inputs`, `conditions`,
+`warnings` and thinned `curves`. Nothing uses the values by itself: they are
+a comparison, not a change to the motor, a run or the station.
+

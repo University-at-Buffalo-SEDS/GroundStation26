@@ -54,7 +54,13 @@ pub(crate) fn fake(
                 }
                 "flight.submit" => {
                     let scale = p["vehicle"]["cd_scale"].as_f64().unwrap_or(1.0);
-                    tasks.insert(task.clone(), format!("flight:{scale}"));
+                    // A motor package (API 1.10) is burnt in flight; a motor file is not.
+                    let coupled = if p["motor"].is_string() { "c" } else { "" };
+                    tasks.insert(task.clone(), format!("flight{coupled}:{scale}"));
+                    json!({"task": task, "state": "queued"})
+                }
+                "fires.adapt" => {
+                    tasks.insert(task.clone(), "adapt".into());
                     json!({"task": task, "state": "queued"})
                 }
                 "flights.refine" => {
@@ -69,12 +75,32 @@ pub(crate) fn fake(
                 }
                 "task.get" => {
                     let kind = tasks.get(&task).cloned().unwrap_or_default();
-                    let result = if let Some(scale) = kind.strip_prefix("flight:") {
+                    let result = if let Some((coupled, scale)) =
+                        kind.strip_prefix("flight").and_then(|k| k.split_once(':'))
+                    {
                         // A lower drag (cd_scale) climbs a little higher.
                         let s = 1.0 + (1.0 - scale.parse::<f64>().unwrap()) * 0.1;
                         let t: Vec<f64> = (0..400).map(|i| i as f64 * 0.1).collect();
                         let h: Vec<f64> = t.iter().map(|t| climb(*t, s)).collect();
-                        json!({"flight": {"track": {"time_s": t, "altitude_agl_m": h}}, "model": "simple", "warnings": []})
+                        let mut r = json!({"flight": {"track": {"time_s": t, "altitude_agl_m": h}}, "model": "simple", "warnings": []});
+                        if coupled == "c" {
+                            r["coupled"] = json!({"passes": 3, "converged": true, "model": "simple", "most_passes": 5, "tolerance_m": 0.5,
+                                "last_change_m": 0.2, "nozzle_flow": "attached", "pad_pressure_pa": 90000.0,
+                                "tries": [{"pass": 1, "apogee_agl_m": 1800.0, "impulse_ns": 5000.0, "peak_thrust_n": 1200.0, "max_velocity_m_s": 200.0}]});
+                            r["impulse_ns"] = json!(5040.0);
+                            r["pad_impulse_ns"] = json!(5000.0);
+                            r["impulse_gain_ns"] = json!(40.0);
+                            r["impulse_gain_percent"] = json!(0.8);
+                            r["peak_thrust_n"] = json!(1210.0);
+                            r["pad_peak_thrust_n"] = json!(1200.0);
+                            r["curves"] = json!({"time_s": [0.0, 1.0, 2.0], "flight_thrust_n": [0.0, 1210.0, 0.0], "pad_thrust_n": [0.0, 1200.0, 0.0]});
+                        }
+                        r
+                    } else if kind == "adapt" {
+                        json!({"by_hand": true, "factors": {"cstar_efficiency": {"value": 0.9, "sigma": null}},
+                               "comparison": {"measured": {"impulse_ns": 5000.0}, "before": {"impulse_ns": 5300.0}, "after": {"impulse_ns": 5050.0}},
+                               "curves": {"time_s": [0.0, 1.0], "measured_n": [0.0, 1000.0]}, "run_inputs": {"cstar_efficiency": 0.9},
+                               "conditions": {}, "warnings": []})
                     } else {
                         json!({"fitted": {"cd_scale": {"value": 1.12, "sigma": 0.03, "start": 1.0, "at_limit": false}},
                                "correlation": null,
@@ -116,6 +142,9 @@ const ALL: &[&str] = &[
     "flight_track",
     "flight_simple",
     "flight_refine",
+    "fires",
+    "adapt",
+    "coupled_flight",
 ];
 
 #[test]
@@ -190,6 +219,7 @@ fn inputs() -> Inputs {
         measured,
         vehicle: json!({"dry_mass_kg": 20.0, "diameter_m": 0.1, "cd_scale": 1.0}),
         rail: json!({"length_m": 6.0, "angle_deg": 2.0, "azimuth_deg": 0.0}),
+        run: json!({"id": "sim-1"}),
     }
 }
 
@@ -352,5 +382,199 @@ fn stages_read_as_words() {
     assert_eq!(
         task_id("Refine 1!").len(),
         "t-gs-".len() + 13 + 1 + "refine1".len()
+    );
+}
+
+/// A run whose motor is a FlightForge package (invented names and values).
+fn ff_run() -> Value {
+    json!({"id": "sim-2", "name": "Run B", "kind": "flight", "status": "done",
+           "motor_provider": {"provider": "flightforge", "motor_file": {"name": "test-motor"}},
+           "plan": {"inputs": {"fill_kg": 6.5, "supercharge_psi": 700.0}},
+           "request": {"tank_temp_c": 18.0},
+           "result": {"series": {"t_s": [0.0, 0.5, 4.0, 4.5], "thrust_n": [0.0, 1000.0, 1000.0, 0.0]}}})
+}
+
+#[test]
+fn coupled_flight_and_motor_by_hand_need_their_worker_versions() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // "1.10" is newer than "1.9": compared as numbers, not text.
+    let w = connected(fake("1.10", ALL).0).unwrap();
+    assert_eq!(w.hello.version(), Some((1, 10)));
+    for id in ["coupled_flight", "manual_motor_refine", "refine"] {
+        let f = FEATURES.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(w.hello.missing(f), None, "{id}");
+    }
+    let old = connected(fake("1.9", ALL).0).unwrap();
+    let coupled = FEATURES.iter().find(|f| f.id == "coupled_flight").unwrap();
+    assert!(old.hello.missing(coupled).unwrap().contains("1.10"));
+    let by_hand = FEATURES
+        .iter()
+        .find(|f| f.id == "manual_motor_refine")
+        .unwrap();
+    assert_eq!(old.hello.missing(by_hand), None);
+    let older = connected(fake("1.8", ALL).0).unwrap();
+    assert!(older.hello.missing(by_hand).unwrap().contains("1.9"));
+
+    // The run's package burns in flight on 1.10; an older worker flies the pad curve and says why.
+    match coupled::basis(&w, &ff_run()) {
+        coupled::Basis::Coupled { motor, inputs } => {
+            assert_eq!(motor, "test-motor");
+            assert_eq!(
+                inputs,
+                json!({"oxidizer_mass_kg": 6.5, "nitrogen_to_psig": 700.0, "tank_temperature_c": 18.0})
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    match coupled::basis(&old, &ff_run()) {
+        coupled::Basis::PadCurve { reason } => assert!(
+            reason.contains("pad thrust curve") && reason.contains("1.10"),
+            "{reason}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    let mut builtin = ff_run();
+    builtin["motor_provider"] = json!({"provider": "built-in"});
+    match coupled::basis(&w, &builtin) {
+        coupled::Basis::PadCurve { reason } => {
+            assert!(reason.contains("not a FlightForge motor package"))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(coupled::checked_values(&json!({"cstar_efficiency": 0.92})).is_ok());
+    assert!(coupled::checked_values(&json!({"throat_mm": 30.0})).is_err());
+    assert!(coupled::checked_values(&json!({"injector_cd": 0.0})).is_err());
+    assert!(coupled::checked_values(&json!({})).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coupled_flight_needs_no_pad_curve_and_keeps_both_impulses() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let state = crate::contract_fixtures::station(&root.0).await;
+    let (conn, calls) = fake("1.10", ALL);
+    let worker = Arc::new(connected(conn).unwrap());
+    let dir = coupled::flights_dir(&state);
+    let doc = json!({"id": "ffflight-1", "run_id": "sim-2", "run_name": "Run B", "created_ms": 1, "state": "running"});
+    coupled::save(&dir, &doc).unwrap();
+    live::start(
+        &progress_id("ffflight-1"),
+        live::Source::Flightforge,
+        "coupled_flight",
+        "Fly Run B",
+        None,
+        None,
+    );
+    let craft = (
+        json!({"dry_mass_kg": 20.0, "diameter_m": 0.1, "cd_scale": 1.0}),
+        json!({"length_m": 6.0, "angle_deg": 2.0, "azimuth_deg": 0.0}),
+    );
+    let (st, w) = (state.clone(), worker.clone());
+    tokio::task::spawn_blocking(move || {
+        coupled::run_flight(st, w, doc, ff_run(), Some("attached".into()), craft)
+    })
+    .await
+    .unwrap();
+    let saved = coupled::load(&dir, "ffflight-1").unwrap();
+    assert_eq!(saved["state"], "finished", "{saved}");
+    let r = &saved["result"];
+    assert_eq!(r["basis"], "coupled");
+    assert_eq!(r["coupled"]["converged"], true);
+    assert_eq!(r["coupled"]["passes"], 3);
+    assert_eq!(r["impulse_ns"], json!(5040.0));
+    assert_eq!(r["pad_impulse_ns"], json!(5000.0));
+    assert_eq!(r["impulse_gain_percent"], json!(0.8));
+    assert!(r["apogee_m"].as_f64().unwrap() > 100.0);
+    let calls = calls.lock().unwrap().clone();
+    let submit = calls
+        .iter()
+        .find(|c| c["method"] == "flight.submit")
+        .unwrap();
+    assert_eq!(submit["params"]["motor"], "test-motor");
+    assert_eq!(submit["params"]["nozzle_flow"], "attached");
+    assert!(submit["params"].get("motor_file").is_none(), "no pad curve");
+    assert!(
+        !calls.iter().any(|c| c["method"] == "blob.put"),
+        "nothing to upload"
+    );
+    let ended = live::snapshot()
+        .tasks
+        .into_iter()
+        .find(|t| t.id == progress_id("ffflight-1"))
+        .unwrap();
+    assert_eq!(ended.result.map(|r| r.kind), Some("ff_flight"));
+
+    // An older worker flies the run's pad curve, uploaded as a motor file, and says so.
+    let (conn, calls) = fake("1.8", ALL);
+    let old = Arc::new(connected(conn).unwrap());
+    let doc = json!({"id": "ffflight-2", "run_id": "sim-2", "run_name": "Run B", "created_ms": 2, "state": "running"});
+    coupled::save(&dir, &doc).unwrap();
+    live::start(
+        &progress_id("ffflight-2"),
+        live::Source::Flightforge,
+        "coupled_flight",
+        "Fly Run B",
+        None,
+        None,
+    );
+    let craft = (json!({"dry_mass_kg": 20.0}), json!({"length_m": 6.0}));
+    let st = state.clone();
+    tokio::task::spawn_blocking(move || coupled::run_flight(st, old, doc, ff_run(), None, craft))
+        .await
+        .unwrap();
+    let saved = coupled::load(&dir, "ffflight-2").unwrap();
+    assert_eq!(saved["result"]["basis"], "pad_curve");
+    assert!(
+        saved["result"]["basis_reason"]
+            .as_str()
+            .unwrap()
+            .contains("1.10")
+    );
+    assert!(saved["result"]["coupled"].is_null());
+    let calls = calls.lock().unwrap().clone();
+    let submit = calls
+        .iter()
+        .find(|c| c["method"] == "flight.submit")
+        .unwrap();
+    assert_eq!(submit["params"]["motor_file"]["name"], "motor.csv");
+    assert!(submit["params"].get("motor").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_motor_burnt_by_hand_passes_only_the_typed_factors() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let state = crate::contract_fixtures::station(&root.0).await;
+    let (conn, calls) = fake("1.9", ALL);
+    let worker = Arc::new(connected(conn).unwrap());
+    let dir = coupled::motor_dir(&state);
+    let doc = json!({"id": "motorfit-1", "motor": "test-motor", "values": {"cstar_efficiency": 0.9}, "created_ms": 1, "state": "running"});
+    coupled::save(&dir, &doc).unwrap();
+    live::start(
+        &progress_id("motorfit-1"),
+        live::Source::Flightforge,
+        "manual_motor_refine",
+        "Burn",
+        None,
+        None,
+    );
+    let st = state.clone();
+    tokio::task::spawn_blocking(move || coupled::run_motor(st, worker, doc))
+        .await
+        .unwrap();
+    let saved = coupled::load(&dir, "motorfit-1").unwrap();
+    assert_eq!(saved["state"], "finished", "{saved}");
+    assert_eq!(saved["result"]["by_hand"], true);
+    assert_eq!(
+        saved["result"]["run_inputs"]["cstar_efficiency"],
+        json!(0.9)
+    );
+    let calls = calls.lock().unwrap().clone();
+    let adapt = calls.iter().find(|c| c["method"] == "fires.adapt").unwrap();
+    assert_eq!(adapt["params"]["values"], json!({"cstar_efficiency": 0.9}));
+    assert_eq!(adapt["params"]["motor"], "test-motor");
+    assert!(
+        adapt["params"].get("factors").is_none(),
+        "nothing is fitted"
     );
 }

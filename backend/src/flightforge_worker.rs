@@ -3,8 +3,9 @@
 //! FlightForge stays a separate program: the station starts the worker that
 //! `flightforge station` `describe` names (its `worker.arguments`), checks it
 //! with `system.hello`, and passes on only the calls its own features need:
-//! `blob.put`, `flight.submit`, `flights.refine`, `task.watch`, `task.get`
-//! and `task.cancel`. Each feature records the worker API it needs; an older
+//! `blob.put`, `flight.submit` (coupled with a motor package from API 1.10),
+//! `flights.refine`, `fires.adapt` (by hand, API 1.9), `task.watch`,
+//! `task.get` and `task.cancel`. Each feature records the worker API it needs; an older
 //! worker leaves that feature off with the reason. Task progress goes to the
 //! station's simulation progress (`/api/sim/progress`, id `ff:<task>`).
 //!
@@ -12,6 +13,7 @@
 //! every few seconds while a task runs, with one core when the station is
 //! at Startup, Idle or Landed (or its data is simulated) and none otherwise,
 //! so a computation never competes with a fill, a launch or a flight.
+pub(crate) mod coupled;
 pub(crate) mod refine;
 mod routes;
 pub(crate) mod rpc;
@@ -62,6 +64,18 @@ pub(crate) const FEATURES: &[Feature] = &[
         label: "Fly chosen drag and mass values",
         needs_minor: 8,
         needs_capabilities: &["tasks", "flight_simple"],
+    },
+    Feature {
+        id: "manual_motor_refine",
+        label: "Burn the motor with chosen factors",
+        needs_minor: 9,
+        needs_capabilities: &["tasks", "fires", "adapt"],
+    },
+    Feature {
+        id: "coupled_flight",
+        label: "Burn the motor in flight (thrust with the air pressure along the climb)",
+        needs_minor: 10,
+        needs_capabilities: &["tasks", "flight_simple", "coupled_flight"],
     },
 ];
 
