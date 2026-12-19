@@ -619,6 +619,7 @@ const RECORDING: &[Spec] = &[
         details: &[
             "Launch: from {recording.launch_pre_roll_s} s before Launch until Landed, Recovery, Aborted or Idle, plus {recording.launch_post_roll_s} s.",
             "A launch with no flight state (no Flight Computer, and in HITL no station FLIGHT_STATE Launch) is captured from the countdown start instead, until the T-clock reset, an abort, or 5 minutes after T0. Recording only: the clock, launch and abort are unchanged.",
+            "A HITL run is captured from the accepted Launch press at once, with the same pre-roll; the countdown, T+ and any flight state join that capture, which then ends as a countdown-opened one does (or when the launch is reset before any countdown). Recording only.",
             "While a capture is pending, the rolling store keeps the segments it needs.",
             "Only an administrator can delete a capture; each deletion is logged with the name.",
             "Board SD launch files (FC and DAQ) follow the launch capture: downloaded DAQ files and any imported FC or DAQ launch file are matched by their network-UTC rows and saved unchanged in the capture's board_sd folder, with the minute before launch cut from the board's ordinary file when the station has it.",
@@ -627,6 +628,7 @@ const RECORDING: &[Spec] = &[
         enforced_in: &[
             "backend/src/recording_store.rs:observe_flight_state",
             "backend/src/recording_store.rs:observe_launch_clock",
+            "backend/src/recording_store.rs:observe_launch_press",
             "backend/src/recording_store.rs:observe_sequence",
             "backend/src/recording_store.rs:materialize",
         ],

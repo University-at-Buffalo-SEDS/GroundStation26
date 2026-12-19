@@ -327,6 +327,40 @@ impl Store {
             .any(|c| c.kind == kind && c.key == key && c.event_end_ms.is_none())
     }
 
+    /// Adds each field of `fields` the open capture `(kind, key)` does not
+    /// have yet to its `details` (kept fields are never replaced). Returns
+    /// true when one was added.
+    pub(crate) fn add_open_details(
+        &self,
+        kind: EventKind,
+        key: &str,
+        fields: serde_json::Value,
+    ) -> bool {
+        let serde_json::Value::Object(fields) = fields else {
+            return false;
+        };
+        let mut inner = self.inner.lock().unwrap();
+        let Some(details) = inner
+            .captures
+            .iter_mut()
+            .find(|c| c.kind == kind && c.key == key && c.event_end_ms.is_none())
+            .and_then(|c| c.details.as_object_mut())
+        else {
+            return false;
+        };
+        let mut added = false;
+        for (name, value) in fields {
+            if !details.contains_key(&name) {
+                details.insert(name, value);
+                added = true;
+            }
+        }
+        if added {
+            inner.dirty = true;
+        }
+        added
+    }
+
     /// `details.trigger` of the open capture `(kind, key)`.
     pub(crate) fn open_trigger(&self, kind: EventKind, key: &str) -> Option<String> {
         self.inner

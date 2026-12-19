@@ -684,3 +684,139 @@ async fn a_countdown_left_at_t_minus_past_t0_still_ends_its_capture() {
     assert_eq!(flight_capture(&state_late).serial, c.serial);
     assert_eq!(flight_capture(&state_late).result, c.result);
 }
+/// The accepted Launch press as the send path reports it (after the send).
+fn press_launch(state: &AppState) {
+    state.set_launch_indicator_latched(true);
+    observe_launch_press(state);
+}
+#[tokio::test]
+async fn a_hitl_launch_press_opens_the_run_capture_at_once_and_the_countdown_joins_it() {
+    use crate::types::FlightState as F;
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    // With and without an FC on the network: before, an FC heard at T- left
+    // the capture to its flight state, and nothing opened at the press.
+    for fc_heard in [false, true] {
+        let state = crate::state::tests::test_app_state().await;
+        state.recording_store.enable_rolling();
+        if fc_heard {
+            mark_flight_computer_heard(&state);
+        }
+        press_launch(&state);
+        assert_eq!(
+            state.launch_clock_snapshot().kind,
+            crate::telemetry_db::LaunchClockKind::Idle,
+            "recording only: the press itself leaves the clock alone"
+        );
+        let c = flight_capture(&state);
+        assert_eq!(c.kind, EventKind::Hitl);
+        assert!(c.event_end_ms.is_none());
+        assert_eq!(c.details["trigger"], LAUNCH_PRESS_TRIGGER);
+        assert!(c.details.get("launch_clock").is_none());
+        // The usual pre-roll, post-roll and maximum: the lead-up is in it.
+        let policy = Settings::default().policy(EventKind::Hitl);
+        assert_eq!(
+            c.event_start_ms - c.window_start_ms,
+            i64::from(policy.pre_roll_s) * 1000
+        );
+        assert_eq!(c.post_roll_ms, i64::from(policy.post_roll_s) * 1000);
+        // Board SD files and the burn report follow it like any HITL capture.
+        let open = crate::board_upload::open_captures(&state);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].kind, EventKind::Hitl);
+        assert_eq!(open[0].window_start_ms, c.window_start_ms);
+        // A second press (or a repeated report) opens nothing more.
+        press_launch(&state);
+        assert_eq!(flight_capture(&state).serial, c.serial);
+        // The countdown, T+ and the FC's flight states join it.
+        start_countdown(&state);
+        let joined = flight_capture(&state);
+        assert_eq!(joined.serial, c.serial, "fc_heard={fc_heard}");
+        assert_eq!(joined.details["trigger"], LAUNCH_PRESS_TRIGGER);
+        let clock = state.launch_clock_snapshot();
+        assert_eq!(
+            joined.details["launch_clock_t0_ms"],
+            serde_json::json!(crate::telemetry_task::launch_clock_t0_ms(&clock)),
+            "the countdown's T0 is kept with it"
+        );
+        observe_flight_state(&state, F::Launch as i64);
+        observe_flight_state(&state, F::InFlight as i64);
+        ignite(&state);
+        assert_eq!(flight_capture(&state).serial, c.serial);
+        assert_eq!(state.recording_store.captures().len(), 1);
+        // No flight state to return to idle: a stray Idle row keeps it.
+        observe_flight_state(&state, F::Idle as i64);
+        resume_launch_clock_capture(&state);
+        assert!(state.recording_store.is_open(EventKind::Hitl, FLIGHT_KEY));
+        // The T-clock reset ends it; it is saved.
+        state.reset_launch_clock();
+        let c = flight_capture(&state);
+        assert_eq!(c.result.as_deref(), Some("Launch clock reset"));
+        assert!(c.post_roll_ms > 0);
+    }
+}
+#[tokio::test]
+async fn a_hitl_press_capture_waits_for_the_countdown_until_the_launch_is_reset() {
+    use crate::types::FlightState as F;
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    press_launch(&state);
+    // The Valve Board has not started its sequence yet: the idle clock and
+    // Idle rows keep it open.
+    observe_flight_state(&state, F::Idle as i64);
+    resume_launch_clock_capture(&state);
+    assert!(state.recording_store.is_open(EventKind::Hitl, FLIGHT_KEY));
+    // Reset all boards clears the launch latch (the clock was never started).
+    state.reset_launch_clock();
+    resume_launch_clock_capture(&state);
+    assert!(state.recording_store.is_open(EventKind::Hitl, FLIGHT_KEY));
+    state.set_launch_indicator_latched(false);
+    resume_launch_clock_capture(&state);
+    let c = flight_capture(&state);
+    assert_eq!(
+        c.result.as_deref(),
+        Some("Launch reset before the countdown started")
+    );
+    assert!(c.post_roll_ms > 0, "saved, never discarded");
+    // An Abort ends a press capture like any launch capture.
+    let state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    press_launch(&state);
+    observe_flight_state(&state, F::Aborted as i64);
+    assert_eq!(flight_capture(&state).result.as_deref(), Some("Aborted"));
+}
+#[tokio::test]
+async fn a_hitl_press_joins_a_capture_already_open_and_other_modes_ignore_the_press() {
+    use crate::types::FlightState as F;
+    {
+        let _mode =
+            crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+        let state = crate::state::tests::test_app_state().await;
+        state.recording_store.enable_rolling();
+        observe_flight_state(&state, F::Launch as i64);
+        let c = flight_capture(&state);
+        press_launch(&state);
+        let after = flight_capture(&state);
+        assert_eq!(after.serial, c.serial, "no second capture");
+        assert_eq!(after.details, c.details, "the open capture is left as it was");
+    }
+    for mode in [
+        crate::station_mode::Mode::TestFire,
+        crate::station_mode::Mode::Normal,
+    ] {
+        let _mode = crate::runtime_mode::test_support::thread_mode(mode);
+        let state = crate::state::tests::test_app_state().await;
+        state.recording_store.enable_rolling();
+        press_launch(&state);
+        assert!(
+            state.recording_store.captures().is_empty(),
+            "{mode:?}: the press opens nothing; the flight state or countdown does, as before"
+        );
+        start_countdown(&state);
+        assert_eq!(
+            flight_capture(&state).details["trigger"],
+            LAUNCH_CLOCK_TRIGGER,
+            "{mode:?}"
+        );
+    }
+}

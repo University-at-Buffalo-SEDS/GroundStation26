@@ -883,6 +883,9 @@ enum Ending {
     StuckAtTMinusThenReset,
     /// Stays T- and nobody resets it: the capture task ends it after T0.
     StuckAtTMinusNeverReset,
+    /// HITL: the accepted Launch press opens the capture, the countdown joins
+    /// it, stays T- (no Valve Board pilot report) and ResetTClock ends it.
+    PressedThenReset,
 }
 
 /// The 2026-12 end-to-end test: a test fire (or HITL run) with no Flight
@@ -901,6 +904,7 @@ async fn a_launch_with_no_fc_captures_its_launch_and_the_htfp_file_attaches() {
         ),
         (Mode::Hitl, EventKind::Hitl, Ending::StuckAtTMinusThenReset),
         (Mode::Hitl, EventKind::Hitl, Ending::StuckAtTMinusNeverReset),
+        (Mode::Hitl, EventKind::Hitl, Ending::PressedThenReset),
     ] {
         launch_with_no_fc(mode, kind, ending).await;
     }
@@ -921,6 +925,14 @@ async fn launch_with_no_fc(mode: crate::station_mode::Mode, kind: EventKind, end
         }
         _ => now - 20_000,
     };
+    if matches!(ending, Ending::PressedThenReset) {
+        crate::recording_store::observe_launch_press(&state);
+        assert_eq!(
+            open_captures(&state).len(),
+            1,
+            "{what}: the press opened it"
+        );
+    }
     state.set_launch_clock(crate::state::launch_countdown_clock(
         t0 - crate::state::LAUNCH_COUNTDOWN_DURATION_MS,
     ));
@@ -945,7 +957,7 @@ async fn launch_with_no_fc(mode: crate::station_mode::Mode, kind: EventKind, end
             });
             state.reset_launch_clock();
         }
-        Ending::StuckAtTMinusThenReset => {
+        Ending::StuckAtTMinusThenReset | Ending::PressedThenReset => {
             crate::recording_store::resume_launch_clock_capture(&state);
             assert_eq!(state.launch_clock_snapshot().kind, LaunchClockKind::TMinus);
             assert!(
@@ -995,7 +1007,17 @@ async fn launch_with_no_fc(mode: crate::station_mode::Mode, kind: EventKind, end
     );
     let m = read_manifest(&saved.folder).unwrap();
     assert_eq!(m.event_type, kind);
-    assert_eq!(m.details["trigger"], "launch_clock");
+    let trigger = match ending {
+        Ending::PressedThenReset => "launch_press",
+        _ => "launch_clock",
+    };
+    assert_eq!(m.details["trigger"], trigger, "{what}");
+    assert!(m.details["launch_clock_t0_ms"].is_i64(), "{what}");
+    // Saved where the burn report looks for flight captures.
+    assert_eq!(
+        saved.folder.parent().unwrap(),
+        crate::recording_store::events_dir(&root).join(kind.id())
+    );
     assert_eq!(m.board_sd.len(), 1, "{what}");
     assert_eq!(m.board_sd[0].board, "HTFP");
     assert_eq!(m.board_sd[0].matched_by, "utc_window");

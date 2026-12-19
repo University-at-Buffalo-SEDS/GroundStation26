@@ -122,6 +122,9 @@ pub(super) async fn send_local_ground_station_launch(
     state.set_launch_indicator_latched(true);
     sequences::refresh_action_policy_now(&state);
     state.broadcast_action_policy_snapshot();
+    // Recording only, after the Launch was accepted and sent: a HITL run is
+    // captured from the press (the countdown below joins it).
+    crate::recording_store::observe_launch_press(&state);
     start_hitl_launch_clock_without_valve_board(&state);
     gs_debug_println!(
         "Ground-station launch sequence command sent; waiting for valve-board clock start"
@@ -334,6 +337,9 @@ pub(super) async fn send_flight_computer_launch(
             crate::auto_zero::launch(&state);
         }
         state.set_launch_indicator_latched(true);
+        // Recording only, after the Launch was accepted and sent: a HITL run
+        // is captured from the press (the countdown below joins it).
+        crate::recording_store::observe_launch_press(&state);
         start_hitl_launch_clock_without_valve_board(&state);
         sequences::refresh_action_policy_now(&state);
         state.broadcast_action_policy_snapshot();

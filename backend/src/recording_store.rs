@@ -569,10 +569,11 @@ pub(crate) fn observe_flight_state(state: &AppState, code: i64) {
         } else if code == F::Aborted as i64 {
             Some("Aborted")
         } else if (code == F::Idle as i64 || code == F::Startup as i64)
-            && !opened_by_launch_clock(state, kind)
+            && !opened_by_station(state, kind)
         {
-            // A capture the launch clock opened has no flight state to return
-            // to idle: it ends when the clock is reset (`observe_launch_clock`).
+            // A capture the launch clock or the HITL Launch press opened has no
+            // flight state to return to idle: it ends when the clock is reset
+            // (`observe_launch_clock`, `resume_launch_clock_capture`).
             Some("Station returned to idle")
         } else {
             None
@@ -593,6 +594,8 @@ pub(crate) fn observe_flight_state(state: &AppState, code: i64) {
 
 /// `details.trigger` of a launch capture the station's launch clock opened.
 pub(crate) const LAUNCH_CLOCK_TRIGGER: &str = "launch_clock";
+/// `details.trigger` of a HITL run capture the accepted Launch press opened.
+pub(crate) const LAUNCH_PRESS_TRIGGER: &str = "launch_press";
 
 /// The launch (or HITL run) capture still recording, if any.
 fn open_flight_capture(state: &AppState) -> Option<EventKind> {
@@ -601,12 +604,54 @@ fn open_flight_capture(state: &AppState) -> Option<EventKind> {
         .find(|k| state.recording_store.is_open(*k, FLIGHT_KEY))
 }
 
-fn opened_by_launch_clock(state: &AppState, kind: EventKind) -> bool {
-    state
-        .recording_store
-        .open_trigger(kind, FLIGHT_KEY)
-        .as_deref()
-        == Some(LAUNCH_CLOCK_TRIGGER)
+/// The open flight capture was opened by the station (its launch clock or,
+/// in HITL, the Launch press), not by a flight state: Idle and Startup rows
+/// do not end it, the launch clock does.
+fn opened_by_station(state: &AppState, kind: EventKind) -> bool {
+    matches!(
+        state
+            .recording_store
+            .open_trigger(kind, FLIGHT_KEY)
+            .as_deref(),
+        Some(LAUNCH_CLOCK_TRIGGER | LAUNCH_PRESS_TRIGGER)
+    )
+}
+
+/// The station accepted Launch (its packets were taken; called after the send,
+/// never before it). Recording only: it opens a capture and changes nothing
+/// else, sends nothing.
+///
+/// HITL only: a HITL run publishes no station FLIGHT_STATE Launch, and its
+/// launch clock starts only when the Valve Board reports its sequence (at once
+/// only with no Valve Board), so without this a run could miss the press and
+/// the seconds after it, or have no capture at all when the Valve Board never
+/// starts. The press opens the HITL capture at once with the usual kind, key,
+/// pre-roll, post-roll and maximum, unless one is already open. The later
+/// countdown, T+ and any FC flight state find it open and join it; it then
+/// ends as a countdown-opened capture does (`observe_launch_clock`,
+/// `resume_launch_clock_capture`). Every other mode is unchanged.
+pub(crate) fn observe_launch_press(state: &AppState) {
+    if !crate::runtime_mode::is_hitl()
+        || !state.recording_store.rolling_enabled()
+        || open_flight_capture(state).is_some()
+    {
+        return;
+    }
+    let kind = EventKind::Hitl;
+    begin(
+        state,
+        BeginRequest {
+            kind,
+            key: FLIGHT_KEY,
+            label: kind.title(),
+            operator: None,
+            details: serde_json::json!({
+                "trigger": LAUNCH_PRESS_TRIGGER,
+                "launch_pressed_ms": crate::telemetry_task::get_current_timestamp_ms() as i64,
+                "apogee_plan": crate::apogee_planner::capture_details(state),
+            }),
+        },
+    );
 }
 
 /// The station already follows a flight state for this launch: its own
@@ -653,7 +698,8 @@ fn flight_computer_heard(state: &AppState) -> bool {
 /// otherwise have no launch capture. The countdown starting (T-, the station's
 /// Launch accepted) opens it then, with the same kind, key, pre-roll, post-roll
 /// and maximum as a flight-state one, unless:
-/// * a launch capture is already open (the flight state opened it), or
+/// * a launch capture is already open (the flight state or, in HITL, the
+///   Launch press opened it: the countdown joins it), or
 /// * the station already follows a flight state (`station_follows_flight_state`), or
 /// * before T0, the FC is on the network: it reports Launch itself. By T+
 ///   (ignition) an FC that still has not is no flight-state source either.
@@ -673,7 +719,7 @@ pub(crate) fn observe_launch_clock(
     }
     let open = open_flight_capture(state);
     if next.kind == K::Idle {
-        if let Some(kind) = open.filter(|k| opened_by_launch_clock(state, *k)) {
+        if let Some(kind) = open.filter(|k| opened_by_station(state, *k)) {
             // A countdown left at T- past T0 (no Valve Board pilot report to
             // move it to T+) was a launch, not a cancelled one.
             let before_t0 = previous.kind == K::TMinus
@@ -686,6 +732,25 @@ pub(crate) fn observe_launch_clock(
             };
             end(state, kind, FLIGHT_KEY, result);
         }
+        return;
+    }
+    if let Some(kind) = open.filter(|k| {
+        state
+            .recording_store
+            .open_trigger(*k, FLIGHT_KEY)
+            .as_deref()
+            == Some(LAUNCH_PRESS_TRIGGER)
+    }) {
+        // The countdown joins the capture the HITL Launch press opened; its
+        // first clock and T0 are kept with it, as a countdown-opened one has.
+        state.recording_store.add_open_details(
+            kind,
+            FLIGHT_KEY,
+            serde_json::json!({
+                "launch_clock": next,
+                "launch_clock_t0_ms": crate::telemetry_task::launch_clock_t0_ms(next),
+            }),
+        );
         return;
     }
     if open.is_some()
@@ -725,15 +790,42 @@ pub(crate) const LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS: i64 = 5 * 60_000;
 /// Once per second from the capture task, and after a restart: a capture the
 /// launch clock opened ends when the clock is idle (a reset while the station
 /// was down) or `LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS` after the clock's T0,
-/// whether it shows T- or T+.
+/// whether it shows T- or T+. One the HITL Launch press opened follows the
+/// same rules once its countdown runs; while the clock is still idle (the
+/// Valve Board has not started its sequence) it ends when the Launch is reset
+/// (the launch latch cleared, as Reset all boards does) or, if no countdown
+/// ever follows, `LAUNCH_COUNTDOWN_DURATION_MS + LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS`
+/// after the press.
 pub(crate) fn resume_launch_clock_capture(state: &AppState) {
-    let Some(kind) = open_flight_capture(state).filter(|k| opened_by_launch_clock(state, *k))
-    else {
+    let Some(kind) = open_flight_capture(state).filter(|k| opened_by_station(state, *k)) else {
         return;
     };
     let clock = state.launch_clock_snapshot();
     match crate::telemetry_task::launch_clock_t0_ms(&clock) {
-        None => end(state, kind, FLIGHT_KEY, "Launch clock reset"),
+        None => match pressed_awaiting_countdown(state, kind) {
+            Some(_) if !state.launch_indicator_latched() => end(
+                state,
+                kind,
+                FLIGHT_KEY,
+                "Launch reset before the countdown started",
+            ),
+            Some(pressed_ms)
+                if crate::telemetry_task::get_current_timestamp_ms() as i64
+                    >= pressed_ms.saturating_add(
+                        crate::state::LAUNCH_COUNTDOWN_DURATION_MS
+                            + LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS,
+                    ) =>
+            {
+                end(
+                    state,
+                    kind,
+                    FLIGHT_KEY,
+                    "No countdown followed the Launch press",
+                )
+            }
+            Some(_) => {}
+            None => end(state, kind, FLIGHT_KEY, "Launch clock reset"),
+        },
         Some(t0)
             if crate::telemetry_task::procedure_clock::timestamp_ms()
                 >= t0.saturating_add(LAUNCH_CLOCK_CAPTURE_AFTER_T0_MS) =>
@@ -747,6 +839,21 @@ pub(crate) fn resume_launch_clock_capture(state: &AppState) {
         }
         Some(_) => {}
     }
+}
+
+/// The start of an open capture the HITL Launch press opened whose launch
+/// clock never left idle (no `details.launch_clock` yet), if it is one.
+fn pressed_awaiting_countdown(state: &AppState, kind: EventKind) -> Option<i64> {
+    state
+        .recording_store
+        .captures()
+        .into_iter()
+        .find(|c| c.kind == kind && c.key == FLIGHT_KEY && c.event_end_ms.is_none())
+        .filter(|c| {
+            c.details.get("trigger").and_then(|t| t.as_str()) == Some(LAUNCH_PRESS_TRIGGER)
+                && c.details.get("launch_clock").is_none()
+        })
+        .map(|c| c.event_start_ms)
 }
 
 /// Copies the capture window out of the ring into its own folder. Segments

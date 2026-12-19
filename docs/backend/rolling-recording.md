@@ -66,7 +66,7 @@ without a manifest; it is removed at start-up and the capture is retried.
 
 | Event | Starts | Ends | Pre-roll | Post-roll | Max |
 | --- | --- | --- | --- | --- | --- |
-| launch (`hitl` in HITL mode) | FLIGHT_STATE Launch / in flight; with no flight state, the countdown (below) | Landed, Recovery, Aborted or Idle; countdown-opened: T-clock reset, Aborted, Landed, Recovery or T0 + 5 min | 10 min | 5 min | 2 h |
+| launch (`hitl` in HITL mode) | FLIGHT_STATE Launch / in flight; with no flight state, the countdown (below); in HITL, the accepted Launch press (below) | Landed, Recovery, Aborted or Idle; countdown- or press-opened: T-clock reset, Aborted, Landed, Recovery or T0 + 5 min (a press with no countdown: launch reset, or press + 10 s + 5 min) | 10 min (HITL 5 min) | 5 min (HITL 2 min) | 2 h |
 | abort | FLIGHT_STATE Aborted | leaving Aborted | 5 min | 5 min | 1 h |
 | fill, nitrogen_test, valve_self_test, turbocharge, cold_flow, igniter | a sequence run is accepted | its terminal result (passed, failed, cancelled, interrupted) | 2 min (valve self-test 1 min) | 2 min (cold flow 3 min) | 6 h fill, 2 h, 1 h |
 | ground_test | integrated ground test active | IGT exited | 2 min | 2 min | 8 h |
@@ -109,6 +109,37 @@ clock, Launch and Abort behave exactly as before):
   end.
 * After a restart a resumed countdown-opened capture ends at once if the
   clock is idle by then, else continues under the same rules.
+
+### HITL runs: captured from the Launch press
+
+A HITL run publishes no station FLIGHT_STATE Launch, and its launch clock
+starts only when the Valve Board reports its sequence started (at once only
+with no Valve Board on the network). So the HITL capture also opens on the
+press itself (`recording_store::observe_launch_press`, recording only: it is
+called after the Launch was accepted and its packets taken, and changes
+nothing in the Launch command, its interlocks, valve or Abort handling, and
+sends nothing):
+
+* **Opens** at the accepted Launch press (immediate or held behind the
+  loadcell zero, sent to the Valve Board alone or to the FC and Valve Board),
+  in HITL mode only, unless a launch capture is already open (then the press
+  joins it and leaves it as it was). FC on the network or not. Kind `hitl`,
+  key, pre-roll, post-roll and maximum as any HITL capture. Manifest
+  `details`: `"trigger": "launch_press"`, `launch_pressed_ms` and the applied
+  apogee plan.
+* **No duplicate.** The countdown, T+ and any FC FLIGHT_STATE find it open and
+  join it; the first clock and its T0 are added to its `details`
+  (`launch_clock`, `launch_clock_t0_ms`), as a countdown-opened capture has.
+* **Ends** as a countdown-opened capture once its countdown ran (T-clock reset,
+  Aborted, Landed, Recovery, T0 + 5 min). While the clock is still idle, Idle
+  and Startup rows keep it; it ends when the launch is reset (the launch latch
+  cleared, as Reset all boards does): "Launch reset before the countdown
+  started", or, if no countdown ever follows, 10 s + 5 min after the press:
+  "No countdown followed the Launch press". After a restart with the clock
+  idle it ends at once.
+* It is an ordinary `hitl` capture: board SD launch files, uploads and the
+  burn report attach to it exactly as to a countdown- or flight-state-opened
+  one. Every other station mode is unchanged: the press opens nothing there.
 
 Every value, and whether each event is captured automatically, is set by an
 administrator on the Recordings page (`PUT`/`POST /api/recordings/settings`).
