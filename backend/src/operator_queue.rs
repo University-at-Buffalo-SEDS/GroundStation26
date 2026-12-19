@@ -66,12 +66,12 @@ impl Control {
     pub(crate) fn fill_launch_active(&self) -> bool {
         self.fill_launch_activity() == Some(true)
     }
-    /// What the last Valve Board report said, however old: true when it named
-    /// an active fill/launch sequence (also after the report went stale).
     /// Whether the Valve Board has reported its fill/launch state at all.
     pub(crate) fn fill_launch_ever_reported(&self) -> bool {
         self.fill_launch_lease.load(Ordering::Acquire) != 0
     }
+    /// What the last Valve Board report said, however old: true when it named
+    /// an active fill/launch sequence (also after the report went stale).
     pub(crate) fn fill_launch_last_reported_active(&self) -> bool {
         self.fill_launch_lease.load(Ordering::Acquire) & 1 != 0
     }
@@ -80,10 +80,23 @@ impl Control {
     pub(crate) fn expire_active_fill_launch_report_for_test(&self) {
         self.fill_launch_lease.store(1, Ordering::Release);
     }
-    /// An old report that said no sequence was active (tests).
+    /// An old report that said no sequence was active (tests). The lease ends
+    /// at 1 ms, so this first lets the lease clock pass 1 ms: the report is
+    /// then expired whenever it is read, however soon after the state was made.
     #[cfg(test)]
     pub(crate) fn expire_inactive_fill_launch_report_for_test(&self) {
+        while self.fill_launch_clock.elapsed() < std::time::Duration::from_millis(2) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         self.fill_launch_lease.store(2, Ordering::Release);
+    }
+    /// A current report (lease 5 s from now) saying whether a sequence is
+    /// active (tests).
+    #[cfg(test)]
+    pub(crate) fn current_fill_launch_report_for_test(&self, active: bool) {
+        let now = u64::try_from(self.fill_launch_clock.elapsed().as_millis()).unwrap();
+        self.fill_launch_lease
+            .store(((now + 5000) << 1) | u64::from(active), Ordering::Release);
     }
     pub(crate) fn observe_fill_launch_active(
         &self,

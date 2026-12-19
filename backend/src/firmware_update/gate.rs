@@ -195,15 +195,51 @@ mod tests {
     #[tokio::test]
     async fn a_listed_valve_board_that_never_reported_is_unknown() {
         let state = idle_state().await;
-        let reason = ota_refusal_with(&state, true).expect("refused");
-        assert!(reason.contains("has not reported"), "{reason}");
+        assert!(!state.operator_queue.fill_launch_ever_reported());
+        assert_eq!(
+            ota_refusal_with(&state, true).as_deref(),
+            Some(
+                "the fill/launch sequence state is unknown (the Valve Board has not reported it since the station started)"
+            )
+        );
+        // Without a Valve Board in the address book there is nothing to wait for.
+        assert_eq!(ota_refusal_with(&state, false), None);
+    }
+
+    #[tokio::test]
+    async fn valve_board_fill_launch_reports_gate_ota() {
+        let state = idle_state().await;
+        state
+            .operator_queue
+            .current_fill_launch_report_for_test(true);
+        assert_eq!(
+            ota_refusal_with(&state, true).as_deref(),
+            Some("a fill/launch sequence is active")
+        );
+        state
+            .operator_queue
+            .current_fill_launch_report_for_test(false);
+        assert_eq!(ota_refusal_with(&state, true), None);
+
+        // An expired report that said "inactive" does not block.
         state
             .operator_queue
             .expire_inactive_fill_launch_report_for_test();
+        assert_eq!(state.operator_queue.fill_launch_activity(), None);
         assert_eq!(ota_refusal_with(&state, true), None);
+
+        // An expired report that said "active" is unknown and refuses. The
+        // inactive helper above already let the lease clock pass 1 ms, so the
+        // active lease (ending at 0 ms) is expired too.
         state
             .operator_queue
             .expire_active_fill_launch_report_for_test();
-        assert!(ota_refusal_with(&state, true).unwrap().contains("unknown"));
+        assert_eq!(state.operator_queue.fill_launch_activity(), None);
+        assert_eq!(
+            ota_refusal_with(&state, true).as_deref(),
+            Some(
+                "the fill/launch sequence state is unknown (the last Valve Board report said a sequence was active)"
+            )
+        );
     }
 }
