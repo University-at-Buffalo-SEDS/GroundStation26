@@ -459,6 +459,7 @@ Full description: [backend/firmware-update.md](backend/firmware-update.md); rout
   `X-Firmware-Accept-Bootloader-Risk: single-copy` for a bootloader on a one-bootloader board.
 - Jobs add `update_kind`, `selected_kind`, `protocol`, `app_version`, `bootloader_version`, `notes`, `receiver` and
   the terminal phase `refused` (nothing written).
-- OTA is refused (409) outside Startup/Idle, with any launch clock, a pending Launch, a fill/launch sequence, a GSE
-  sequence, turbocharge or cold flow. The app shows the reasons the station gives and never decides availability
+- OTA is refused (409) outside Startup/Idle, with any launch clock, a pending Launch, a fill/launch sequence (or a
+  listed Valve Board that has not reported one), an FC phase past Idle, AB/VB latched in Launch, a board reporting
+  Abort, a GSE sequence, turbocharge or cold flow; checked again before every chunk. The app shows the reasons the station gives and never decides availability
   itself.

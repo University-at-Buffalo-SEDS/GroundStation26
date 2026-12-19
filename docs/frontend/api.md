@@ -616,7 +616,9 @@ one bundle), or `auto`. Details, the receivers, the refusal rules and the single
 [firmware-update.md](../backend/firmware-update.md). Writing routes (flash, probe, inspect) need a session with
 `send_commands`; a restricted command allowlist must also include `FirmwareUpdate`. Read-only status endpoints require
 `view_data`. Only one update or probe may be active at a time. Flash and probe are refused (409) while a sequence or
-launch is under way; `ota_refusal` in the targets list says why.
+launch is under way (also when a board reports Abort or a launch phase), and a running transfer is stopped before its
+next chunk when that happens; `ota_refusal` in the targets list says why. `auto` sends a bootloader only from a
+`.seds` package naming the board; a raw bundle's bootloader needs `bootloader` or `full`.
 
 - `GET /api/firmware/targets` lists `FC`, `RF`, `PB`, `VB`, `GB`, `AB` and `DAQ` with discovery, live-OTA support,
   workflow, the reason an entry is unavailable, and:
@@ -628,8 +630,9 @@ launch is under way; `ota_refusal` in the targets list says why.
     `bootloader_copies` 0 or 2), null until asked; `receiver_seen_at_ms`;
   - `ota_refusal`: why every OTA is refused right now, or null.
 - `POST /api/firmware/targets/{board}/probe` asks the board's receiver what it takes (STATUS only, nothing written) and
-  returns `{board, receiver, receiver_seen_at_ms, update_kinds}`. 409 while refused or busy, 503 when the board is not
-  in the address book, 502 when it does not answer.
+  returns `{board, receiver, receiver_seen_at_ms, update_kinds}`. Errors read `probe refused: …` (409) or
+  `probe failed: …`: 409 when another update or probe is active, 503 when the board is not in the address book, 502
+  when it does not answer.
 - `POST /api/firmware/inspect[?board=VB]` takes a `.seds` body and returns what it holds without contacting a board:
   `{artifact, board, app_version, bootloader_version, bootloader_needs_two_copies, signed, slots: [{slot, slot_base,
   version}], offers_firmware, offers_bootloader, offers_full, bytes}`; `artifact` is `seds_package`,

@@ -11,7 +11,10 @@ receiver takes. An update is one of three kinds:
 
 `auto` (the default) sends `full` when the file has a bootloader the board
 needs and can take, and `firmware` otherwise, saying why the bootloader was
-left out. It never takes the single-bootloader risk by itself (below).
+left out. It never takes the single-bootloader risk by itself (below), and it
+sends a bootloader only from a `.seds` package that names the board: a raw
+bundle or image names no board, so its bootloader goes only when `bootloader`
+or `full` is asked for by name.
 
 Code: `backend/src/firmware_update.rs` (jobs and the stream exchange),
 `firmware_update/package.rs` (files), `firmware_update/plan.rs` (what to send,
@@ -44,9 +47,11 @@ anything but a delta firmware update, the station sends STATUS (`0x05`) and
 reads the answer:
 
 - **13 bytes: delta receiver** (the 2026 boards). It takes LaunchCore deltas
-  into its staging area and nothing else. A delta firmware update uses the
-  original exchange unchanged: BEGIN_DELTA (`0x01`, u32 size), CHUNK, FINISH,
-  without STATUS.
+  into its staging area and nothing else. A delta firmware update sends the
+  same requests as before: no STATUS, BEGIN_DELTA (`0x01`, u32 size), CHUNKs
+  of at most 112 bytes, FINISH. Two things differ: the gate is checked before
+  every chunk, and a cancel or failure after BEGIN sends ABORT once (the
+  earlier code could send it twice).
 - **32 bytes: slot receiver** (H7-Prototype `docs/protocol.md` section 4). It
   reports its active and target slot, the target slot's base, the running
   application and bootloader versions and its bootloader layout (one
@@ -107,13 +112,19 @@ while:
 - the launch clock runs (T- or T+);
 - a Launch is pending, admitted or sent;
 - the Valve Board reports a fill/launch sequence, or its last report said so
-  and is no longer current;
+  and is no longer current, or it is in the address book but has not reported
+  its sequence state since the station started;
+- the FC reports a phase other than Startup or Idle, AB or VB still report
+  Launch (the launch latch), or a board reports Abort (the readers of the HITL
+  reset block);
 - a GSE sequence, turbocharge or cold flow runs, an automatic abort is being
   recorded, or the station shuts down (everything that holds a station mode
   change, `station_mode_switch::station_busy`).
 
-The gate is checked at admission, before BEGIN, every 64 chunks and before
-FINISH. Nothing in OTA starts on its own: every job and probe is one operator
+The gate is checked at admission, before BEGIN, before every chunk and before
+FINISH. A refusal after BEGIN sends ABORT before any further chunk and never
+FINISH; a GSE lock still held after the short retry counts as a refusal. It
+only reads state. Nothing in OTA starts on its own: every job and probe is one operator
 request. Cancel is never gated.
 
 ## What a job reports
