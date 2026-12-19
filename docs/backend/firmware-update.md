@@ -137,5 +137,10 @@ bootloader staging area. Bootloader and full updates need board firmware with
 a LaunchCore bundle receiver (`launchcore_bundle_update_*`), a bootloader
 staging area and a 32-byte STATUS answer; until those boards have two
 bootloader copies, every bootloader update on them is the single-bootloader
-risk above. H7-Prototype is not a station target today (it updates from
+risk above. LaunchCore 4.0.0 makes two copies the default on every family
+(its bootloaders then run from RAM, which the station reads from the bundle);
+no board runs it yet (H7, VB and AB are on 3.5.0, the others on 3.3.0). The
+file formats did not change between 3.3.0 and 4.0.0, so a board that moves to
+4.0.0 with a slot receiver gets bootloader and full updates without a station
+change. H7-Prototype is not a station target today (it updates from
 h7-ui over USB); it is the reference for the slot receiver.
