@@ -70,7 +70,7 @@ unlock, enforced by the station and by the app:
   and `POST /api/gse/config`): from its own local flight state and the real
   GSE work, never the published mission phase. Quiet means the phase is
   Startup, Idle or Landed, the vehicle is not aborted, and no GSE work runs
-  (no sequence phase, turbocharge or Cold Flow, no loaded propellant: the
+  (no sequence phase, supercharge or Cold Flow, no loaded propellant: the
   qualification stage is not Fill, Armed or Fire, so a misfire with the tank
   loaded stays closed). A HITL fill counts as running here although HITL
   publishes `fill_activity: false`. Outside a quiet phase the request must

@@ -143,7 +143,7 @@
       "actuated": false,
       "blink": "none",
       "cmd": "Turbocharge",
-      "disabled_reason": "Configure maximum added nitrogen mass before Turbocharge",
+      "disabled_reason": "Configure maximum added nitrogen mass before Supercharge",
       "enabled": false
     },
     {

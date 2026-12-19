@@ -66,7 +66,7 @@ fn nominal_instant_fixture_reset_rewinds_delayed_tick_and_production_controller_
     );
     assert_eq!(
         rollback.cancelled.as_deref(),
-        Some("Turbocharge clock regressed; pausing")
+        Some("Supercharge clock regressed; pausing")
     );
     assert!(rollback.effects.valves.iter().all(|(_, open)| !*open));
 }
@@ -990,7 +990,7 @@ async fn operator_pause_cancels_turbo_and_ack_gates_closed_without_erasing_pendi
     assert_ne!(
         state.gse.lock().unwrap().engine.status.phase,
         Phase::Fault,
-        "unrelated IADC spike cannot fault raw-VB Turbocharge"
+        "unrelated IADC spike cannot fault raw-VB Supercharge"
     );
     assert_eq!(
         command_allowed(&state, &TelemetryCommand::PauseFill),
@@ -1241,7 +1241,7 @@ async fn proximity_in_range_pauses_turbocharge_like_the_operator() {
     assert_ne!(
         state.gse.lock().unwrap().engine.status.phase,
         Phase::Fault,
-        "unrelated IADC spike cannot fault raw-VB Turbocharge"
+        "unrelated IADC spike cannot fault raw-VB Supercharge"
     );
     assert_eq!(
         command_allowed(&state, &TelemetryCommand::PauseFill),

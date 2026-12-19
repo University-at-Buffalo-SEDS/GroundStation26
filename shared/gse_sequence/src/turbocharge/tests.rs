@@ -250,7 +250,7 @@ impl Rig {
     }
     fn apply(&mut self, e: Effects) {
         for (i, open) in e.valves {
-            assert_ne!((i, open), (4, true), "Turbocharge never admits nitrous");
+            assert_ne!((i, open), (4, true), "Supercharge never admits nitrous");
             self.events.push((i, open));
             self.valves[i] = Some(ValveState {
                 open,
@@ -410,7 +410,7 @@ fn initial_inventory_uses_the_absolute_launch_mass_window() {
     }
     assert_eq!(
         start(8.0, 3.99).unwrap_err(),
-        "Nitrous mass must be 4 to 9 kg before Turbocharge"
+        "Nitrous mass must be 4 to 9 kg before Supercharge"
     );
 }
 #[test]
@@ -578,7 +578,7 @@ fn nitrogen_that_never_opens_still_cancels_at_the_ack_deadline() {
     );
     assert_eq!(
         u.cancelled.as_deref(),
-        Some("Turbocharge valve reported the opposite state; pausing")
+        Some("Supercharge valve reported the opposite state; pausing")
     );
     assert!(u.effects.valves.iter().all(|(_, open)| !*open));
 }

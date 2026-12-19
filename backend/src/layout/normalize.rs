@@ -358,9 +358,13 @@ pub(super) const GSE_SEQUENCE_ACTIONS: [(&str, &str); 6] = [
     ("PauseFill", "Pause fill"),
     ("CancelFill", "Cancel fill"),
     ("NitrogenTest", "Nitrogen test"),
-    ("Turbocharge", "Turbocharge"),
+    ("Turbocharge", "Supercharge"),
     ("ValveSelfTest", "Valve self-test"),
 ];
+/// Built-in labels since renamed: a saved layout still showing one gets the
+/// current label. A label a person typed is kept. Turbocharge is Supercharge
+/// in the SOP (REV A); the command id stays `Turbocharge`.
+pub(super) const RETIRED_GSE_ACTION_LABELS: [(&str, &str); 1] = [("Turbocharge", "Turbocharge")];
 pub(super) fn is_ground_action_state(state: &str) -> bool {
     matches!(
         state,
@@ -382,6 +386,9 @@ pub(super) fn ensure_gse_sequence_actions(layout: &mut LayoutConfig) {
                 }))
                 .expect("valid built-in GSE action")
             };
+        if RETIRED_GSE_ACTION_LABELS.contains(&(cmd, spec.label.as_str())) {
+            spec.label = label.into();
+        }
         spec.group = "GSE sequence actions".into();
         sequence.push(spec);
     }

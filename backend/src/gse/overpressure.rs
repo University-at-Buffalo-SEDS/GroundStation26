@@ -493,7 +493,7 @@ impl Monitor {
             )
         };
         let message = format!(
-            "{DEGRADED_PREFIX}: {why}. Nitrous fill, N2 pressurisation and Turbocharge are refused until it is trusted again; Abort, vent and dump stay available."
+            "{DEGRADED_PREFIX}: {why}. Nitrous fill, N2 pressurisation and Supercharge are refused until it is trusted again; Abort, vent and dump stay available."
         );
         Some(status::DegradedReadout {
             message,

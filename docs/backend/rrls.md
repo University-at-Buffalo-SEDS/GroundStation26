@@ -423,7 +423,7 @@ Launch, GroundStation Launch and phase steps requested from RRLS are admitted by
 the same primary code as a local Launch: a present board reporting Abort blocks
 it, the launch lock still needs its release (Reset all boards, or every
 present board verified healthy at the primary), and Launch is refused while
-turbocharge runs. The RRLS additionally needs fresh signed primary board state.
+supercharge runs. The RRLS additionally needs fresh signed primary board state.
 
 The recovery search (opt-ins, searcher tracks and searched-area clears from
 phones connected to the RRLS) is forwarded to the primary over the paired

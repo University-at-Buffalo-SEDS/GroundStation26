@@ -73,7 +73,7 @@ impl Saved {
             }
         }
         if self.turbocharge.as_ref().is_some_and(|e| !e.valid()) {
-            return Err("Invalid saved Turbocharge evidence".into());
+            return Err("Invalid saved Supercharge evidence".into());
         }
         if let Some(b) = &self.baseline
             && (b.samples < 3

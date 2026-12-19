@@ -125,7 +125,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
                         .filter(|_| !input.prelaunch || !input.interlock)
                 })
                 .unwrap_or_else(|| {
-                    "Turbocharge runs only during a fill, after the nitrogen test passes.".into()
+                    "Supercharge runs only during a fill, after the nitrogen test passes.".into()
                 })
         }),
         requested: None,

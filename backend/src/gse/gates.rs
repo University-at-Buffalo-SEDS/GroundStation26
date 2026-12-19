@@ -5,7 +5,7 @@ use super::*;
 pub(crate) const LAUNCH_LOCKED_MESSAGE: &str = "Launch is locked after the last attempt. It unlocks when every board on the network reads back healthy in Startup or Idle, or use Reset all boards.";
 pub(crate) const LAUNCH_RECOVERY_UNFINISHED_MESSAGE: &str = "Launch is unavailable until the unfinished board recovery completes. Recover the listed boards or use Reset all boards.";
 pub(crate) const TURBOCHARGE_UNFINISHED_MESSAGE: &str =
-    "Turbocharge must finish or be cancelled before firing.";
+    "Supercharge must finish or be cancelled before firing.";
 /// Turbocharge is a pre-fire operation. Busy reads as unfinished so contention
 /// cannot admit a fire; presentation callers use `turbocharge_active_nowait`.
 pub(super) fn turbocharge_active(rt: &Runtime) -> bool {
@@ -30,7 +30,7 @@ pub(crate) fn running_disabled_sequence(
         return Some("Auto Cold Flow");
     }
     if rt.turbocharge.is_some() {
-        return Some("Turbocharge");
+        return Some("Supercharge");
     }
     if !all_engine {
         return None;

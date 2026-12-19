@@ -72,7 +72,7 @@ items pages may carry at most two buttons each:
 
 * The candidates are every command of the served Actions tab that
   `POST /api/command` accepts in this mode (so the GSE sequence buttons
-  Start fill, Pause fill, Cancel fill, Nitrogen test, Turbocharge and Valve
+  Start fill, Pause fill, Cancel fill, Nitrogen test, Supercharge and Valve
   self-test are included) followed by the station's command catalog
   (`watch::catalog_commands`). The umbilical catalog alone has no GSE
   sequences, and the phone marks a layout button the station does not list

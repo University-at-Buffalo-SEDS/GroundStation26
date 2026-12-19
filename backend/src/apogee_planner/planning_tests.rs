@@ -135,7 +135,7 @@ fn without_supercharge_the_n2o_regulator_caps_the_tank_pressure() {
         s.limits
             .limit_sources
             .iter()
-            .any(|l| l.contains("Turbocharge is off")),
+            .any(|l| l.contains("Supercharge is off")),
         "{:?}",
         s.limits.limit_sources
     );
@@ -706,7 +706,7 @@ async fn without_turbocharge_the_n2o_regulator_caps_the_plan_and_switching_stale
     assert_eq!(err.0, StatusCode::CONFLICT);
     assert!(
         err.1.contains("is above the N2O regulator set pressure")
-            && err.1.contains("Turbocharge is off"),
+            && err.1.contains("Supercharge is off"),
         "{}",
         err.1
     );
@@ -723,7 +723,7 @@ async fn without_turbocharge_the_n2o_regulator_caps_the_plan_and_switching_stale
     set_turbocharge(&r.state, true);
     let err = apply(&r.state, &principal(false, true), &plan.id).unwrap_err();
     assert!(
-        err.1.contains("tank pressure target") || err.1.contains("Turbocharge was switched"),
+        err.1.contains("tank pressure target") || err.1.contains("Supercharge was switched"),
         "{}",
         err.1
     );

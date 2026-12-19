@@ -351,7 +351,7 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
             if rt.turbocharge.is_some() {
                 Ok(())
             } else {
-                Err("Turbocharge is no longer running".into())
+                Err("Supercharge is no longer running".into())
             }
         }
         _ if kind == Kind::Fill && rt.fill_trim.is_some() => Ok(()),
@@ -364,7 +364,7 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
     };
     let resume: Result<(), String> = match kind {
         Kind::Turbocharge => {
-            Err("Turbocharge cannot resume after a pause; start it again from Actions".into())
+            Err("Supercharge cannot resume after a pause; start it again from Actions".into())
         }
         Kind::Fill if phase_now != Phase::Paused || rt.fill_trim.is_some() => {
             Err("Resume is available once the fill is paused".into())

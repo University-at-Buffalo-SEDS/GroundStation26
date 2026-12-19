@@ -9,8 +9,8 @@ const TANK: &[Spec] = &[
         details: &[
             "Order: Nitrous close, Nitrogen close, Dump open, Vent open, then the Actuator Board overpressure abort (automatic ACTUATOR_COMMAND 16): Nitrogen and Nitrous closed, igniter off, fill-line retraction stopped and unpowered, all AB outputs off. These are abort-safe directions and are sent even after a Stop or Abort.",
             "The Actuator Board command does not touch the Valve Board; no broadcast Abort is sent at this stage. Recovery is Reset all boards, as for any Abort.",
-            "It overrides every sequence, pause, hold, Turbocharge, fill trim and Cold Flow: they are retired and nothing re-closes the relief path automatically.",
-            "While latched, only relief-direction controls are accepted (close a supply, open Dump/Vent, close PILOT, Abort). Sequences, Turbocharge and Launch are refused.",
+            "It overrides every sequence, pause, hold, Supercharge, fill trim and Cold Flow: they are retired and nothing re-closes the relief path automatically.",
+            "While latched, only relief-direction controls are accepted (close a supply, open Dump/Vent, close PILOT, Abort). Sequences, Supercharge and Launch are refused.",
             "Tank rating (optional): {gse.tank_rating_psi} psi. Both thresholds must stay below it.",
         ],
         modes: ALL,
@@ -120,7 +120,7 @@ const TANK: &[Spec] = &[
     Spec {
         id: "overpressure-degraded",
         title: "Tank overpressure protection degraded",
-        summary: "While the tank pressure is not trusted (Tank pressure trust), a persistent alarm row says why, and starting or resuming a nitrous fill, N2 pressurisation and Turbocharge are refused with that reason. A running fill, N2 pressurisation or Turbocharge pauses with the supplies closed first, then every valve.",
+        summary: "While the tank pressure is not trusted (Tank pressure trust), a persistent alarm row says why, and starting or resuming a nitrous fill, N2 pressurisation and Supercharge are refused with that reason. A running fill, N2 pressurisation or Supercharge pauses with the supplies closed first, then every valve.",
         details: &[
             "The alarm clears only on fresh, trusted tank pressure. It is not raised before any reading has been seen.",
             "Abort, vent, dump, supply closes, Pause and Cancel are never refused by it.",
@@ -188,7 +188,7 @@ const FAILURES: &[Spec] = &[
         title: "Failures that pause",
         summary: "A non-safety failure closes both supplies (Nitrogen first, Nitrous with it), then every valve, and holds Paused with fresh board confirmation. Notification: \"Sequence paused: <reason>. Review and Resume or Cancel.\"",
         details: &[
-            "Pauses: valve acknowledgement timeouts; stale or missing pressure or mass; invalid limit settings; nitrogen step timeout; too few hold samples; fill not in its zero band; fill-trim data, acknowledgement, feedback or settling failures; Turbocharge interruption; lost fill-system connectivity during a sequence; unclassified board errors; automatic-zero failure; an unexpected supply-open report below the pressure limit.",
+            "Pauses: valve acknowledgement timeouts; stale or missing pressure or mass; invalid limit settings; nitrogen step timeout; too few hold samples; fill not in its zero band; fill-trim data, acknowledgement, feedback or settling failures; Supercharge interruption; lost fill-system connectivity during a sequence; unclassified board errors; automatic-zero failure; an unexpected supply-open report below the pressure limit.",
             "A pause whose own closure times out keeps re-closing rather than dumping. Launch is refused until the operator acknowledges (Pause, Resume or Cancel).",
         ],
         modes: ALL,
@@ -202,7 +202,7 @@ const FAILURES: &[Spec] = &[
     Spec {
         id: "failure-dump",
         title: "Failures that relieve",
-        summary: "Physical hazards keep venting: pressure at the session ceiling (also while a pause is closing), a supply stuck open while pressure climbs, fill trim at its pressure or pulse limit, Turbocharge severe pressure, interlock or prelaunch loss during fill trim, operator Abort and Cancel.",
+        summary: "Physical hazards keep venting: pressure at the session ceiling (also while a pause is closing), a supply stuck open while pressure climbs, fill trim at its pressure or pulse limit, Supercharge severe pressure, interlock or prelaunch loss during fill trim, operator Abort and Cancel.",
         details: &[
             "Interlock loss during a running sequence still relieves (kept as a stop gesture).",
             "With no sequence owning the valves, an unexpected supply opening latches and relieves; lost connectivity latches and closes supplies only.",
@@ -240,7 +240,7 @@ const FAILURES: &[Spec] = &[
         id: "connectivity-loss",
         title: "Connectivity loss",
         summary: "The fill system is healthy only while the gateway, valve, actuator and DAQ boards were heard within {station.board_recent_ms} ms with routes to both valve endpoints. Loss during a sequence pauses closed; with no sequence it latches and closes supplies only.",
-        details: &["Turbocharge requires current routes and cancels (pausing) when they change."],
+        details: &["Supercharge requires current routes and cancels (pausing) when they change."],
         modes: NOT_HITL,
         enforced_in: &[
             "backend/src/gse/operational_policy.rs:operational_tick",
@@ -289,7 +289,7 @@ const SEQUENCES: &[Spec] = &[
         title: "Pause, Resume and Cancel",
         summary: "Pause closes supplies first, then every valve, and waits for fresh board confirmation. Cancel closes supplies and PILOT, then opens Dump and Vent and ends the run (the nitrogen test's prompt closes; venting continues). Resume re-checks interlocks, pressure and closed reports.",
         details: &[
-            "Valve self-test and nitrogen test resume at the interrupted step (fresh settle and hold timers). Fill resumes through Start fill. Turbocharge cannot resume. Cold Flow resumes only after earlier commands retire.",
+            "Valve self-test and nitrogen test resume at the interrupted step (fresh settle and hold timers). Fill resumes through Start fill. Supercharge cannot resume. Cold Flow resumes only after earlier commands retire.",
             "Resume waits until no earlier valve command is still being delivered.",
         ],
         modes: ALL,
@@ -302,10 +302,10 @@ const SEQUENCES: &[Spec] = &[
     },
     Spec {
         id: "turbocharge-limits",
-        title: "Turbocharge limits",
-        summary: "Turbocharge adds at most {gse.turbocharge_max_added_mass_kg} kg of nitrogen, holds pressure within a {gse.turbocharge_pressure_deadband_psi} psi deadband, and stays below the {gse.pressure_ceiling_psi} psi ceiling. It never admits nitrous.",
+        title: "Supercharge limits",
+        summary: "Supercharge adds at most {gse.turbocharge_max_added_mass_kg} kg of nitrogen, holds pressure within a {gse.turbocharge_pressure_deadband_psi} psi deadband, and stays below the {gse.pressure_ceiling_psi} psi ceiling. It never admits nitrous.",
         details: &[
-            "The first Turbocharge needs a nitrous mass of {gse.launch_mass_min_kg} to {gse.launch_mass_max_kg} kg; after that its own mass evidence applies.",
+            "The first Supercharge needs a nitrous mass of {gse.launch_mass_min_kg} to {gse.launch_mass_max_kg} kg; after that its own mass evidence applies.",
             "A Nitrogen-open command waits up to the acknowledgement deadline for the board to apply it; a supply still open after a close cancels immediately (pausing).",
         ],
         modes: ALL,
@@ -348,7 +348,7 @@ const SEQUENCES: &[Spec] = &[
         summary: "An apogee plan only sets the nitrous fill mass and supercharge pressure targets (now {fill_targets.nitrous.target_mass_kg} kg and {fill_targets.nitrous.target_pressure_psi} psi); it never actuates anything. Applying needs an operator's confirmation and is refused in Test fire and Testing modes, outside Idle/PreFill, while a GSE sequence runs, and for an unreachable, stale or outdated plan.",
         details: &[
             "The targets are written through the same save path and validation as a manual fill-target edit, and each apply is logged with who, when and the plan's inputs.",
-            "The supercharge target stays below the planner MEOP, the GSE pressure ceiling ({gse.pressure_ceiling_psi} psi) minus the {gse.turbocharge_pressure_deadband_psi} psi turbocharge deadband, and the overpressure relief ({gse.overpressure_relief_psi} psi) minus 50 psi.",
+            "The supercharge target stays below the planner MEOP, the GSE pressure ceiling ({gse.pressure_ceiling_psi} psi) minus the {gse.turbocharge_pressure_deadband_psi} psi supercharge deadband, and the overpressure relief ({gse.overpressure_relief_psi} psi) minus 50 psi.",
             "The fill target stays within the run tank's ullage limit at the warm-case temperature and above the planner's minimum fill.",
         ],
         modes: NOT_TEST_FIRE,
@@ -433,8 +433,8 @@ const LAUNCH: &[Spec] = &[
     },
     Spec {
         id: "launch-turbocharge",
-        title: "No Launch while Turbocharge runs",
-        summary: "Launch, GroundStationLaunch and the igniter sequence are refused while Turbocharge runs.",
+        title: "No Launch while Supercharge runs",
+        summary: "Launch, GroundStationLaunch and the igniter sequence are refused while Supercharge runs.",
         details: &[],
         modes: ALL,
         enforced_in: &["backend/src/gse.rs:command_allowed"],
@@ -459,7 +459,7 @@ const LAUNCH: &[Spec] = &[
         details: &[
             "A mass older than 2 s or not a number refuses. With a negative target the load cell reads reversed, so the mass is compared in the target's sign.",
             "Mass lost after the fill does not block until it is below the minimum.",
-            "After Turbocharge its own mass evidence (the recorded nitrous and added nitrogen) applies instead.",
+            "After Supercharge its own mass evidence (the recorded nitrous and added nitrogen) applies instead.",
             "The fill target is not limited by this window; it stays the automatic cutoff and hold level.",
             "HITL has no operational Launch gate, so the window does not apply there.",
         ],
@@ -671,7 +671,7 @@ const PHASES: &[Spec] = &[
     Spec {
         id: "mission-phases",
         title: "Mission phases",
-        summary: "The station shows one state, in six phases derived from the boards' detailed flight state: Startup until every board this mode requires has been seen, Idle, Fill (nitrogen test, fill, turbocharge and cold flow holds), Launch (Launch admission to liftoff), In flight and Landed. Rules keyed on the detailed state are unchanged.",
+        summary: "The station shows one state, in six phases derived from the boards' detailed flight state: Startup until every board this mode requires has been seen, Idle, Fill (nitrogen test, fill, supercharge and cold flow holds), Launch (Launch admission to liftoff), In flight and Landed. Rules keyed on the detailed state are unchanged.",
         details: &[
             "The detailed flight state is shown only as the phase's secondary detail, for example Fill · Nitrous fill or In flight · Coast, so the two can never disagree. When an overlay changes the phase the detail names it: Waiting for boards, GSE fill active or FC contact lost. Aborted always shows in the detail.",
             "Test-fire mode ignores the AV bay (FC, RF, PB) for Startup and have no flight: Launch covers the burn until the reset returns to Idle.",
@@ -798,7 +798,7 @@ const SECTIONS: &[(&str, &str, &str, &[Spec])] = &[
     (
         "sequences",
         "Sequences",
-        "Nitrogen test hold, Cold flow or Dump, Pause/Resume/Cancel, Turbocharge and fill limits.",
+        "Nitrogen test hold, Cold flow or Dump, Pause/Resume/Cancel, Supercharge and fill limits.",
         SEQUENCES,
     ),
     (

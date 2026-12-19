@@ -417,3 +417,44 @@ fn the_htfp_subtab_shows_the_live_ingest_status() {
         }
     }
 }
+
+/// SOP REV A calls it Supercharge. The command id stays `Turbocharge`; every
+/// label an operator sees says Supercharge, also in a layout saved with the
+/// old built-in label. A label a person typed is kept.
+#[test]
+fn the_turbocharge_command_is_labelled_supercharge() {
+    let label = |layout: &LayoutConfig| {
+        layout
+            .actions_tab
+            .actions
+            .iter()
+            .find(|a| a.cmd == "Turbocharge")
+            .map(|a| a.label.clone())
+    };
+    let mut layout: LayoutConfig =
+        serde_json::from_str(include_str!("../../layout/layout_test_fire.json")).unwrap();
+    ensure_gse_sequence_actions(&mut layout);
+    assert_eq!(label(&layout).as_deref(), Some("Supercharge"));
+    for spec in &mut layout.actions_tab.actions {
+        if spec.cmd == "Turbocharge" {
+            spec.label = "Turbocharge".into();
+        }
+    }
+    ensure_gse_sequence_actions(&mut layout);
+    assert_eq!(label(&layout).as_deref(), Some("Supercharge"));
+    for spec in &mut layout.actions_tab.actions {
+        if spec.cmd == "Turbocharge" {
+            spec.label = "N2 top-up".into();
+        }
+    }
+    ensure_gse_sequence_actions(&mut layout);
+    assert_eq!(label(&layout).as_deref(), Some("N2 top-up"));
+    assert_eq!(
+        crate::recording_store::EventKind::Turbocharge.title(),
+        "Supercharge"
+    );
+    assert_eq!(
+        crate::recording_store::EventKind::Turbocharge.id(),
+        "turbocharge"
+    );
+}

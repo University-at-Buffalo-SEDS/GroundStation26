@@ -443,7 +443,7 @@ pub(super) fn aborted_rest_block(state: &crate::state::AppState) -> Option<Strin
         return Some("Aborted: the launch countdown is running".into());
     }
     if crate::gse::turbocharge_active_nowait(state) {
-        return Some("Aborted: turbocharge is running or its state is busy".into());
+        return Some("Aborted: supercharge is running or its state is busy".into());
     }
     if let Some(reason) = crate::gse::mode_switch_block_reason(state) {
         return Some(format!("Aborted: {reason}"));

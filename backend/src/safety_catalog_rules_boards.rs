@@ -229,7 +229,7 @@ const IGT_RULES: &[Spec] = &[
         title: "Integrated ground test mode",
         summary: "The station enters integrated ground test mode only through Settings > Station (review, then confirm), by an administrator or an operator allowed the StationMode command, and only while the station is idle. Like Normal, it is never entered while a link uses a stand-in.",
         details: &[
-            "It fills and fires like a test fire (test-fire fill sequence, turbocharge, QD and overpressure handling, the test-fire CSV on recording close) and treats the AV bay like flight: FC, RF and PB are required and shown, FC warnings and refusals are raised and the estimator is expected. With mock wet dress on, the fill runs the flight steps instead.",
+            "It fills and fires like a test fire (test-fire fill sequence, supercharge, QD and overpressure handling, the test-fire CSV on recording close) and treats the AV bay like flight: FC, RF and PB are required and shown, FC warnings and refusals are raised and the estimator is expected. With mock wet dress on, the fill runs the flight steps instead.",
             "Launch goes to the FC and the Valve Board as in flight. GroundStationLaunch and the phase steps are not offered.",
         ],
         modes: IGT,
@@ -438,7 +438,7 @@ const IGT_RULES: &[Spec] = &[
     Spec {
         id: "igt-settings",
         title: "Ground test settings",
-        summary: "Mock wet dress and the HITL replay are changed only by an administrator on the primary station, and only while the station is idle: no GSE sequence, cold flow, turbocharge or Launch in progress, the station in Startup or Idle, and no Launch latched or committed. They persist with the station's data.",
+        summary: "Mock wet dress and the HITL replay are changed only by an administrator on the primary station, and only while the station is idle: no GSE sequence, cold flow, supercharge or Launch in progress, the station in Startup or Idle, and no Launch latched or committed. They persist with the station's data.",
         details: &[],
         modes: Modes {
             flight: false,
@@ -523,7 +523,7 @@ const PROXIMITY: &[Spec] = &[
         title: "Personnel proximity lock",
         summary: "Optional, off by default; an administrator opts the station in ({proximity.enabled}). While a participating device reports that it is within {proximity.radius_m} m of the pad (the configured launch site, never the live rocket position), the station refuses new {proximity.blocked_classes} commands (409, with the device names) and disables those controls. Exempt (never gated): {proximity.exempt_commands}. With the lock on and no pad location set, distance cannot be checked: nothing is refused for proximity and the status only warns (devices near the pad are not detected; the automatic fill pause cannot trigger). Now: {proximity.live}",
         details: &[
-            "Arming: Postinit, operator Advance, entering a ground test (IgtEnter, IgtThrust: its pyros live), Kalman start, and the automatic Fill to Armed step, which waits. Fill/pressurizing: Start fill and continue, Turbocharge, and the nitrogen pressure test and valve self-test unless exempt. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence. Manual valve opens (off by default): opening Nitrogen, Nitrous or PILOT.",
+            "Arming: Postinit, operator Advance, entering a ground test (IgtEnter, IgtThrust: its pyros live), Kalman start, and the automatic Fill to Armed step, which waits. Fill/pressurizing: Start fill and continue, Supercharge, and the nitrogen pressure test and valve self-test unless exempt. Launch/ignition: Launch, GroundStationLaunch, igniter on or sequence. Manual valve opens (off by default): opening Nitrogen, Nitrous or PILOT.",
             "The exemptions are station settings (exempt_commands); the station serves the resulting gated list (blocked_commands) and the clients follow it.",
             "Never refused: Abort, Stop, Pause and Cancel fill, vent and dump in either direction, supply closes, PILOT close, igniter off, Rewind, Reset and Recover, and every FC evaluation and abort command.",
             "It applies at admission (HTTP, websocket, physical panel, the RRLS forward, the ground test entry confirm). A command already admitted and a sequence already running continue: nothing is actuated because someone enters range. Entering range while the vehicle may be pressurized raises a warning.",
@@ -615,7 +615,7 @@ const RECORDING: &[Spec] = &[
     Spec {
         id: "recording-event-captures",
         title: "Protected event captures",
-        summary: "Launch (HITL runs in HITL), every abort, every station sequence run (fill, nitrogen test, valve self-test, turbocharge, cold flow, igniter sequence), the integrated ground test, DAQ DAC sweeps and operator snapshots are copied out of the rolling store, with their pre-roll and post-roll, into their own folders with a manifest. Captures are never deleted automatically.",
+        summary: "Launch (HITL runs in HITL), every abort, every station sequence run (fill, nitrogen test, valve self-test, supercharge, cold flow, igniter sequence), the integrated ground test, DAQ DAC sweeps and operator snapshots are copied out of the rolling store, with their pre-roll and post-roll, into their own folders with a manifest. Captures are never deleted automatically.",
         details: &[
             "Launch: from {recording.launch_pre_roll_s} s before Launch until Landed, Recovery, Aborted or Idle, plus {recording.launch_post_roll_s} s.",
             "A launch with no flight state (no Flight Computer, and in HITL no station FLIGHT_STATE Launch) is captured from the countdown start instead, until the T-clock reset, an abort, or 5 minutes after T0. Recording only: the clock, launch and abort are unchanged.",

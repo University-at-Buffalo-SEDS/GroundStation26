@@ -170,7 +170,7 @@
     },
     {
       "cmd": "Turbocharge",
-      "label": "Turbocharge",
+      "label": "Supercharge",
       "role": "fill_sequence",
       "section": "sequences"
     },

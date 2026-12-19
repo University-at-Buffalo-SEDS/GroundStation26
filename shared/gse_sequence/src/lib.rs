@@ -132,7 +132,7 @@ impl Config {
     pub fn validate_turbocharge_deadband(&self) -> Result<(), String> {
         let band = self.turbocharge_pressure_deadband_psi;
         if !band.is_finite() || !(8.0..=16.0).contains(&band) {
-            return Err("Turbocharge pressure deadband must be between 8 and 16 psi".into());
+            return Err("Supercharge pressure deadband must be between 8 and 16 psi".into());
         }
         Ok(())
     }
@@ -256,7 +256,7 @@ impl Config {
             .is_some_and(|v| !v.is_finite() || v <= 0.0)
         {
             return Err(
-                "Turbocharge maximum added nitrogen mass must be finite and positive, or unset"
+                "Supercharge maximum added nitrogen mass must be finite and positive, or unset"
                     .into(),
             );
         }
@@ -581,7 +581,7 @@ impl Engine {
         self.claimed = true;
         Ok(match action {
             Action::Turbocharge => {
-                return Err("Turbocharge requires its qualified inventory controller".into());
+                return Err("Supercharge requires its qualified inventory controller".into());
             }
             // Cancel (including from a nitrogen-test hold or its Dump) opens
             // dump and vent and ends the sequence; venting continues.

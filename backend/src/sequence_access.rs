@@ -70,7 +70,7 @@ const SEQUENCES: [Sequence; 6] = [
     },
     Sequence {
         command: "Turbocharge",
-        label: "Turbocharge",
+        label: "Supercharge",
         launch_qualification: false,
     },
     Sequence {

@@ -247,7 +247,7 @@ fn prerequisites(state: &AppState, rt: &Runtime, input: Inputs) -> bool {
 /// Why Turbocharge cannot be configured to run, if a setting is the reason.
 pub(super) fn configuration_reason(rt: &Runtime) -> Option<&'static str> {
     if rt.engine.config.turbocharge_max_added_mass_kg.is_none() {
-        Some("Configure maximum added nitrogen mass before Turbocharge")
+        Some("Configure maximum added nitrogen mass before Supercharge")
     } else if rt.turbo_inventory_pending && rt.turbo_evidence.is_none() {
         Some(
             "Interrupted nitrogen accounting requires a verified liquid fill or explicit reset/requalification",
@@ -283,7 +283,7 @@ pub(super) fn request(state: &Arc<AppState>) {
         let mut rt = state.gse.lock().unwrap();
         let original = rt.input(prelaunch(state), super::interlock(state, &policy));
         if !prerequisites(state, &rt, original) {
-            return Err("Turbocharge requires paused qualified inventory, fresh routes and interlocks; interrupted nitrogen accounting requires requalification/reset".into());
+            return Err("Supercharge requires paused qualified inventory, fresh routes and interlocks; interrupted nitrogen accounting requires requalification/reset".into());
         }
         let (binding, signature, targets) = capture_binding(state, &rt);
         if rt.mass_calibration != Some(signature) {
@@ -319,7 +319,7 @@ pub(super) fn request(state: &Arc<AppState>) {
         rt.engine.claimed = true;
         rt.engine.status.phase = Phase::Turbocharge;
         rt.engine.status.current_step_psi = target.target_pressure_psi;
-        rt.engine.status.message = "Turbocharge: confirming all five valves closed".into();
+        rt.engine.status.message = "Supercharge: confirming all five valves closed".into();
         rt.progress_start(
             progress_reserved,
             crate::sequence_progress::Kind::Turbocharge,
@@ -349,7 +349,7 @@ fn audit_path(rt: &Runtime) -> Result<std::path::PathBuf, String> {
     {
         rt.turbo_audit_path
             .clone()
-            .ok_or("Turbocharge audit fixture path missing".into())
+            .ok_or("Supercharge audit fixture path missing".into())
     }
     #[cfg(not(test))]
     {
@@ -395,11 +395,11 @@ fn write_audit(
         "recorded_at_ms":crate::telemetry_task::get_current_timestamp_ms(),"pressure_units":"valve-board psi","mass_units":"calibrated kg"});
     let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
     if bytes.len() > 65536 {
-        return Err("Turbocharge audit record exceeds its bounded size".into());
+        return Err("Supercharge audit record exceeds its bounded size".into());
     }
     let parent = path
         .parent()
-        .ok_or("Turbocharge audit path has no parent")?;
+        .ok_or("Supercharge audit path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temporary = path.with_extension("upload");
     let result = (|| -> std::io::Result<()> {
@@ -473,7 +473,7 @@ fn invalidate_for_manual_stop(rt: &mut Runtime) -> bool {
             let _ = rt.operational.persist();
         }
         rt.engine.status.message =
-            "Manual Stop pending; Turbocharge cancelled and inventory requires requalification"
+            "Manual Stop pending; Supercharge cancelled and inventory requires requalification"
                 .into();
     }
     owned
@@ -490,7 +490,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
         if blocked || rt.engine.status.phase == Phase::Fault {
             let active = rt.turbocharge.take().is_some();
             if active {
-                rt.progress.complete(crate::sequence_progress_projection::TerminalProof::Failed{message:"Turbocharge stopped by the current qualification or fault gate; verify actual output reports.".into()},crate::sequence_progress_service::now_ms());
+                rt.progress.complete(crate::sequence_progress_projection::TerminalProof::Failed{message:"Supercharge stopped by the current qualification or fault gate; verify actual output reports.".into()},crate::sequence_progress_service::now_ms());
             }
             rt.turbo_evidence = None;
             return active;
@@ -532,7 +532,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
             }
             let effects = rt
                 .engine
-                .fault(original.now_ms, "Turbocharge pressure ceiling reached");
+                .fault(original.now_ms, "Supercharge pressure ceiling reached");
             drop(rt);
             apply(state, effects);
             return true;
@@ -546,7 +546,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
                 rt.turbo_evidence = None;
                 rt.engine.status.phase = Phase::Paused;
                 rt.engine.status.message =
-                    format!("Turbocharge closed; audit storage failed: {error}");
+                    format!("Supercharge closed; audit storage failed: {error}");
                 rt.progress_failed_current();
                 return true;
             }
@@ -561,7 +561,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
                     rt.turbo_evidence = None;
                     rt.engine.status.phase = Phase::Paused;
                     rt.engine.status.message =
-                        format!("Turbocharge closed; qualification changed: {error}");
+                        format!("Supercharge closed; qualification changed: {error}");
                     rt.progress_failed_current();
                     return true;
                 }
@@ -575,7 +575,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
                     rt.turbo_evidence = None;
                     rt.engine.status.phase = Phase::Paused;
                     rt.engine.status.message =
-                        format!("Turbocharge closed; evidence storage failed: {error}");
+                        format!("Supercharge closed; evidence storage failed: {error}");
                     rt.progress_failed_current();
                     return true;
                 }
@@ -587,7 +587,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
             );
             rt.engine.status.phase = Phase::Paused;
             rt.engine.status.message =
-                "Turbocharge complete: nitrogen closed, fresh mass settled".into();
+                "Supercharge complete: nitrogen closed, fresh mass settled".into();
         } else if let Some(reason) = update.cancelled {
             rt.turbo_evidence = None;
             rt.engine.status.message = reason.clone();
@@ -606,7 +606,7 @@ pub(super) fn tick(state: &Arc<AppState>, interlock: bool) -> bool {
             rt.engine.status.phase = Phase::Paused;
         } else {
             rt.engine.status.message =
-                format!("Turbocharge: {:?} (valve-board psi)", controller.phase());
+                format!("Supercharge: {:?} (valve-board psi)", controller.phase());
             rt.turbocharge = Some(controller);
         }
         update.effects
@@ -678,7 +678,7 @@ pub(super) fn guard_closed_pressure(state: &Arc<AppState>) -> bool {
         }
         let effects = rt
             .engine
-            .fault(now, "Valve-board Turbocharge pressure ceiling reached");
+            .fault(now, "Valve-board Supercharge pressure ceiling reached");
         drop(rt);
         apply(state, effects);
         return true;
@@ -702,7 +702,7 @@ pub(super) fn guard_closed_pressure(state: &Arc<AppState>) -> bool {
         let _ = rt.operational.saved.qualification.begin_fill(generation);
         let _ = rt.operational.persist();
     }
-    rt.engine.status.message="Turbocharge pressure/inventory evidence unavailable or changed; holding closed, requalification required".into();
+    rt.engine.status.message="Supercharge pressure/inventory evidence unavailable or changed; holding closed, requalification required".into();
     if rt.engine.status.phase == Phase::PauseSetup {
         return false;
     }

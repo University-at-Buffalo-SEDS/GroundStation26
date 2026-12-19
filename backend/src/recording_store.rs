@@ -143,7 +143,7 @@ impl EventKind {
             Self::Fill => "Fill",
             Self::NitrogenTest => "Nitrogen pressure test",
             Self::ValveSelfTest => "Valve self-test",
-            Self::Turbocharge => "Turbocharge",
+            Self::Turbocharge => "Supercharge",
             Self::ColdFlow => "Cold flow",
             Self::Igniter => "Igniter sequence",
             Self::GroundTest => "Integrated ground test",

@@ -75,7 +75,7 @@ operator allowed the `StationMode` command, can switch, and only while the
 station is idle. The selection persists in `selection.json` like the other
 modes. The GS treats the mode as:
 
-- fill/fire like `test_fire`: the fill sequences, turbocharge, QD and
+- fill/fire like `test_fire`: the fill sequences, supercharge, QD and
   overpressure handling, and the automatic test-fire CSV export on recording
   close. The **mock wet dress** setting (section 7.2) switches the fill to the
   flight steps instead;

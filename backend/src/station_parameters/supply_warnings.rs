@@ -97,7 +97,7 @@ pub fn tank_rule(supercharge: Option<bool>) -> TankRule {
             regulator: N2O_REGULATOR_SET_PSI,
             regulator_name: "N2O regulator",
             basis: "no_supercharge",
-            reason: "Turbocharge is off, so the tank is not supercharged and reaches at most the N2O regulator set pressure and the N2O vapour pressure",
+            reason: "Supercharge is off, so the tank is not supercharged and reaches at most the N2O regulator set pressure and the N2O vapour pressure",
         },
         None => TankRule {
             regulator: N2_REGULATOR_SET_PSI,
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(
             found.iter().map(|w| w.message.as_str()).collect::<Vec<_>>(),
             [
-                "N2O fill target 750 psi is above the N2O regulator set pressure 700 psi; it can't be reached (Turbocharge is off, so the tank is not supercharged and reaches at most the N2O regulator set pressure and the N2O vapour pressure)."
+                "N2O fill target 750 psi is above the N2O regulator set pressure 700 psi; it can't be reached (Supercharge is off, so the tank is not supercharged and reaches at most the N2O regulator set pressure and the N2O vapour pressure)."
             ]
         );
         let w = &found[0];

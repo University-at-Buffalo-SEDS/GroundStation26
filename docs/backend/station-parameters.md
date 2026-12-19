@@ -40,9 +40,9 @@ regulator stops the supply first. N2 and N2O have **separate regulators**. The s
 **Supercharge rule** for the nitrous tank target (`supply_warnings::tank_rule`; the apogee planner uses the same rule
 and words, [apogee-planner.md](../apogee-planner.md)):
 
-- **Supercharged**: GSE Turbocharge is configured (Sequences & limits, a maximum added nitrogen mass is set). Nitrogen
+- **Supercharged**: GSE Supercharge is configured (Sequences & limits, a maximum added nitrogen mass is set). Nitrogen
   raises the tank to its target, so the **N2 regulator** caps it.
-- **Not supercharged**: Turbocharge is off (no maximum added nitrogen mass, the GSE default). The tank reaches at most
+- **Not supercharged**: Supercharge is off (no maximum added nitrogen mass, the GSE default). The tank reaches at most
   the **N2O regulator** set pressure (and the N2O vapour pressure, which the station does not know here), so the N2O
   regulator caps it.
 - **Not known**: on an RRLS (it does not mirror the primary's GSE settings), or before the GSE settings were first
@@ -52,7 +52,7 @@ No N2O-side set point other than the tank target exists today; one would be chec
 
 The warning gives both values and the reason, e.g. "N2 fill target 1100 psi is above the N2 regulator set pressure
 1000 psi; it can't be reached." The tank target's warning adds which rule applied, e.g. "N2O fill target 750 psi is
-above the N2O regulator set pressure 650 psi; it can't be reached (Turbocharge is off, so the tank is not supercharged
+above the N2O regulator set pressure 650 psi; it can't be reached (Supercharge is off, so the tank is not supercharged
 and reaches at most the N2O regulator set pressure and the N2O vapour pressure)." or "... above the N2 regulator set
 pressure 800 psi; it can't be reached (the tank is supercharged with nitrogen, so the N2 regulator caps it)." Equal is
 not above. It is:
@@ -122,7 +122,7 @@ All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..
       "regulator_psi": 650.0,
       "sections": ["mission", "sequences"],
       "basis": "no_supercharge",
-      "message": "N2O fill target 750 psi is above the N2O regulator set pressure 650 psi; it can't be reached (Turbocharge is off, so the tank is not supercharged and reaches at most the N2O regulator set pressure and the N2O vapour pressure)."
+      "message": "N2O fill target 750 psi is above the N2O regulator set pressure 650 psi; it can't be reached (Supercharge is off, so the tank is not supercharged and reaches at most the N2O regulator set pressure and the N2O vapour pressure)."
     }
   ]
 }
@@ -144,7 +144,7 @@ All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..
 - `warnings` lists each set point above its regulator ([above](#set-point-above-a-regulator-warning)), empty when
   none: `{id, target, target_psi, regulator, regulator_label, regulator_psi, sections, basis, message}`. `regulator`
   is the parameter id; `sections` are the Settings > Ground Station section keys where the values are edited (the tank
-  target adds `sequences`, where Turbocharge is configured); `basis` is, for the tank target (`n2o_fill_target`)
+  target adds `sequences`, where Supercharge is configured); `basis` is, for the tank target (`n2o_fill_target`)
   only, the supercharge rule that chose the regulator (`supercharge`, `no_supercharge` or `supercharge_unknown`), and
   `null` for the nitrogen set points; `message` is the text to show.
 

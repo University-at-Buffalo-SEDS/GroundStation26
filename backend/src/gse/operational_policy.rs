@@ -667,9 +667,9 @@ pub(super) fn check_report_safety(state: &Arc<AppState>) {
                 | TurboPhase::ClosingNitrogen
         );
         let unsafe_supply = if rt.valves[4].is_some_and(|v| v.open) {
-            Some("Nitrous opened during Turbocharge")
+            Some("Nitrous opened during Supercharge")
         } else if !nitrogen_transition && rt.valves[3].is_some_and(|v| v.open) {
-            Some("Nitrogen opened outside its Turbocharge ACK phase")
+            Some("Nitrogen opened outside its Supercharge ACK phase")
         } else {
             None
         };

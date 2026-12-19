@@ -30,7 +30,7 @@ on sensor/transport/valve response and cannot be guaranteed by a command thresho
 
 `Config::launch_mass_ready` is the separate, absolute mass window
 (`launch_mass_min_kg` to `launch_mass_max_kg`, default 4 to 9 kg) for Launch,
-retraction and the first Turbocharge. It does not limit the fill target.
+retraction and the first Supercharge. It does not limit the fill target.
 
 Manual override emits no outputs and cancels pending automation; it preserves
 nitrogen qualification, self-test lock and the nitrous-session hazard latch.

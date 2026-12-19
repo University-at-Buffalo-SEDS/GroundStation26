@@ -312,7 +312,7 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
                 let inventory_retired = turbocharge::liquid_inventory_requalified(&mut rt);
                 if let Err(error) = inventory_retired {
                     rt.engine.status.message = format!(
-                        "Fill closed; old Turbocharge inventory record could not be retired: {error}"
+                        "Fill closed; old Supercharge inventory record could not be retired: {error}"
                     );
                     rt.progress_failed_current();
                 }

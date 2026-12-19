@@ -1155,7 +1155,7 @@ Station section key), `group` (one card per group), `unit`, `type` (`number`/`in
 for this account, `updated_at_ms`/`updated_by`, plus the list's `revision` and `warnings` (each fill or GSE
 pressure set point above its regulator's set pressure: `id`, `target`, `target_psi`, `regulator`,
 `regulator_label`, `regulator_psi`, `sections`, `basis`, `message`; the nitrous tank target is checked
-against the N2 regulator when the tank is supercharged (GSE Turbocharge configured) or the state is not
+against the N2 regulator when the tank is supercharged (GSE Supercharge configured) or the state is not
 known, else against the N2O regulator, and `basis` names that rule (`supercharge`, `no_supercharge`,
 `supercharge_unknown`; `null` for nitrogen set points); a warning only, also posted on the warnings
 channel when it appears, changes or clears). `PUT /api/station/parameters`
@@ -1242,7 +1242,7 @@ change and then also needs the station's software buttons on when the layout's
 `fill_targets_require_actions_enabled` asks (the Actions toggle itself is client-side, so
 the station trusts the flag for it; docs/backend/settings-access.md).
 `launch_mass_min_kg` / `launch_mass_max_kg` (default 4.0 / 9.0) are the inclusive nitrous
-mass window for Launch, retraction and the first Turbocharge, in the target's sign; a save
+mass window for Launch, retraction and the first Supercharge, in the target's sign; a save
 that omits them keeps the station's values. When the mass blocks them, the `Launch`,
 `GroundStationLaunch` and `RetractPlumbing` controls carry a `disabled_reason` naming the
 window and the mass.

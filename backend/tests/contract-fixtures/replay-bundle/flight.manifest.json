@@ -223,7 +223,7 @@
       "media_type": "application/json",
       "path": "config/station/safety_about.json",
       "route": "/api/safety/about",
-      "sha256": "06f26cea6a81192cd4600c5c5da9680247365948efbb551515bf96d52196b423"
+      "sha256": "e68b78d91fef942fb0f53e3bedcb90ae042bd10c515ced9c298fc9710276afdd"
     },
     {
       "bytes": 3474,

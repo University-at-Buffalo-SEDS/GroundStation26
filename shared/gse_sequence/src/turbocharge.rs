@@ -184,27 +184,27 @@ impl Controller {
         let max_added = config
             .turbocharge_max_added_mass_kg
             .filter(|v| v.is_finite() && *v > 0.0)
-            .ok_or("Configure a maximum added nitrogen mass (kg) before Turbocharge")?;
+            .ok_or("Configure a maximum added nitrogen mass (kg) before Supercharge")?;
         let ceiling = config
             .pressure_ceiling_psi
             .filter(|v| v.is_finite() && *v > 0.0)
-            .ok_or("Configure the hardware pressure ceiling before Turbocharge")?;
+            .ok_or("Configure the hardware pressure ceiling before Supercharge")?;
         if !target_mass.is_finite()
             || target_mass == 0.0
             || !pressure_target.is_finite()
             || pressure_target <= config.turbocharge_pressure_deadband_psi
             || pressure_target >= ceiling
         {
-            return Err("Turbocharge requires a valid nitrous mass target and pressure target below the hardware ceiling".into());
+            return Err("Supercharge requires a valid nitrous mass target and pressure target below the hardware ceiling".into());
         }
         if !input.prelaunch || !input.interlock {
-            return Err("Turbocharge requires prelaunch state and the operating interlock".into());
+            return Err("Supercharge requires prelaunch state and the operating interlock".into());
         }
         let mass = fresh(mass, input.now_ms).ok_or("Fresh calibrated fill mass is required")?;
         if prior.is_none() && !config.launch_mass_ready(mass.value, target_mass) {
             config.validate_launch_mass_window()?;
             return Err(format!(
-                "Nitrous mass must be {} to {} kg before Turbocharge",
+                "Nitrous mass must be {} to {} kg before Supercharge",
                 config.launch_mass_min_kg, config.launch_mass_max_kg
             ));
         }
@@ -215,7 +215,7 @@ impl Controller {
                 || e.max_added_nitrogen_mass_kg != max_added
                 || !e.accepts_mass(context, mass, input.now_ms, config.fill_tolerance_kg)
         }) {
-            return Err("Previous Turbocharge inventory evidence no longer matches".into());
+            return Err("Previous Supercharge inventory evidence no longer matches".into());
         }
         let inventory = prior.map_or(mass, |e| Sample {
             value: e.before_mass.value,
@@ -330,16 +330,16 @@ impl Controller {
             return Update::default();
         }
         if context.reset_generation != self.context.reset_generation || !input.prelaunch {
-            return self.cancel("Turbocharge invalidated by launch/recovery generation; no automatic outputs issued",false);
+            return self.cancel("Supercharge invalidated by launch/recovery generation; no automatic outputs issued",false);
         }
         if context != self.context {
             return self.cancel(
-                "Turbocharge source, route, calibration or qualification binding changed; pausing",
+                "Supercharge source, route, calibration or qualification binding changed; pausing",
                 true,
             );
         }
         if input.now_ms < self.last_now {
-            return self.cancel("Turbocharge clock regressed; pausing", true);
+            return self.cancel("Supercharge clock regressed; pausing", true);
         }
         self.last_now = input.now_ms;
         let Some(pressure) = fresh(input.pressure, input.now_ms).filter(|p| p.value >= 0.0) else {
@@ -349,20 +349,20 @@ impl Controller {
             );
         };
         if pressure.value >= self.pressure_limit {
-            let mut update = self.cancel("Turbocharge pressure ceiling reached", true);
+            let mut update = self.cancel("Supercharge pressure ceiling reached", true);
             update.severe_pressure = true;
             return update;
         }
         if !input.interlock {
-            return self.cancel("Turbocharge interlock lost; pausing", true);
+            return self.cancel("Supercharge interlock lost; pausing", true);
         }
         let Some(mass) = fresh(mass, input.now_ms) else {
-            return self.cancel("Turbocharge mass missing, invalid or stale; pausing", true);
+            return self.cancel("Supercharge mass missing, invalid or stale; pausing", true);
         };
         let delta = (mass.value - self.before_mass.value) * self.target_mass.signum();
         if delta > self.max_added || delta < -self.tolerance {
             return self.cancel(
-                "Turbocharge mass is outside the explicit added-mass/loss bounds; pausing",
+                "Supercharge mass is outside the explicit added-mass/loss bounds; pausing",
                 true,
             );
         }
@@ -396,12 +396,12 @@ impl Controller {
                 }
                 Some(_) => {
                     return self.cancel(
-                        "Turbocharge valve reported the opposite state; pausing",
+                        "Supercharge valve reported the opposite state; pausing",
                         true,
                     );
                 }
                 None if input.now_ms.saturating_sub(self.command_since) >= VALVE_ACK_TIMEOUT_MS => {
-                    return self.cancel("Turbocharge valve confirmation timed out; pausing", true);
+                    return self.cancel("Supercharge valve confirmation timed out; pausing", true);
                 }
                 None => return Update::default(),
             }
@@ -415,7 +415,7 @@ impl Controller {
             })
         }) {
             return self.cancel(
-                "Turbocharge valve state is missing, stale or mismatched; pausing",
+                "Supercharge valve state is missing, stale or mismatched; pausing",
                 true,
             );
         }
@@ -445,7 +445,7 @@ impl Controller {
                     return self.configure(Phase::ClosingNitrogen, CLOSED, input.now_ms);
                 }
                 if input.now_ms.saturating_sub(self.since) >= RAISE_TIMEOUT_MS {
-                    return self.cancel("Turbocharge pressure target timed out; pausing", true);
+                    return self.cancel("Supercharge pressure target timed out; pausing", true);
                 }
             }
             Phase::ClosingNitrogen => {
@@ -455,7 +455,7 @@ impl Controller {
             Phase::Settling => {
                 if pressure.value < self.pressure_target - self.pressure_deadband {
                     return self.cancel(
-                        "Pressure fell below the Turbocharge deadband while settling; paused for operator review",
+                        "Pressure fell below the Supercharge deadband while settling; paused for operator review",
                         true,
                     );
                 }
@@ -481,13 +481,13 @@ impl Controller {
                     let added = (mean - self.before_mass.value) * self.target_mass.signum();
                     if !mean.is_finite() || added > self.max_added || added < -self.tolerance {
                         return self.cancel(
-                            "Settled Turbocharge mass is outside its bounds; pausing",
+                            "Settled Supercharge mass is outside its bounds; pausing",
                             true,
                         );
                     }
                     let Some(reached_pressure) = self.reached_pressure else {
                         return self.cancel(
-                            "Turbocharge pressure target has no recorded evidence; pausing",
+                            "Supercharge pressure target has no recorded evidence; pausing",
                             true,
                         );
                     };
@@ -519,7 +519,7 @@ impl Controller {
                     };
                 }
                 if input.now_ms.saturating_sub(self.since) > self.settle_ms + VALVE_ACK_TIMEOUT_MS {
-                    return self.cancel("Turbocharge mass did not settle; pausing", true);
+                    return self.cancel("Supercharge mass did not settle; pausing", true);
                 }
             }
             Phase::Complete | Phase::Cancelled => {}

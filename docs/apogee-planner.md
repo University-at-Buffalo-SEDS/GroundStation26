@@ -2,7 +2,7 @@
 
 The station turns a target apogee and the day's weather into the two numbers the
 fill sequence already uses: the **N2O fill mass target** and the **supercharge
-(Turbocharge) pressure target** (`config/fill_targets.json`, `nitrous.target_mass_kg`
+(Supercharge) pressure target** (`config/fill_targets.json`, `nitrous.target_mass_kg`
 and `nitrous.target_pressure_psi`). It also measures every burn it sees and keeps the
 fires in an archive that the motor model is fitted from.
 
@@ -329,10 +329,10 @@ nominal pressure keeps the burn the team has seen.
   that caps it, chosen by the station's **supercharge rule**
   (`station_parameters::supply_warnings::tank_rule`, the same rule and words as the
   station's supply warnings, [backend/station-parameters.md](backend/station-parameters.md)):
-  - **supercharged** (GSE Turbocharge configured: a maximum added nitrogen mass is set;
+  - **supercharged** (GSE Supercharge configured: a maximum added nitrogen mass is set;
     `limits.regulators.supercharge` `true`): the tank is raised by nitrogen, so the **N2
     regulator set pressure** (default 1000 psi) caps it;
-  - **not supercharged** (Turbocharge off, the GSE default; `supercharge` `false`): the
+  - **not supercharged** (Supercharge off, the GSE default; `supercharge` `false`): the
     tank reaches at most the **N2O regulator set pressure** (default 750 psi) and the N2O
     vapour pressure, so the N2O regulator caps it (the limit sources say so);
   - **not known** (`supercharge` `null`, e.g. on an RRLS): the N2 regulator, as the
@@ -346,7 +346,7 @@ nominal pressure keeps the burn the team has seen.
   `station_parameters::n2_supply_psi`, the regulator never above the N2 bottle), with
   `limits.regulators.source` "station parameters", and the supercharge state from the GSE
   settings (`supply_warnings::supercharge`). They are part of the plan's inputs hash:
-  changing a regulator or switching Turbocharge makes a computed plan stale, and "Set as
+  changing a regulator or switching Supercharge makes a computed plan stale, and "Set as
   fill targets" is refused with the old and new values until the plan is computed again.
   The apply preview's `supply_warnings` lists the station's own supply warning (word for
   word, from `station_parameters::supply_warnings`, with the station's current supercharge
@@ -354,7 +354,7 @@ nominal pressure keeps the burn the team has seen.
   informs and never refuses.
 - Max supercharge pressure: the lowest of the planner's MEOP setting (default 750 psi),
   `gse.pressure_ceiling_psi − gse.turbocharge_pressure_deadband_psi` when set (the
-  Turbocharge controller refuses a target at or above the ceiling), and
+  Supercharge controller refuses a target at or above the ceiling), and
   `gse.overpressure_relief_psi − 50 psi`. A warning is raised if the warm-case vapour
   pressure plus the nitrogen partial pressure exceeds MEOP.
 - Fill target tolerance: the plan rounds the fill to 0.05 kg, inside the
@@ -435,14 +435,14 @@ until the rocket lands.
     tank pressure target 905 psi is above the N2 regulator set pressure 800 psi; it
     can't be reached (the tank is supercharged with nitrogen, so the N2 regulator caps
     it). Raise the regulator setting and compute again, or set the targets by hand.");
-  - Turbocharge was switched on or off since the plan was computed ("Turbocharge was
+  - Supercharge was switched on or off since the plan was computed ("Supercharge was
     switched since this plan was computed (tank not supercharged -> supercharged)");
   - either regulator set pressure changed since the plan was computed (the reason names
     the old and new values);
   - the plan's fill ± the fill tolerance is outside the Launch mass window now;
   - the station mode is Test fire or Testing (no flight to plan; the planner still
     computes there so archived burns can be studied);
-  - the flight state is not Idle or PreFill, or a GSE fill/turbocharge session is
+  - the flight state is not Idle or PreFill, or a GSE fill/supercharge session is
     active (mid-fill or later);
   - the plan is unreachable, stale (older than 30 min) or computed from different
     settings than the current ones.

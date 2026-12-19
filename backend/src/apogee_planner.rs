@@ -683,7 +683,7 @@ fn pressure_limit(state: &AppState, settings: &Settings) -> (f64, Vec<String>) {
     if let Some(c) = cfg.pressure_ceiling_psi {
         let v = f64::from(c - cfg.turbocharge_pressure_deadband_psi);
         sources.push(format!(
-            "GSE pressure ceiling {c:.0} psi minus the {:.0} psi turbocharge deadband",
+            "GSE pressure ceiling {c:.0} psi minus the {:.0} psi supercharge deadband",
             cfg.turbocharge_pressure_deadband_psi
         ));
         limit = limit.min(v);
@@ -868,7 +868,7 @@ pub(crate) fn apply_refusal(state: &AppState) -> Option<String> {
     );
     if gse.engine.active() || fill_phase {
         return Some(
-            "A GSE sequence (fill, turbocharge or test) is running: wait for it to finish.".into(),
+            "A GSE sequence (fill, supercharge or test) is running: wait for it to finish.".into(),
         );
     }
     None
@@ -925,7 +925,7 @@ pub(crate) fn plan_refusal(state: &AppState, plan: &Plan, now: i64) -> Result<()
             None => "unknown",
         };
         return Err(format!(
-            "Turbocharge was switched since this plan was computed (tank {} -> {}): compute it again.",
+            "Supercharge was switched since this plan was computed (tank {} -> {}): compute it again.",
             text(planned.supercharge),
             text(regs.supercharge)
         ));

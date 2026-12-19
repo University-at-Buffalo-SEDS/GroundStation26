@@ -198,7 +198,7 @@ Each refusal names the reason and says nothing was changed:
 | MCP3564R reference changed during or after the samples, or the channel is not at the current reference | 409 |
 | thermal correction saved but no fresh DAQ ADC temperature | 409 |
 | launch countdown (T-minus), or the fire window T0 - 3 s .. T0 + 20 s | 409 |
-| fill work running or propellant loaded (`gse::mission_fill_activity`: nitrogen test, fill, pause, turbocharge, cold flow, Fill/Armed stage); GSE busy | 409 |
+| fill work running or propellant loaded (`gse::mission_fill_activity`: nitrogen test, fill, pause, supercharge, cold flow, Fill/Armed stage); GSE busy | 409 |
 | an automatic zero (tare) capture of the same load cell is pending | 409 |
 
 The launch guard covers every channel; the message names why the channel
@@ -237,7 +237,7 @@ the zero:
   calibration it captured against changed.
 
 `gse::mass_calibration_signature` is a hash of the whole load-cell document,
-so a re-zero changes it like any calibration save, and Turbocharge evidence
+so a re-zero changes it like any calibration save, and Supercharge evidence
 bound to the old calibration is rebound. Because a re-zero is refused while
 fill work runs or propellant is loaded, it never changes the mass
 calibration under a running sequence.

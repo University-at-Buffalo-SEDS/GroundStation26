@@ -28,9 +28,9 @@ Notes on the inputs:
 - **Required boards.** These come from `AppState::board_required_for_progression`. Test-fire
   mode ignores the AV bay (FC, RF, PB).
 - **Fill activity.** True while any of these hold:
-  - the GSE engine is in a nitrogen-test, fill, pause or turbocharge phase, including the
+  - the GSE engine is in a nitrogen-test, fill, pause or supercharge phase, including the
     nitrogen test's passed pressure hold;
-  - turbocharge is active;
+  - supercharge is active;
   - a cold-flow session is active;
   - qualification is in the Fill or Armed stage, meaning propellant is loaded.
 
@@ -119,7 +119,7 @@ state alone (the HITL column above).
 - **Rules that stay keyed on the detailed state, unchanged:**
   - launch lock and reset (see "Launch lock" below);
   - Abort blocks Launch;
-  - turbocharge;
+  - supercharge;
   - overpressure;
   - pause-on-failure;
   - sequence policy.

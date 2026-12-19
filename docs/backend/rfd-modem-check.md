@@ -76,7 +76,7 @@ Neither the check nor the reset runs, not even to read, when:
   states, Armed and Recovery are blocked too, because the radio carries live
   AV-bay or recovery data then;
 * Aborted is allowed only at rest: no Launch command pending, no countdown,
-  no GSE sequence, turbocharge or cold flow, and no ABORT still being
+  no GSE sequence, supercharge or cold flow, and no ABORT still being
   processed or delivered. Applying the profile then costs one modem reboot
   and a few seconds of radio loss, which beats a link left at S5=10 (the
   bench GS restarted while Aborted and never checked its modem);

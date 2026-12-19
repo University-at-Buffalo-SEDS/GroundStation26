@@ -64,7 +64,7 @@ fn title(kind: Kind) -> &'static str {
         Kind::ValveSelfTest => "Valve self-test",
         Kind::NitrogenTest => "Nitrogen test",
         Kind::Fill => "Automatic fill",
-        Kind::Turbocharge => "Turbocharge",
+        Kind::Turbocharge => "Supercharge",
         Kind::ColdFlow => "Auto Cold Flow",
         Kind::ContinueFillSequence => "Fill sequence",
         Kind::IgniterSequence => "Igniter sequence",
@@ -636,7 +636,7 @@ impl Cursor {
             });
         }
         if turbo.phase == TurboPhase::Cancelled {
-            self.snapshot.message=reason.map(bounded_message).unwrap_or_else(||"Turbocharge stopped. Verify actual output reports; safe closure is not implied.".into());
+            self.snapshot.message=reason.map(bounded_message).unwrap_or_else(||"Supercharge stopped. Verify actual output reports; safe closure is not implied.".into());
         }
         self.bound_watch_history()?;
         self.snapshot.validate()?;

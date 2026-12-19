@@ -30,7 +30,7 @@ only while an operator runs a search, and the proximity lock does not use it.
 | What is never refused | The always-allowed set `NEVER_GATED` (no class exists for them, whatever the settings say): Abort, Pause fill, Cancel fill, Dump, NormallyOpen, NitrogenClose, NitrousClose, and the manual valve opens Nitrogen, Nitrous and Pilot (the single-valve toggles the valve controls send: pad crew work valves by hand next to the vehicle); plus Stop, vent, PILOT close, igniter off, Rewind, Reset, Recover and every FC evaluation/abort command (unclassified). By default also the valve self-test and the nitrogen pressure test (exempt; an administrator may gate them again). Served as `allowed_commands`. |
 | No pad set | With the lock on and no pad position saved, distance cannot be checked: nothing is refused for proximity, the status warns ("no pad location is set at the station, so distance cannot be checked … (warning only)"), devices near the pad are not detected and the automatic fill pause cannot trigger. Unknown devices only warn then, whatever the stale policy. |
 | Pad cleared or moved | An in-range or out-of-range report holds only for the pad it was measured against. When the pad is cleared every such report is dropped at once (the device shows "cannot tell: no pad location set at the station"), so an old "someone near the pad" never outlives the pad; when it is moved, devices are unknown until their next report. |
-| Already running | Continues, except a fill or turbocharge, which a confirmed in-range report pauses automatically (`auto_pause_fill`, see below). Nothing else is actuated. |
+| Already running | Continues, except a fill or supercharge, which a confirmed in-range report pauses automatically (`auto_pause_fill`, see below). Nothing else is actuated. |
 | Devices that stop reporting | "Unknown" after the heartbeat timeout (default 60 s). Policy: **warn** (default) or **block**. |
 | Override | Anyone with command permission (`send_commands`), 1–30 min, with a reason and a confirmation; logged and shown to every client; ends early on request. Two scopes: the whole lock, or one device (ignore a stuck or crashed device). Available in every station mode. |
 
@@ -54,7 +54,7 @@ settings: configure the primary and the RRLS.
 | `stale_policy` | `warn` | `warn` / `block` | What an unknown device does. |
 | `heartbeat_timeout_s` | 60 | 30–600 | A participating device silent this long is unknown. Devices report every 15 s. |
 | `exempt_commands` | `["Abort", "CancelFill", "PauseFill", "ValveSelfTest", "NitrogenTest"]` | names from `gateable_commands` or the never-gated safing commands, once each | Commands that run whatever the lock says. Removing a never-gated safing command changes nothing. |
-| `auto_pause_fill` | true | | A confirmed in-range report pauses a running fill or turbocharge (below). |
+| `auto_pause_fill` | true | | A confirmed in-range report pauses a running fill or supercharge (below). |
 
 Exemptions in a file from before they existed default to the list above, so
 the nitrogen pressure test becomes exempt on upgrade; nothing else changes.
@@ -153,10 +153,10 @@ The lock refuses **new** gated commands. In addition, with
 `auto_pause_fill` (default on), when a participating device that is not
 ignored reports a **confirmed** in-range (`in_range: true`, fresh) while a
 nitrous fill (engine phase FillSetup or Filling, or the fill trim
-controller) or a turbocharge runs, the station pauses it: exactly the
+controller) or a supercharge runs, the station pauses it: exactly the
 operator's Pause fill (`gse::pause_fill_for_proximity` runs
 `handle_command_inner(PauseFill)` under the operator dispatch claim, the same
-path as the sequence card's Pause; the turbocharge ends and the engine closes
+path as the sequence card's Pause; the supercharge ends and the engine closes
 every valve, supplies first). It is a warning and a notification to every
 client naming the devices and the radius (the station never knows a
 distance), and an audit event (`auto_paused`): the station acted on the

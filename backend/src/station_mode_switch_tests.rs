@@ -664,7 +664,7 @@ async fn a_merely_busy_gse_lock_is_never_reported_as_turbocharge() {
     // Held past the retry window: the reason says so, not "turbocharge".
     let holder = hold_gse_lock(&f.state, crate::core_busy::CORE_BUSY_RETRY_WINDOW * 2);
     let reason = station_busy(&f.state, false).expect("still busy after the retry window");
-    assert!(!reason.contains("turbocharge"), "{reason}");
+    assert!(!reason.contains("supercharge"), "{reason}");
     assert!(reason.contains("busy"), "{reason}");
     holder.join().unwrap();
     // Turbocharge itself is still named.
@@ -672,7 +672,7 @@ async fn a_merely_busy_gse_lock_is_never_reported_as_turbocharge() {
     assert!(
         station_busy(&f.state, false)
             .unwrap()
-            .contains("turbocharge")
+            .contains("supercharge")
     );
 }
 

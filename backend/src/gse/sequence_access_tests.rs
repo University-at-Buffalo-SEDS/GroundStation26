@@ -491,7 +491,7 @@ async fn admin_route_requires_an_administrator() {
     .unwrap();
     let status: crate::sequence_access::Status = serde_json::from_slice(&body).unwrap();
     assert!(status.launch_sequence_only);
-    assert!(status.disabled_sequences.iter().any(|s| s == "Turbocharge"));
+    assert!(status.disabled_sequences.iter().any(|s| s == "Supercharge"));
     assert!(status.always_kept.iter().any(|s| s.contains("Abort")));
     assert!(status.always_kept.iter().any(|s| s.contains("QD")));
 }

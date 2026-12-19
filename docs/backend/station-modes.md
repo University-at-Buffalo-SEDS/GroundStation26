@@ -135,7 +135,7 @@ The rule is: whatever a fresh start in the new mode would have.
 - GSE qualification state is rebuilt as at start. Outside HITL it is restored
   from the saved qualification file, including the automatic-abort latch. The
   engine status and claim are rebuilt with it.
-- Turbocharge evidence and its binding are cleared.
+- Supercharge evidence and its binding are cleared.
 - The sequence step starts over. The testing-mode modeled retraction is
   dropped.
 - The load-cell calibration is reloaded when the switch changes the
@@ -163,7 +163,7 @@ before.
   commands whose command list allows `StationMode` (an empty list allows every
   command, as for other commands). Anonymous sessions never may.
 - The station must be idle:
-  - no GSE sequence, turbocharge, or claimed or manual valve control;
+  - no GSE sequence, supercharge, or claimed or manual valve control;
   - no pending Launch;
   - flight state Startup or Idle, and the T clock idle;
   - outputs settled: no pending abort, no cold flow, and no queued abort, valve,
@@ -188,7 +188,7 @@ replaying a flight from its SD card after Launch. The contract is
 [../integrated-ground-test.md](../integrated-ground-test.md). In the backend:
 
 - Fill and fire follow test fire (`runtime_mode::is_test_fire_or_igt`): the
-  test-fire fill sequence, turbocharge, QD and overpressure handling, the
+  test-fire fill sequence, supercharge, QD and overpressure handling, the
   test-fire load-cell calibration, the DAQ launch log and load-cell zero at
   Launch, and the test-fire CSV on recording close.
 - The AV bay follows normal (`runtime_mode::is_test_fire` stays test fire
