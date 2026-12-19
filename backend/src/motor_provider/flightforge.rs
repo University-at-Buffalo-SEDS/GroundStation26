@@ -53,7 +53,7 @@ pub struct Description {
     pub problem: Option<String>,
 }
 
-fn request(op: &str) -> Value {
+pub(crate) fn request(op: &str) -> Value {
     json!({"api": API, "version": API_VERSION, "op": op})
 }
 

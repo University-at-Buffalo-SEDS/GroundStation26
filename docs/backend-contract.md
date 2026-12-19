@@ -680,7 +680,8 @@ changes the station.
 
 ## Simulator: Flight setup, Targets, Compare, Refine
 
-Planning and comparison pages of the Simulator ([simulator runs](simulator-runs.md)). None of them sends a board
+Planning and comparison pages of the Simulator ([simulator runs](simulator-runs.md),
+[FlightForge worker](flightforge-worker.md)). None of them sends a board
 command or changes the station's operational settings; the lists they show
 are re-read when `/api/sim/progress` `revisions` move.
 
@@ -691,6 +692,12 @@ are re-read when `/api/sim/progress` `revisions` move.
 | `GET /api/sim/flight_setup` | `{format:"gs26.sim_flight_setup", label, result:{id, computed_ms, by, vehicle, solution:{status, target_apogee_m, fill_mass_kg, supercharge_psi, apogee_m, apogee_band_m, apogee_band_confidence, max_achievable_apogee_m, min_achievable_apogee_m, rail_exit_mps, max_mach, time_to_apogee_s, burnout_s, drift_m, drift_bearing_deg, impulse_ns, warnings}}\|null, running, limits, note}` | view data |
 | `POST /api/sim/flight_setup` `{target_apogee_m}` | 202 `{task}` (progress `planner:<ms>`); 409 while one runs | send commands |
 | `GET /api/sim/compare?kind=flight\|fire&runs=&recordings=&fires=` | `{format:"gs26.sim_compare", kind, quantity, unit, aligned_on:"liftoff"\|"ignition", reference, series:[{id, source:"sim_run"\|"recording"\|"fire", label, simulated, points:[[t_s, value]]}], rows:[{key, label, quantity, values:[{series, value, delta, pct}]}], warnings}`; at most 6 series, 400 points each | view data |
+| `GET /api/flightforge/worker` | `{format:"gs26.flightforge_worker", running, program, api, commit, capabilities, reason, features:[{id, label, needs_api, needs_capabilities, available, reason}]}` | view data |
+| `GET /api/flightforge/refines`, `GET /api/flightforge/refines/{id}` | the list `{format:"gs26.flightforge_refines", label, refines:[record without curves], refined, limits}`; a record `{format:"gs26.flightforge_refine", id, label, simulated, created_ms, by, run_id, run_name, recording_id, recording_label, fit, state, error, ended_ms, vehicle_start, program, result:{fitted:{cd_scale?, dry_mass_kg?: {value, sigma, start, at_limit}}, correlation, quality, curves:{time_s, measured_m, before_m, after_m}, warnings}\|null, manual:[{cd_scale, dry_mass_kg, rms_m, apogee_m, measured_apogee_m, window_s, curve:{time_s, measured_m, sim_m}, at_ms}]}` | view data |
+| `POST /api/flightforge/refines` `{recording_id, run_id, fit?}` | 202 and the running record (progress `ff:<id>`, cancellable); 503 with the reason when the worker lacks the feature | send commands |
+| `POST /api/flightforge/refines/{id}/manual` `{cd_scale?, dry_mass_kg?}` | 202 `{task}`; the try is appended to `manual` | send commands |
+| `DELETE /api/flightforge/refines/{id}` | `{deleted:[id]}` | administrator |
+| `GET /api/flightforge/refined`, `PUT` `{refine_id, method:"fit"\|"manual", manual_index?}`, `DELETE` | `{format:"gs26.flightforge_refined", refined:{label:"refined", cd_scale, dry_mass_kg, cd_scale_sigma, dry_mass_sigma_kg, refine_id, method, recording_id, set_ms, by}\|null}` | view data; PUT/DELETE send commands |
 
 The Simulator's catalog `defaults` add `fill_kg` and `planning_targets` (the
 planning targets, when set; `supercharge_psi` then follows them), and each

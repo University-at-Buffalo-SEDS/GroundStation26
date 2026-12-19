@@ -93,6 +93,7 @@ mod flight_sim;
 mod flight_sim_runtime;
 #[cfg(test)]
 mod flight_validation;
+mod flightforge_worker;
 mod geo_valid;
 mod gpio;
 mod gpio_panel;

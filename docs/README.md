@@ -9,6 +9,9 @@ independently.
   time estimates.
 - [Private motor data files](motor-data.md): the folder the hybrid motor model
   reads, how to install it on a station, and what works without it.
+- [FlightForge worker adapter](flightforge-worker.md): the worker the station starts for the
+  Simulator's Refine page, the calls it passes on, the worker API each feature needs and when the
+  worker may compute.
 - [Motor provider and grain](motor-provider.md): FlightForge as a separate program or the
   built-in model, the explicit grain setting, and the setup stamped into captures and reports.
 - [Dashboard and media API contract](frontend/api.md): primary model view,

@@ -359,6 +359,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .merge(crate::sim_progress::routes())
         .merge(crate::sim_planning::routes())
         .merge(crate::sim_compare::routes())
+        .merge(crate::flightforge_worker::routes())
         .merge(crate::los_predict::routes())
         .merge(crate::live_prediction::routes())
         .merge(crate::sim_weather::routes())
