@@ -441,6 +441,8 @@ fn the_live_apogee_convergence_against_the_actual_apogee() {
     let mut h = history();
     let mut first = in_flight(T0 + 1_000, 1, SEG, 2600.0);
     first["output"]["apogee_trace"] = json!([
+        // On the pad, before liftoff: left out.
+        trace_entry(0, T0 - 5_000, 2.0, 5.0, "measured"),
         trace_entry(1, T0 + 1_000, 2600.0, 400.0, "boost"),
         trace_entry(2, T0 + 2_000, 2300.0, 250.0, "boost"),
         trace_entry(3, T0 + 5_000, 2160.0, 120.0, "coast"),
@@ -462,7 +464,7 @@ fn the_live_apogee_convergence_against_the_actual_apogee() {
     assert!((c.confidence - 0.9).abs() < 1e-9);
     assert_eq!(c.x_label, "s from liftoff");
     let p = &c.points[0];
-    assert_eq!((p.seq, p.t_s, p.basis.as_str()), (1, 0.7, "boost"));
+    assert_eq!((p.seq, p.t_s, p.basis.as_str()), (1, 0.65, "boost"));
     assert_eq!(
         (p.error_m, p.error_pct, p.band_held),
         (Some(-500.0), Some(-23.81), Some(false))
@@ -474,9 +476,10 @@ fn the_live_apogee_convergence_against_the_actual_apogee() {
     );
     assert_eq!(c.marks[1].apogee_m, 2300.0);
     assert_eq!(c.marks[3].error_m, Some(2.0));
-    // Within 5 % from the first coast update (2160 m, 2.9 %); within 1 % from 2120 m (0.95 %).
-    assert_eq!(c.within_5pct_from_s, Some(4.7));
-    assert_eq!(c.within_1pct_from_s, Some(14.7));
+    // Within 5 % from the first coast update (2160 m, 2.9 %); within 1 % from
+    // 2120 m (0.95 %); times on the data clock (from_t_ms).
+    assert_eq!(c.within_5pct_from_s, Some(4.65));
+    assert_eq!(c.within_1pct_from_s, Some(14.65));
     assert_eq!(c.band_held_share, Some(round(5.0 / 6.0, 3)));
     // The trace-only record is no refinement row.
     assert_eq!(a.refinements.len(), 2);

@@ -715,14 +715,16 @@ pub(crate) fn convergence(
         .filter(|r| stage(r) == "in_flight")
         .flat_map(|r| r["output"]["apogee_trace"].as_array().into_iter().flatten())
         .collect();
-    entries.sort_by_key(|e| {
-        (
-            e["created_ms"].as_i64().unwrap_or(0),
-            e["seq"].as_u64().unwrap_or(0),
-        )
-    });
+    // On the data's clock (the newest sample each update was made from),
+    // which a replay keeps too; the wall clock only as a fallback.
+    let at = |e: &Value| e["from_t_ms"].as_i64().or_else(|| e["created_ms"].as_i64());
+    entries.sort_by_key(|e| (at(e).unwrap_or(0), e["seq"].as_u64().unwrap_or(0)));
     entries.dedup_by_key(|e| e["seq"].as_u64());
-    let z = zero.or_else(|| entries.first().and_then(|e| e["created_ms"].as_i64()));
+    // Updates from before liftoff (the pad) say nothing about convergence.
+    if let Some(z) = zero {
+        entries.retain(|e| at(e).is_some_and(|t| t >= z));
+    }
+    let z = zero.or_else(|| entries.first().and_then(|e| at(e)));
     let err = |p: f64| actual.map(|a| round(a - p, 1));
     let pct = |p: f64| {
         actual
@@ -737,7 +739,7 @@ pub(crate) fn convergence(
                 num(&e["low_m"])?,
                 num(&e["high_m"])?,
             );
-            let t = e["created_ms"].as_i64()?;
+            let t = at(e)?;
             Some(ConvergencePoint {
                 seq: e["seq"].as_u64().unwrap_or(0),
                 t_s: round((t - z.unwrap_or(t)) as f64 / 1000.0, 2),

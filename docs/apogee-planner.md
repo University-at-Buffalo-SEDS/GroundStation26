@@ -967,8 +967,9 @@ recorded" or "not predicted by this stage") and `landing` (`predicted_lat_deg`,
 `actual` (the reference line, `null`: not recorded), `actual_label`);
 `apogee_convergence` (how the live apogee converged, docs/live-prediction.md "Live
 apogee": `title`, `unit`, `x_label`, `confidence` (0.9), `points` (every in-flight
-update from the records' `apogee_trace`, evenly thinned to at most 600, the last kept:
-`seq`, `t_s`, `apogee_m`, `low_m`, `high_m`, `basis`, `error_m` and `error_pct`
+update from the records' `apogee_trace` after liftoff, evenly thinned to at most 600,
+the last kept: `seq`, `t_s` (from the data time each update was made from,
+`from_t_ms`), `apogee_m`, `low_m`, `high_m`, `basis`, `error_m` and `error_pct`
 (actual − predicted), `band_held`), `actual`, `actual_label`, `marks` (the first
 update, the last in the burn, the first in the coast, the first on the measured
 apogee, the last: `id`, `label`, `t_s`, `apogee_m`, `low_m`, `high_m`, `error_m`,
