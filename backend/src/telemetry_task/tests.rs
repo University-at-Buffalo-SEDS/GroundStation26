@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::{Notify, broadcast, mpsc};
 
+mod board_lag_ingress;
 mod dequeue_and_clock;
 mod flight_commands;
 mod flight_state_commands;

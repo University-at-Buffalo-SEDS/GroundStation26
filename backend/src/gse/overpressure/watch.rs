@@ -158,3 +158,98 @@ pub(crate) fn spawn(state: Arc<AppState>) -> std::io::Result<std::thread::JoinHa
         }
     })
 }
+
+/// The watch's own receive path (not the telemetry worker) takes a Valve
+/// Board's learned steady clock lag out of tank pressure ages, and a stream
+/// that stops still degrades protection. Synthetic data only.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Network time now and its epoch, as the receipt reads it.
+    fn network_now() -> (i64, u16) {
+        crate::telemetry_task::network_time_router()
+            .and_then(|router| router.network_time_ms_with_epoch())
+            .map(|(ms, epoch)| (ms as i64, epoch))
+            .unwrap_or_else(|| (crate::telemetry_task::displayed_network_utc_ms(), 0))
+    }
+
+    fn tank_packet(behind_ms: i64, last: &mut i64) -> Packet {
+        // Each stamp distinct: the watch drops a repeated capture.
+        let (mut now, mut epoch) = network_now();
+        while now - behind_ms <= *last {
+            std::thread::sleep(Duration::from_millis(1));
+            (now, epoch) = network_now();
+        }
+        *last = now - behind_ms;
+        Packet::new(
+            crate::telemetry_schema::data_type(crate::telemetry_schema::OX_TANK_PRESSURE),
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            crate::types::Board::ValveBoard.sender_id(),
+            u64::try_from(*last).unwrap(),
+            std::sync::Arc::from(300.0f32.to_le_bytes().to_vec()),
+        )
+        .unwrap()
+        .with_time_epoch(epoch)
+    }
+
+    #[tokio::test]
+    async fn the_watch_applies_a_steady_valve_board_lag_and_a_stopped_stream_still_degrades() {
+        let (state, _sent, _peer) = crate::gse::tests::button_test_state().await;
+        let t = Thresholds {
+            relief_psi: 850.0,
+            abort_psi: 950.0,
+            pilot_ms: 1_000,
+        };
+        let published = Published {
+            clock: Instant::now() - Duration::from_secs(60),
+            test_now_ms: None,
+            sample: None,
+            thresholds: t,
+        };
+        let watch = Watch::default();
+        let lags = crate::network_stamp::board_lag::isolate_for_test(0);
+        let mut monitor = Monitor::default();
+        let (mut last_stamp, mut last_at) = (0, 0);
+        // 50 Hz for 12 s of the lag table's clock; the board 2.5 s behind.
+        for step in 0..600u64 {
+            let now = 10_000 + step * 20;
+            lags.set_now_ms(step * 20);
+            leaf(&watch.inbox)
+                .packets
+                .push_back(tank_packet(2_500, &mut last_stamp));
+            let sample = watch.next(&state, &published).expect("admitted");
+            let age = published.now().saturating_sub(sample.at_ms);
+            if step * 20 < 10_000 {
+                assert!(age >= 2_500, "not learned yet at {step}: {age} ms");
+            } else {
+                assert!(
+                    age <= 200,
+                    "the learned lag is taken out at {step}: {age} ms"
+                );
+            }
+            // The monitor on the synthetic clock, with the age the watch gave.
+            last_at = now - age;
+            monitor.observe(
+                Some(Sample {
+                    value: sample.value,
+                    at_ms: last_at,
+                }),
+                now,
+                &t,
+            );
+        }
+        assert_eq!(
+            monitor.degraded(10_000 + 600 * 20),
+            None,
+            "live data is fresh"
+        );
+        // The stream stops: about 2.1 s after the last sample protection degrades.
+        monitor.observe(None, last_at + 2_100, &t);
+        let why = monitor.degraded(last_at + 2_100).unwrap_or_default();
+        assert!(
+            why.contains("no fresh tank pressure reading"),
+            "a stopped stream still degrades: {why}"
+        );
+    }
+}

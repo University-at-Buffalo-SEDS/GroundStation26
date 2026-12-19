@@ -805,28 +805,8 @@ pub(super) async fn handle_packet_inner(
             );
         }
         let rows = telemetry_rows_from_packet_values(state, &pkt, &sender_id, values_vec);
-        let live_receipt = crate::gse::ValveReceipt {
-            network_ms: crate::network_stamp::receipt_ms_for_packet(
-                &pkt,
-                recording_network_utc_ms().unwrap_or(ts_ms),
-            ),
-            source_epoch: pkt.time_epoch(),
-            monotonic_at: std::time::Instant::now(),
-            simulation_ms: crate::simulation_clock_ms(),
-        };
-        // Known UTC data retains source age; receipt cannot turn a delayed
-        // network batch into fresh independent tare observations. Unsynced
-        // boot clocks retain receipt-time compatibility and PacketID dedup.
-        let tare_receipt = live_receipt.network_ms;
-        let tare_source_fresh = i64::try_from(pkt.timestamp()).ok().is_some_and(|source| {
-            if source >= 1_577_836_800_000 && tare_receipt >= 1_577_836_800_000 {
-                tare_receipt
-                    .checked_sub(source)
-                    .is_some_and(|age| (-100..=2000).contains(&age))
-            } else {
-                source >= 0
-            }
-        });
+        let live_receipt = live_receipt(&pkt, ts_ms);
+        let tare_source_fresh = tare_source_fresh(&pkt, live_receipt.network_ms);
         let gateway_condition = if pkt.data_type()
             == crate::telemetry_schema::data_type("BATTERY_VOLTAGE")
             && is_fill_system_battery_sender(&sender_id)
@@ -1060,4 +1040,34 @@ pub(super) async fn handle_packet_inner(
 
         Vec::new()
     }
+}
+
+/// The receipt the live paths (load-cell captures, auto-tare, tank pressure)
+/// judge `pkt` by: network time in the packet's time base, less the sender's
+/// learned steady clock lag (`network_stamp::board_lag`).
+pub(super) fn live_receipt(pkt: &Packet, ts_ms: i64) -> crate::gse::ValveReceipt {
+    crate::gse::ValveReceipt {
+        network_ms: crate::network_stamp::receipt_ms_for_packet(
+            pkt,
+            recording_network_utc_ms().unwrap_or(ts_ms),
+        ),
+        source_epoch: pkt.time_epoch(),
+        monotonic_at: std::time::Instant::now(),
+        simulation_ms: crate::simulation_clock_ms(),
+    }
+}
+
+/// Known UTC data retains source age; receipt cannot turn a delayed network
+/// batch into fresh independent tare observations. Unsynced boot clocks
+/// retain receipt-time compatibility and PacketID dedup.
+pub(super) fn tare_source_fresh(pkt: &Packet, tare_receipt: i64) -> bool {
+    i64::try_from(pkt.timestamp()).ok().is_some_and(|source| {
+        if source >= 1_577_836_800_000 && tare_receipt >= 1_577_836_800_000 {
+            tare_receipt
+                .checked_sub(source)
+                .is_some_and(|age| (-100..=2000).contains(&age))
+        } else {
+            source >= 0
+        }
+    })
 }

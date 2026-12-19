@@ -30,16 +30,33 @@ judged by its true age and ordered correctly on both sides of it; nothing has to
 be re-sent after a step. A board whose clock still runs behind network time
 (its sync has not converged) makes its stamps look old by that lag. The
 station measures it per board as the smallest apparent age over continuous
-traffic (the network health clock column shows the same lag) and, after 10 s
-without a gap of more than 1 s in that board's packets, takes it out of the
-receive-path freshness checks (tank overpressure, load-cell captures and
-auto-tare, valve reports, umbilical status, igniter sense, launch-log status),
-at most 5 s. It is relearned from zero after a gap of more than 1 s or a new
-epoch, so the first 10 s of a backlog delivered after an outage still count as
-old; a backlog that keeps draining longer, or a queue that grows without a gap,
-can be forgiven up to the 5 s cap like a lagging clock. A stream that stops is
-never freshened. Network time labels use the router's synchronized UTC
-when available. RRLS must receive its time from
+traffic; the network health clock column always shows this raw lag. It cannot
+tell a lagging clock from a transport queue by one measurement, but a clock
+offset is steady and a growing or draining queue is not, so the receive-path
+freshness checks (tank overpressure, load-cell captures and auto-tare, valve
+reports, umbilical status, igniter sense, launch-log status) subtract the lag
+only when all of these hold:
+
+- the board's packets have arrived for 10 s with no gap of more than 1 s and
+  no new epoch;
+- the smallest apparent ages of the last two complete 5 s windows and of the
+  window now running all lie within 200 ms of each other.
+
+The subtracted lag is the smallest of those three window floors, at most 5 s
+and at most the packet's own age. It follows a real lag that rises or falls
+once the windows agree on the new value (within about 15 s of the change).
+
+What is forgiven: a steady clock lag up to 5 s (for example a board 2.5 s
+behind), and a queue that stays steady or changes by less than 200 ms over
+about 10 s, which looks exactly like one. What is not forgiven: a queue that
+grows or drains by more than 200 ms over about 10 s (forgiveness stops in the
+window where the change starts); any delay on top of the floor (a late packet keeps its delay); the
+first 10 s after a gap of more than 1 s or a new epoch, so a backlog delivered
+after an outage counts as old; and a stream that stops, which is never
+freshened: with no packets, overpressure protection degrades about 2.1 s after
+the last sample as before.
+
+Network time labels use the router's synchronized UTC when available. RRLS must receive its time from
 the primary; direct network-clock writes on RRLS return a conflict response.
 
 AV-bay underglow, FC buzzer, and T-clock reset are available in normal, HITL,
