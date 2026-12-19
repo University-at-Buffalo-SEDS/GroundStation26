@@ -8,8 +8,9 @@
 //!   apogee, the maximum speed and the landing point. A per-stage table (the
 //!   standing pre-fill target and post-fill estimate at launch, the first and
 //!   last in-flight refinement, the last post-landing area), every in-flight
-//!   refinement by `seq`, the predicted apogee over time, and the predicted
-//!   landing points around the actual one.
+//!   refinement by `seq`, the predicted apogee over time, the live apogee's
+//!   convergence (every in-flight update's apogee and 90 % band against the
+//!   actual apogee), and the predicted landing points around the actual one.
 //! - **Motor** (a test fire, or no flight): the motor prediction against the
 //!   measured burn, the burn report's own comparison (`BurnReport::comparison`),
 //!   not recomputed here.
@@ -36,6 +37,8 @@ const POST_LANDING_SPAN_MS: i64 = 6 * 3_600_000;
 const GROUND_SPAN_MS: i64 = 24 * 3_600_000;
 /// Points the apogee chart carries at most (the newest ground records first dropped).
 const MAX_CHART_POINTS: usize = 300;
+/// Points the convergence trace carries at most (evenly thinned, the last kept).
+const MAX_CONVERGENCE_POINTS: usize = 600;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,6 +67,8 @@ pub struct PredictionAccuracy {
     /// Every in-flight refinement, by `seq`.
     pub refinements: Vec<StageRow>,
     pub apogee_chart: ApogeeChart,
+    /// The live apogee per in-flight update against the actual apogee.
+    pub apogee_convergence: ApogeeConvergence,
     pub landing_plot: LandingPlot,
     pub motor: Option<MotorAccuracy>,
     pub notes: Vec<String>,
@@ -156,6 +161,64 @@ pub struct ApogeeChart {
     /// The reference line (None: not recorded).
     pub actual: Option<f64>,
     pub actual_label: String,
+}
+
+/// One live apogee update: the prediction and its band, and its error.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConvergencePoint {
+    pub seq: u64,
+    /// Seconds from the time zero, at the prediction's run.
+    pub t_s: f64,
+    pub apogee_m: f64,
+    pub low_m: f64,
+    pub high_m: f64,
+    /// `boost`, `coast` or `measured`.
+    pub basis: String,
+    /// actual − predicted (None: the actual is not recorded).
+    pub error_m: Option<f64>,
+    pub error_pct: Option<f64>,
+    /// The band held the actual apogee.
+    pub band_held: Option<bool>,
+}
+
+/// A milestone of the convergence: the error at a moment of the flight.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConvergenceMark {
+    pub id: String,
+    pub label: String,
+    pub t_s: f64,
+    pub apogee_m: f64,
+    pub low_m: f64,
+    pub high_m: f64,
+    pub error_m: Option<f64>,
+    pub error_pct: Option<f64>,
+}
+
+/// How the live apogee converged on the actual apogee.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApogeeConvergence {
+    pub title: String,
+    pub unit: String,
+    pub x_label: String,
+    /// The band's confidence (0.9).
+    pub confidence: f64,
+    pub points: Vec<ConvergencePoint>,
+    pub actual: Option<f64>,
+    pub actual_label: String,
+    /// The first update, the last in the burn, the first in the coast, the
+    /// first on the measured apogee and the last.
+    pub marks: Vec<ConvergenceMark>,
+    /// Seconds from the time zero from which every update stayed within 5 %
+    /// and within 1 % of the actual apogee (None: never, or no actual).
+    pub within_5pct_from_s: Option<f64>,
+    pub within_1pct_from_s: Option<f64>,
+    /// Share of the updates (0..1) whose band held the actual apogee.
+    pub band_held_share: Option<f64>,
+    /// Updates recorded (before thinning).
+    pub updates: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -573,7 +636,18 @@ pub(crate) fn flight(
     out.status_label = status_label(&out.status);
     out.records_matched = records.len();
     let z = zero.map(|z| z.0);
-    let rows: Vec<StageRow> = records.iter().map(|r| row(r, &actual, z)).collect();
+    let rows: Vec<StageRow> = records
+        .iter()
+        .filter(|r| r["output"]["trace_only"] != true)
+        .map(|r| row(r, &actual, z))
+        .collect();
+    out.apogee_convergence = convergence(
+        &records,
+        actual.apogee_m,
+        &actual.apogee_source,
+        z,
+        &out.time_zero_label,
+    );
     let last = |s: &str| rows.iter().rfind(|r| r.stage == s).cloned();
     let in_flight: Vec<StageRow> = rows
         .iter()
@@ -625,6 +699,139 @@ pub(crate) fn flight(
     out.landing_plot = landing_plot(summary, &actual, &out.stages, &out.refinements);
     out.actual = actual;
     out
+}
+
+/// The live apogee entries the in-flight records carry (`apogee_trace`), in
+/// order, against the actual apogee.
+pub(crate) fn convergence(
+    records: &[Value],
+    actual: Option<f64>,
+    actual_source: &str,
+    zero: Option<i64>,
+    zero_label: &str,
+) -> ApogeeConvergence {
+    let mut entries: Vec<&Value> = records
+        .iter()
+        .filter(|r| stage(r) == "in_flight")
+        .flat_map(|r| r["output"]["apogee_trace"].as_array().into_iter().flatten())
+        .collect();
+    entries.sort_by_key(|e| {
+        (
+            e["created_ms"].as_i64().unwrap_or(0),
+            e["seq"].as_u64().unwrap_or(0),
+        )
+    });
+    entries.dedup_by_key(|e| e["seq"].as_u64());
+    let z = zero.or_else(|| entries.first().and_then(|e| e["created_ms"].as_i64()));
+    let err = |p: f64| actual.map(|a| round(a - p, 1));
+    let pct = |p: f64| {
+        actual
+            .filter(|a| *a != 0.0)
+            .map(|a| round((a - p) / a * 100.0, 2))
+    };
+    let points: Vec<ConvergencePoint> = entries
+        .iter()
+        .filter_map(|e| {
+            let (a, lo, hi) = (
+                num(&e["apogee_m_agl"])?,
+                num(&e["low_m"])?,
+                num(&e["high_m"])?,
+            );
+            let t = e["created_ms"].as_i64()?;
+            Some(ConvergencePoint {
+                seq: e["seq"].as_u64().unwrap_or(0),
+                t_s: round((t - z.unwrap_or(t)) as f64 / 1000.0, 2),
+                apogee_m: a,
+                low_m: lo,
+                high_m: hi,
+                basis: e["basis"].as_str().unwrap_or_default().to_owned(),
+                error_m: err(a),
+                error_pct: pct(a),
+                band_held: actual.map(|x| lo <= x && x <= hi),
+            })
+        })
+        .collect();
+    let within_from = |limit: f64| -> Option<f64> {
+        actual?;
+        let last_out = points
+            .iter()
+            .rposition(|p| p.error_pct.is_none_or(|e| e.abs() > limit));
+        match last_out {
+            None => points.first().map(|p| p.t_s),
+            Some(i) => points.get(i + 1).map(|p| p.t_s),
+        }
+    };
+    let mark = |id: &str, label: &str, p: &ConvergencePoint| ConvergenceMark {
+        id: id.into(),
+        label: label.into(),
+        t_s: p.t_s,
+        apogee_m: p.apogee_m,
+        low_m: p.low_m,
+        high_m: p.high_m,
+        error_m: p.error_m,
+        error_pct: p.error_pct,
+    };
+    let mut marks = Vec::new();
+    if let Some(p) = points.first() {
+        marks.push(mark("first", "First update", p));
+    }
+    if let Some(p) = points.iter().rfind(|p| p.basis == "boost") {
+        marks.push(mark("last_boost", "Last update in the burn", p));
+    }
+    if let Some(p) = points.iter().find(|p| p.basis == "coast") {
+        marks.push(mark("first_coast", "First update in the coast", p));
+    }
+    if let Some(p) = points.iter().find(|p| p.basis == "measured") {
+        marks.push(mark("measured", "Apogee measured", p));
+    }
+    if points.len() > 1
+        && let Some(p) = points.last()
+    {
+        marks.push(mark("last", "Last update", p));
+    }
+    let held: Vec<bool> = points.iter().filter_map(|p| p.band_held).collect();
+    let band_held_share = (!held.is_empty()).then(|| {
+        round(
+            held.iter().filter(|h| **h).count() as f64 / held.len() as f64,
+            3,
+        )
+    });
+    let (within_5pct_from_s, within_1pct_from_s) = (within_from(5.0), within_from(1.0));
+    let updates = points.len();
+    let points = if updates > MAX_CONVERGENCE_POINTS {
+        let step = updates as f64 / MAX_CONVERGENCE_POINTS as f64;
+        let mut thin: Vec<ConvergencePoint> = (0..MAX_CONVERGENCE_POINTS - 1)
+            .map(|i| points[(i as f64 * step) as usize].clone())
+            .collect();
+        thin.extend(points.last().cloned());
+        thin
+    } else {
+        points
+    };
+    ApogeeConvergence {
+        title: "Live apogee prediction against the actual apogee".into(),
+        unit: "m".into(),
+        x_label: format!(
+            "s from {}",
+            if zero.is_some() {
+                zero_label
+            } else {
+                "the first update"
+            }
+        ),
+        confidence: flight_predictor::band::CONFIDENCE,
+        points,
+        actual,
+        actual_label: match actual {
+            Some(_) => format!("actual apogee ({actual_source})"),
+            None => format!("actual apogee: {NOT_RECORDED}"),
+        },
+        marks,
+        within_5pct_from_s,
+        within_1pct_from_s,
+        band_held_share,
+        updates,
+    }
 }
 
 fn landing_plot(

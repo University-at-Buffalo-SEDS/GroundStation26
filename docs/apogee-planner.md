@@ -965,7 +965,17 @@ recorded" or "not predicted by this stage") and `landing` (`predicted_lat_deg`,
 `predicted_lon_deg`, `distance_m`, `bearing_deg`, `note`); `apogee_chart` (`title`,
 `unit`, `x_label`, `points` {`t_s`, `value`, `stage`, `label`, `before_launch`},
 `actual` (the reference line, `null`: not recorded), `actual_label`);
-`landing_plot` (`title`, `reference` (`actual landing`, else `pad`), `actual`,
+`apogee_convergence` (how the live apogee converged, docs/live-prediction.md "Live
+apogee": `title`, `unit`, `x_label`, `confidence` (0.9), `points` (every in-flight
+update from the records' `apogee_trace`, evenly thinned to at most 600, the last kept:
+`seq`, `t_s`, `apogee_m`, `low_m`, `high_m`, `basis`, `error_m` and `error_pct`
+(actual − predicted), `band_held`), `actual`, `actual_label`, `marks` (the first
+update, the last in the burn, the first in the coast, the first on the measured
+apogee, the last: `id`, `label`, `t_s`, `apogee_m`, `low_m`, `high_m`, `error_m`,
+`error_pct`), `within_5pct_from_s` and `within_1pct_from_s` (from when every later
+update stayed within 5 % / 1 % of the actual), `band_held_share` (the share of
+updates whose band held the actual), `updates`; no actual: no errors, and the label
+says "not recorded"); `landing_plot` (`title`, `reference` (`actual landing`, else `pad`), `actual`,
 `pad` and `predicted` points {`label`, `stage`, `lat_deg`, `lon_deg`, `east_m`,
 `north_m`} around the reference); `motor` (`prediction_label`, `measured_label`,
 `rows`: the comparison rows); `notes`. The flight export (no range, matched

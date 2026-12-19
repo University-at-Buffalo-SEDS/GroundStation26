@@ -21,6 +21,20 @@
       "unit": "",
       "x_label": ""
     },
+    "apogee_convergence": {
+      "actual": null,
+      "actual_label": "",
+      "band_held_share": null,
+      "confidence": 0.0,
+      "marks": [],
+      "points": [],
+      "title": "",
+      "unit": "",
+      "updates": 0,
+      "within_1pct_from_s": null,
+      "within_5pct_from_s": null,
+      "x_label": ""
+    },
     "columns": [],
     "flight_ids": [],
     "kind": "motor",

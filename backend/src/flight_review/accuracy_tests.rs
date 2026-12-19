@@ -72,11 +72,35 @@ pub(crate) fn sample_history(flight_id: &str) -> Vec<Value> {
         targets(T0 - 3_600_000, flight_id, 2000.0),
         targets(T0 - 1_800_000, flight_id, 2050.0),
         estimate(T0 - 600_000, flight_id, 2000.0),
-        in_flight(T0 + 2_000, 1, flight_id, 1900.0),
-        in_flight(T0 + 12_000, 21, flight_id, 2080.0),
-        in_flight(T0 + 22_000, 41, flight_id, 2098.0),
+        with_trace(in_flight(T0 + 2_000, 1, flight_id, 1900.0), 1, 1),
+        with_trace(in_flight(T0 + 12_000, 21, flight_id, 2080.0), 2, 21),
+        with_trace(in_flight(T0 + 22_000, 41, flight_id, 2098.0), 22, 41),
         post_landing(T0 + 150_000, flight_id),
     ]
+}
+
+/// Invented live apogee entries `from..=to` (an update every 0.5 s from
+/// T-0 + 2 s, the burn until #6, converging on 2430 m).
+fn with_trace(mut r: Value, from: u64, to: u64) -> Value {
+    let trace: Vec<Value> = (from..=to)
+        .map(|seq| {
+            let t = T0 + 2_000 + (seq as i64 - 1) * 500;
+            let k = (seq as f64 - 1.0) / 40.0;
+            let apogee = (2430.0 - 500.0 * (1.0 - k).powi(3)).round();
+            let half = (300.0 * (1.0 - k).powi(2) + 6.0).round();
+            let basis = if seq <= 6 {
+                "boost"
+            } else if seq < 40 {
+                "coast"
+            } else {
+                "measured"
+            };
+            json!({"seq": seq, "created_ms": t, "from_t_ms": t - 40, "apogee_m_agl": apogee,
+                "low_m": apogee - half, "high_m": apogee + half, "basis": basis})
+        })
+        .collect();
+    r["output"]["apogee_trace"] = Value::Array(trace);
+    r
 }
 
 fn history() -> Vec<Value> {
@@ -402,4 +426,71 @@ async fn review_of_a_capture_reads_its_history() {
             .any(|(f, _)| f.starts_with("prediction_accuracy")),
         "a custom window's export is unchanged"
     );
+}
+
+fn trace_entry(seq: u64, t: i64, apogee: f64, half: f64, basis: &str) -> Value {
+    json!({"seq": seq, "created_ms": t, "from_t_ms": t - 50, "apogee_m_agl": apogee,
+        "low_m": apogee - half, "high_m": apogee + half, "basis": basis})
+}
+
+/// The live apogee per update (the records' `apogee_trace`, the last batch
+/// in a trace-only record) against the actual 2100 m: the points, the
+/// milestones, when it stayed within 5 % and 1 %, and how often the band held.
+#[test]
+fn the_live_apogee_convergence_against_the_actual_apogee() {
+    let mut h = history();
+    let mut first = in_flight(T0 + 1_000, 1, SEG, 2600.0);
+    first["output"]["apogee_trace"] = json!([
+        trace_entry(1, T0 + 1_000, 2600.0, 400.0, "boost"),
+        trace_entry(2, T0 + 2_000, 2300.0, 250.0, "boost"),
+        trace_entry(3, T0 + 5_000, 2160.0, 120.0, "coast"),
+    ]);
+    let mut second = in_flight(T0 + 15_000, 20, SEG, 2120.0);
+    second["output"]["apogee_trace"] = json!([
+        trace_entry(4, T0 + 15_000, 2120.0, 30.0, "coast"),
+        trace_entry(5, T0 + 22_000, 2105.0, 10.0, "coast"),
+    ]);
+    let tail = json!({"id": format!("lp-{}-in_flight-6", T0 + 40_000), "stage": "in_flight", "seq": 6,
+        "created_ms": T0 + 40_000, "flight_id": SEG, "predicted": true,
+        "output": {"trace_only": true, "apogee_trace": [trace_entry(6, T0 + 30_000, 2098.0, 6.0, "measured")]}});
+    h.retain(|r| r["stage"] != "in_flight");
+    h.extend([first, second, tail]);
+    let a = flight(&summary(), Some(h), vec![SEG.into()], span());
+    let c = &a.apogee_convergence;
+    assert_eq!(c.updates, 6);
+    assert_eq!(c.actual, Some(2100.0));
+    assert!((c.confidence - 0.9).abs() < 1e-9);
+    assert_eq!(c.x_label, "s from liftoff");
+    let p = &c.points[0];
+    assert_eq!((p.seq, p.t_s, p.basis.as_str()), (1, 0.7, "boost"));
+    assert_eq!(
+        (p.error_m, p.error_pct, p.band_held),
+        (Some(-500.0), Some(-23.81), Some(false))
+    );
+    let ids: Vec<&str> = c.marks.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["first", "last_boost", "first_coast", "measured", "last"]
+    );
+    assert_eq!(c.marks[1].apogee_m, 2300.0);
+    assert_eq!(c.marks[3].error_m, Some(2.0));
+    // Within 5 % from the first coast update (2160 m, 2.9 %); within 1 % from 2120 m (0.95 %).
+    assert_eq!(c.within_5pct_from_s, Some(4.7));
+    assert_eq!(c.within_1pct_from_s, Some(14.7));
+    assert_eq!(c.band_held_share, Some(round(5.0 / 6.0, 3)));
+    // The trace-only record is no refinement row.
+    assert_eq!(a.refinements.len(), 2);
+    // Without the actual: no errors, the line says why.
+    let mut s = summary();
+    s.apogee = None;
+    let mut h2 = history();
+    let mut only = in_flight(T0 + 1_000, 1, SEG, 2600.0);
+    only["output"]["apogee_trace"] = json!([trace_entry(1, T0 + 1_000, 2600.0, 400.0, "boost")]);
+    h2.retain(|r| r["stage"] != "in_flight");
+    h2.push(only);
+    let b = flight(&s, Some(h2), vec![SEG.into()], span());
+    let c = &b.apogee_convergence;
+    assert_eq!(c.points[0].error_m, None);
+    assert_eq!((c.within_5pct_from_s, c.band_held_share), (None, None));
+    assert!(c.actual_label.contains(NOT_RECORDED));
 }

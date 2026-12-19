@@ -163,11 +163,11 @@
       "sha256": "b56a1d1610a0761dd6f82c38253c241b353faea5a20c2f6f6c3b10527015d577"
     },
     {
-      "bytes": 3476,
+      "bytes": 3789,
       "media_type": "application/json",
       "path": "derived/flight_review.json",
       "route": "/api/flight_review/recording/groundstation_recording_2026-01-03_00-00-00_000.db",
-      "sha256": "495517242396a12fc61c118e814da866114316b0cd8bf44d33b2f2be3d268c27"
+      "sha256": "b977bc5a2ab7f66a6352a41f5c1e1b15ce5c2e7b0a4ad068318de3a45f647b96"
     },
     {
       "bytes": 6214,
