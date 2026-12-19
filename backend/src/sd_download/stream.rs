@@ -258,10 +258,13 @@ impl Drop for BoardStream {
         }
     }
 }
+/// `restart_dirs`: how many directories the board serves for the listing
+/// cursor restart of [`list_dir`] (0 or 1: none; the DAQ serves 3).
 pub(super) async fn list_dirs(
     stream: &mut BoardStream,
     dirs: &[&str],
     fc_names_only: bool,
+    restart_dirs: u8,
     gate: &Gate,
     cancel: &AtomicBool,
 ) -> Result<Vec<RemoteFile>, StreamError> {
@@ -273,7 +276,8 @@ pub(super) async fn list_dirs(
                 || crate::recording_store::board_sd::classify_name(name)
                     .is_some_and(|(b, _)| b == "FC")
         };
-        match list_dir(stream, dir as u8, dir_name, keep, gate, cancel).await? {
+        let restart = (restart_dirs > 1).then(|| (dir as u8 + 1) % restart_dirs);
+        match list_dir(stream, dir as u8, dir_name, keep, restart, gate, cancel).await? {
             Some(entries) => files.extend(entries),
             None => return Err(StreamError::Other(status_text(STATUS_BAD_MESSAGE).into())),
         }

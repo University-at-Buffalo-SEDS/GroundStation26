@@ -2,20 +2,28 @@
 
 use super::*;
 
-/// One directory's entries whose names `keep` accepts. `Ok(None)`: the board
-/// refused the directory as a bad message (it does not serve it).
-pub(super) async fn list_dir(
+/// One answer to a LIST request.
+enum Entry {
+    File {
+        name: String,
+        size: u64,
+        open: bool,
+    },
+    End,
+    /// The board does not serve this directory.
+    BadMessage,
+}
+
+/// Asks for entry `index` of `dir`; retries lost answers and BUSY.
+async fn ask(
     stream: &mut BoardStream,
     dir: u8,
-    dir_name: &str,
-    keep: impl Fn(&str) -> bool,
+    index: u16,
     gate: &Gate,
     cancel: &AtomicBool,
-) -> Result<Option<Vec<RemoteFile>>, StreamError> {
-    let mut files = Vec::new();
-    let mut index = 0_u16;
+) -> Result<Entry, StreamError> {
     let mut attempts = 0_u32;
-    while index < MAX_ENTRIES_PER_DIR {
+    loop {
         stream.send(&encode_list(dir, index))?;
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
         let frame = loop {
@@ -42,18 +50,13 @@ pub(super) async fn list_dir(
         };
         match frame.status {
             STATUS_OK => {
-                if keep(&frame.name) && valid_name(&frame.name) {
-                    files.push(RemoteFile {
-                        dir: dir_name.into(),
-                        name: frame.name,
-                        size: u64::from(frame.size),
-                        open: frame.flags & ENTRY_OPEN != 0,
-                    });
-                }
-                index += 1;
-                attempts = 0;
+                return Ok(Entry::File {
+                    name: frame.name,
+                    size: u64::from(frame.size),
+                    open: frame.flags & ENTRY_OPEN != 0,
+                });
             }
-            STATUS_END => break,
+            STATUS_END => return Ok(Entry::End),
             STATUS_BUSY => {
                 attempts += 1;
                 if attempts > 400 {
@@ -64,8 +67,70 @@ pub(super) async fn list_dir(
             STATUS_BAD_STATE => {
                 return Err(StreamError::Gate(status_text(STATUS_BAD_STATE).into()));
             }
-            STATUS_BAD_MESSAGE => return Ok(None),
+            STATUS_BAD_MESSAGE => return Ok(Entry::BadMessage),
             other => return Err(StreamError::Other(status_text(other).into())),
+        }
+    }
+}
+
+/// One directory's entries whose names `keep` accepts. `Ok(None)`: the board
+/// refused the directory as a bad message (it does not serve it).
+///
+/// `restart_dir`: another directory of the same board. DAQ firmware of the
+/// d4ac670 lineage (the 2026-12-13 test fire) loses FileX's folder count
+/// between LIST requests, so a listing that continues at the board's cursor
+/// reads the end after the first file. Its cursor starts over, and counts the
+/// folder again, when a request names another directory. So an end after at
+/// least one entry is asked once more after a request for `restart_dir`; if
+/// that finds an entry, every later entry is asked the same way. A board that
+/// lists correctly costs two requests per directory.
+pub(super) async fn list_dir(
+    stream: &mut BoardStream,
+    dir: u8,
+    dir_name: &str,
+    keep: impl Fn(&str) -> bool,
+    restart_dir: Option<u8>,
+    gate: &Gate,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<RemoteFile>>, StreamError> {
+    let mut files = Vec::new();
+    let mut index = 0_u16;
+    let mut restart_each = false;
+    while index < MAX_ENTRIES_PER_DIR {
+        if restart_each && let Some(other) = restart_dir {
+            ask(stream, other, 0, gate, cancel).await?;
+        }
+        let mut entry = ask(stream, dir, index, gate, cancel).await?;
+        if matches!(entry, Entry::End)
+            && index > 0
+            && !restart_each
+            && let Some(other) = restart_dir
+        {
+            ask(stream, other, 0, gate, cancel).await?;
+            entry = ask(stream, dir, index, gate, cancel).await?;
+            if matches!(entry, Entry::File { .. }) {
+                log::warn!(
+                    "SD listing of {dir_name}: the board ended the folder after {index} \
+                     entries but holds more (DAQ firmware without the FileX listing fix); \
+                     asking each entry separately"
+                );
+                restart_each = true;
+            }
+        }
+        match entry {
+            Entry::File { name, size, open } => {
+                if keep(&name) && valid_name(&name) {
+                    files.push(RemoteFile {
+                        dir: dir_name.into(),
+                        name,
+                        size,
+                        open,
+                    });
+                }
+                index += 1;
+            }
+            Entry::End => break,
+            Entry::BadMessage => return Ok(None),
         }
     }
     Ok(Some(files))
@@ -129,6 +194,7 @@ pub(crate) async fn fc_igt_dataset(
             FC_IGT_DIR,
             "IGT",
             igt_dataset_name,
+            None,
             &gate,
             &never,
         )

@@ -25,9 +25,12 @@ async fn background_directory_read_leaves_other_folders_and_full_listing_alone()
             .collect::<Vec<_>>(),
         ["first.csv", "second.csv"]
     );
+    // The end is asked once more after a cursor restart in folder 1 (DAQ
+    // firmware that ends every folder after its first file, see list_dir);
+    // nothing of folder 1 is listed.
     assert_eq!(
         card.list_requests.lock().unwrap().as_slice(),
-        [(0, 0), (0, 1), (0, 2), (0, 3)]
+        [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (0, 3)]
     );
     assert!(manager.listings.lock().unwrap().is_empty());
     let full = refresh_listing(manager, gs.clone(), Board::DaqBoard, open_gate())
@@ -53,7 +56,7 @@ async fn background_directory_read_leaves_other_folders_and_full_listing_alone()
             .lock()
             .unwrap()
             .iter()
-            .all(|(dir, _)| *dir == 0)
+            .all(|request| request.0 == 0 || *request == (1, 0))
     );
     assert_eq!(card.opens.load(Ordering::Relaxed), 0);
     running.store(false, Ordering::Relaxed);

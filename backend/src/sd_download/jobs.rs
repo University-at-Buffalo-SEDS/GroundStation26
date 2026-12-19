@@ -146,6 +146,12 @@ async fn read_listing(
             &mut stream,
             dirs,
             board == Board::FlightComputer,
+            // Only the DAQ firmware needs the cursor restart (see list_dir).
+            if board == Board::DaqBoard {
+                DIRECTORIES.len() as u8
+            } else {
+                0
+            },
             &gate,
             &never,
         )

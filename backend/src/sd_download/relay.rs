@@ -472,7 +472,7 @@ pub(crate) async fn pull(env: &PullEnv) -> Result<usize, StreamError> {
         &never,
     )
     .await?;
-    let listing = list_dirs(&mut stream, &["OUTBOX"], false, &env.gate, &never).await?;
+    let listing = list_dirs(&mut stream, &["OUTBOX"], false, 0, &env.gate, &never).await?;
     let mut metas = Vec::new();
     for file in listing.iter().filter(|f| f.name.ends_with(SIDECAR)) {
         let req = relay_request(env, 0, &file.name);

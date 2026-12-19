@@ -1,6 +1,7 @@
 use super::*;
 
 mod closed_files;
+mod listing_pages;
 use crate::recording_export::tests::{TestDirectory, export_state};
 use sedsnet::router::RouterConfig;
 use std::sync::atomic::AtomicUsize;
@@ -154,6 +155,13 @@ pub(super) struct MockCard {
     pub files: Mutex<Vec<(u8, String, Vec<u8>, bool)>>,
     pub opens: AtomicUsize,
     list_requests: Mutex<Vec<(u8, u16)>>,
+    /// Answer LIST like DAQ firmware d4ac670 (FileX's folder count lost
+    /// between requests): only a request that restarts the board's cursor
+    /// (another folder, or an index below its position) reads the folder;
+    /// continuing at the cursor reads as the end.
+    pub filex_count_lost: AtomicBool,
+    /// The board's LIST cursor: (folder, next index).
+    list_cursor: Mutex<Option<(u8, u16)>>,
     /// Raw bytes cut into blocks (what the board read for the GS).
     pub served: AtomicU64,
     /// Corrupt the CRC-32 of this many blocks.
@@ -182,6 +190,8 @@ impl MockCard {
             ),
             opens: AtomicUsize::new(0),
             list_requests: Mutex::new(Vec::new()),
+            filex_count_lost: AtomicBool::new(false),
+            list_cursor: Mutex::new(None),
             served: AtomicU64::new(0),
             corrupt: AtomicUsize::new(0),
             trigger_at: AtomicU64::new(u64::MAX),
@@ -203,6 +213,15 @@ impl xfer::Catalog for MockCard {
     fn list(&self, dir: u8, index: u16) -> Option<(String, u64, bool)> {
         self.list_requests.lock().unwrap().push((dir, index));
         let files = self.files.lock().unwrap();
+        let count = files.iter().filter(|f| f.0 == dir).count();
+        if self.filex_count_lost.load(Ordering::SeqCst) {
+            let mut cursor = self.list_cursor.lock().unwrap();
+            let restart = cursor.is_none_or(|(d, next)| d != dir || index < next);
+            if !restart {
+                return None;
+            }
+            *cursor = Some((dir, (usize::from(index) + 1).min(count) as u16));
+        }
         files
             .iter()
             .filter(|f| f.0 == dir)

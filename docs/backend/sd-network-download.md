@@ -31,6 +31,8 @@ same as for a card read by hand.
 
 The automatic DAQ file check reads only the launch directory and skips open files. It considers every closed entry, including earlier attempts. An ordinary DAQ file requires an explicit request. An operator refresh still lists all supported directories. A background directory read does not replace or redate that full listing. The published local leaf is checked once for type and byte count. Listing entries contain no digest; the transfer separately verifies SHA-256 before publishing a completed local copy.
 
+**Complete listings on older DAQ firmware.** DAQ firmware of the d4ac670 / 3b3e076 lineage (flashed for the 2026-12-13 test fire) ends every folder after its first file: each LIST request selects the folder again, which loses FileX's entry count, so continuing at the board's cursor reads as the end. The station therefore asks an end after at least one entry once more, after a LIST of another DAQ folder (which restarts the board's cursor and makes it count the folder again). If that finds an entry, every later entry of the folder is asked the same way. A DAQ that lists correctly costs two extra requests per folder. On the old firmware a folder of more than about 30 entries still cannot be listed past the board's 32-entry scan per request (the listing then fails as busy); update the DAQ firmware to the FileX listing fix.
+
 ## API
 
 | Method | Path | Notes |
