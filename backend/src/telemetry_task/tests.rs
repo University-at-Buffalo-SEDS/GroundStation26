@@ -171,6 +171,7 @@ async fn test_app_state_with_cmd_rx(
         launch_sequence_command_pending: Arc::new(AtomicBool::new(false)),
         launch_mode_gate: Default::default(),
         launch_indicator_latched: Arc::new(AtomicBool::new(false)),
+        hitl_launch_watch: Default::default(),
         abort_indicator_latched: Arc::new(AtomicBool::new(false)),
         fc_phase: Default::default(),
         fc_estimator: Default::default(),

@@ -122,6 +122,9 @@ impl AppState {
             local.launch_zero = crate::auto_zero::before_launch::status(self);
             local.station_recovery =
                 crate::board_recovery::coordinator::station_recover::policy_view(self);
+            local.hitl_launch_reset = self
+                .hitl_launch_watch
+                .warning(crate::runtime_mode::is_hitl());
             if self.operator_queue.fill_launch_active() {
                 for control in &mut local.controls {
                     if crate::sequences::is_fill_system_control(&control.cmd) {
@@ -153,6 +156,7 @@ impl AppState {
                 local_phase_controls_reason: None,
                 launch_zero: None,
                 station_recovery: None,
+                hitl_launch_reset: None,
                 key_enabled: false,
                 software_buttons_enabled: false,
                 controls: Vec::new(),

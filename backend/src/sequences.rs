@@ -121,6 +121,11 @@ pub struct ActionPolicyMsg {
     /// Recover station (the "RecoverStation" Actions entry); see StationRecoveryView.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub station_recovery: Option<StationRecoveryView>,
+    /// HITL: a Launch was sent and Reset all boards has not completed since;
+    /// the app shows the message at a press of one of `commands`.
+    /// Presentation only: it never enables, refuses or changes a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hitl_launch_reset: Option<crate::hitl_launch_watch::Warning>,
     pub key_enabled: bool,
     pub software_buttons_enabled: bool,
     pub controls: Vec<ActionControl>,

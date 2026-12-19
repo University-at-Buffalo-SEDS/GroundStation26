@@ -1012,6 +1012,7 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
         local_phase_controls_reason: None,
         launch_zero: None,
         station_recovery: None,
+        hitl_launch_reset: None,
         key_enabled: true,
         software_buttons_enabled: true,
         controls: vec![

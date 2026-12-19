@@ -775,6 +775,7 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
             local_phase_controls_reason: None,
             launch_zero: None,
             station_recovery: None,
+            hitl_launch_reset: None,
             key_enabled: fresh && r.flags & 1 != 0,
             software_buttons_enabled: fresh && r.flags & 2 != 0,
             controls: crate::command_proxy::command_catalog()

@@ -738,6 +738,15 @@ Expected response:
 Frontend expectations:
 
 - The frontend uses this to disable or allow action buttons, not merely to decorate the UI.
+- `hitl_launch_reset` (HITL only, absent otherwise): `{"message", "launch_seen_utc_ms", "commands": [..]}`.
+  Present after the station saw a Launch in HITL (its "Launch was sent" latch rose, or
+  the local flight state entered Launch or a flight state) until a Reset all boards
+  completes; it survives a station restart (`backend/data/hitl-launch-not-reset.json`,
+  `GS_HITL_LAUNCH_WATCH_STATE`). The boards may still be in the launch state. The app
+  shows `message` while it is present and again, as an alert, when one of `commands`
+  (the manual valves, both directions) is pressed. Presentation only: it never
+  enables, refuses, holds or changes a command, and nothing in admission, Launch or
+  ABORT reads it (`backend/src/hitl_launch_watch.rs`, to-do 413).
 
 ### `GET /api/vehicle/geometry`
 

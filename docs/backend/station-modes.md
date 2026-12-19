@@ -219,6 +219,12 @@ replaying a flight from its SD card after Launch. The contract is
   (`GET/PUT /api/fc/launch-site`, `backend/src/launch_site.rs`) in
   `data/fc_launch_site.json`.
 
+- HITL valve warning (to-do 413): after the station saw a Launch in HITL and
+  until a Reset all boards completes, the action policy carries
+  `hitl_launch_reset` and the app warns at every manual valve press that the
+  boards may still be in the launch state. A warning only: no command is held,
+  refused or changed ([frontend/api.md](../frontend/api.md), `GET /api/action_policy`).
+
 ## What stays fixed at start
 
 - The links opened at start: a missing link becomes a stand-in outside normal.

@@ -488,6 +488,7 @@ async fn recovery_websocket_policy_uses_primary_projection_and_new_signed_observ
         local_phase_controls_reason: None,
         launch_zero: None,
         station_recovery: None,
+        hitl_launch_reset: None,
         key_enabled: true,
         software_buttons_enabled: true,
         controls: vec![crate::sequences::ActionControl {

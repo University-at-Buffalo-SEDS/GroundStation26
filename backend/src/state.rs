@@ -373,6 +373,9 @@ pub struct AppState {
 
     /// True after a successful launch initiation until explicitly reset or process restart.
     pub launch_indicator_latched: Arc<AtomicBool>,
+    /// HITL: Launch seen and Reset all boards not completed since; the
+    /// action policy's valve-press warning (presentation only).
+    pub hitl_launch_watch: Arc<crate::hitl_launch_watch::Watch>,
 
     /// True after any abort path has triggered until process restart.
     pub abort_indicator_latched: Arc<AtomicBool>,
@@ -453,6 +456,7 @@ fn rrls_takeover_policy(local: ActionPolicyMsg) -> ActionPolicyMsg {
         ),
         launch_zero: None,
         station_recovery: None,
+        hitl_launch_reset: None,
         key_enabled: true,
         software_buttons_enabled: true,
         controls: local.controls,

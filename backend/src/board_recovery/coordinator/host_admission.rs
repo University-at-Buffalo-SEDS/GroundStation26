@@ -237,6 +237,7 @@ pub(super) fn ticket_host_admission(state: &AppState, ticket: &Ticket) -> HostAd
 }
 pub(super) fn finish_operator_reset(state: &AppState, reset: u8) {
     state.board_abort.note_reset_completed(reset);
+    crate::hitl_launch_watch::reset_all_completed(state);
     if let Err(error) = state.try_reset_launch_clock() {
         state.add_notification(format!(
             "Boards reset, but the T-clock did not reset: {error}"

@@ -100,6 +100,7 @@ mod gps_fix;
 mod gse;
 mod history_policy;
 mod history_startup_path;
+mod hitl_launch_watch;
 mod host_power;
 mod host_temperature;
 /// TEMPORARY: the HTFP chamber PT stands in for the DAQ's (DAQ under repair).
@@ -590,6 +591,7 @@ async fn main() -> anyhow::Result<()> {
         launch_sequence_command_pending: Arc::new(AtomicBool::new(false)),
         launch_mode_gate: Default::default(),
         launch_indicator_latched: Arc::new(AtomicBool::new(false)),
+        hitl_launch_watch: Arc::new(crate::hitl_launch_watch::Watch::environment()),
         abort_indicator_latched: Arc::new(AtomicBool::new(false)),
         fc_phase: Default::default(),
         fc_estimator: Default::default(),
@@ -1492,6 +1494,12 @@ async fn main() -> anyhow::Result<()> {
     crate::recovery_search::spawn_tick(state.clone());
     crate::recovery_search::spawn_push(state.clone());
     let _valve_report_health = tokio::spawn(crate::valve_report_health::service(
+        state.clone(),
+        state.shutdown_subscribe(),
+    ));
+    // HITL: warn at valve presses after a Launch until Reset all boards
+    // completes (presentation only; sends nothing).
+    let _hitl_launch_watch = tokio::spawn(crate::hitl_launch_watch::service(
         state.clone(),
         state.shutdown_subscribe(),
     ));

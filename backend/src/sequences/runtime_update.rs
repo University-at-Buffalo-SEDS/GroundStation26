@@ -746,6 +746,7 @@ pub(super) fn hitl_action_policy(valves: ValveSnapshot) -> ActionPolicyMsg {
         local_phase_controls_reason: None,
         launch_zero: None,
         station_recovery: None,
+        hitl_launch_reset: None,
         key_enabled: true,
         software_buttons_enabled: true,
         controls,
