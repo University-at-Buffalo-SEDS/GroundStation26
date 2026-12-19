@@ -944,6 +944,7 @@ async fn contract_fixtures_match_the_backend() {
     cameras(&root.0, &state, &mut out).await;
     proximity(&app, &mut out).await;
     station_parameters(&app, &mut out).await;
+    station_site(&mut out);
     settings_access(&app, &mut out).await;
     station_pairing(&root.0, &mut out);
     board_sd_uploads(&state, &app, &mut out).await;

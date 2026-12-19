@@ -194,6 +194,7 @@ mod station_mode;
 mod station_mode_switch;
 mod station_pairing;
 mod station_parameters;
+mod station_site;
 mod station_state;
 mod system_clock;
 mod tank_source;

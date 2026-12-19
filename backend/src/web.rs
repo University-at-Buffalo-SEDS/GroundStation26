@@ -316,6 +316,7 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
         .route("/api/flight_maxima", get(get_flight_maxima))
         .route("/api/fc_estimator", get(get_fc_estimator))
         .route("/api/gps", get(get_gps))
+        .route(crate::station_site::PATH, get(crate::station_site::get))
         .route("/api/antenna/status", get(get_antenna_status))
         .route(
             "/api/station_positions",

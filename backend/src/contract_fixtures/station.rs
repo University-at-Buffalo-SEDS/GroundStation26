@@ -930,3 +930,39 @@ pub(super) async fn board_sd_uploads(
     replace_text(&mut list, &[(id, "0123456789abcdef")]);
     out.add("board-sd/upload-tokens", pin(list));
 }
+
+/// `GET /api/station/site` (station_site.rs): from the station's own GPS, from
+/// the configured launch site, and neither (404 with the reason). Built
+/// through the real answer from synthetic inputs: the GPS cache is process-wide.
+pub(super) fn station_site(out: &mut Fixtures) {
+    use crate::antenna::{AltitudeReference, Fix};
+    let gps = Fix {
+        latitude: 31.7549,
+        longitude: -102.0418,
+        altitude_m: Some(887.4),
+        altitude_reference: AltitudeReference::MeanSeaLevel,
+        accuracy_m: Some(2.5),
+        geoid_separation_m: None,
+        age_ms: 900,
+        stale: false,
+        source: "GroundStation GPS".into(),
+        manual: false,
+    };
+    let configured = crate::launch_site::Site {
+        lat_deg: 31.758,
+        lon_deg: -102.046,
+        alt_msl_m: 890.0,
+    };
+    out.add(
+        "station/site-gps",
+        crate::station_site::site(Some(&gps), Some(configured), T0).unwrap(),
+    );
+    out.add(
+        "station/site-configured",
+        crate::station_site::site(None, Some(configured), T0).unwrap(),
+    );
+    out.add(
+        "station/site-none",
+        json!({"site": null, "reason": crate::station_site::site(None, None, T0).unwrap_err()}),
+    );
+}

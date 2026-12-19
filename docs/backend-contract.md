@@ -505,6 +505,16 @@ calibration file and its backups. They are excluded from calibration HTTP
 responses, WebSocket updates, mission documents and recording metadata.
 An unrelated editor write cannot replace the station's saved archive.
 
+## Station site
+
+`GET /api/station/site` (signed in, viewing permission; `no-store`) says where this station is, for clients that place a launch there (FlightForge's "use the ground station's location"). Read-only: it changes nothing and sends nothing.
+
+- `200 {lat, lon, altitude_m, source, time_ms}`. `source` is `gps` while the station's own GPS fix is fresh (not a saved position): `time_ms` is the fix's time in station network time, `altitude_m` its altitude above mean sea level or null when the receiver gives none (2-D fix, or height above the ellipsoid only). Otherwise `configured`: the FC launch site an administrator set (`/api/fc/launch-site`; never the FC's compiled default), `altitude_m` its altitude MSL, `time_ms` when the station answered.
+- `404 {site: null, reason}` with neither ("The station has no GPS fix and no launch site is configured (Settings › Positions).").
+- Fixtures: `station/site-gps`, `station/site-configured`, `station/site-none`.
+
+The rocket's latest fix stays `GET /api/gps` (viewing permission).
+
 ## Signed-in session updates
 
 After the station saves a change to a named account’s roles, permissions, scoped
