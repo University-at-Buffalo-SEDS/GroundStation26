@@ -267,6 +267,8 @@ fn archive_report(
         measured_thrust_source: String::new(),
         measured_thrust_label: String::new(),
         comparison: Vec::new(),
+        channels: record.channels.clone(),
+        samples_csv: None,
     }
     .with_comparison()
 }

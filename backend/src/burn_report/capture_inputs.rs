@@ -19,7 +19,7 @@ pub(super) async fn read_capture_telemetry(
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS t, data_type, COALESCE(sender_id,'') AS sender, \
          COALESCE(values_json,'[]') AS v, {over_range} AS over_range FROM telemetry WHERE data_type IN \
-         ('LOADCELL_WEIGHT_KG','LOADCELL_50_WEIGHT_KG','PRESSURE_TRANSDUCER_CALIBRATED','COMBUSTION_CHAMBER_PRESSURE','VALVE_STATE','HTFP_LIVE') \
+         ('LOADCELL_WEIGHT_KG','LOADCELL_50_WEIGHT_KG','KG1000','KG50','PRESSURE_TRANSDUCER_CALIBRATED','COMBUSTION_CHAMBER_PRESSURE','VALVE_STATE','HTFP_LIVE') \
          {not_fed} ORDER BY t"
     )))
     .fetch_all(&pool)

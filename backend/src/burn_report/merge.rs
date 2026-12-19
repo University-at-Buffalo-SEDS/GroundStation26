@@ -15,6 +15,11 @@ use std::path::Path;
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     DaqSd,
+    /// A DAQ SD load-cell row recorded only as ADC-pin volts (format v5
+    /// `kg1000_p5_v`, `kg50_p6_v`): `value` is volts until
+    /// [`VoltsMap::apply`] converts it with the capture's own station
+    /// calibration; never merged as it is.
+    DaqSdVolts,
     GsTelemetry,
     /// An external board's SD launch file (`HTFP_LAUNCH_*.CSV`).
     HtfpSd,
@@ -29,7 +34,7 @@ impl Source {
     /// chamber PT, the Valve Board for the tank PT).
     pub(crate) fn label(self, channel: Channel) -> &'static str {
         match (self, channel) {
-            (Self::DaqSd, _) => "daq_sd",
+            (Self::DaqSd | Self::DaqSdVolts, _) => "daq_sd",
             (Self::GsTelemetry, Channel::Tank) => "valve_board_telemetry",
             (Self::GsTelemetry, _) => "daq_telemetry",
             (Self::HtfpSd, _) => "htfp_sd",
@@ -89,8 +94,8 @@ impl Channel {
     /// final (firmware sim, 2026-11-24).
     pub(crate) fn daq_sensors(self) -> &'static [&'static str] {
         match self {
-            Self::Kg1000 => &["kg1000_network", "kg1000_v"],
-            Self::Kg50 => &["kg50_network", "kg50_v"],
+            Self::Kg1000 => &["kg1000_network", "kg1000_v", "kg1000_p5_v"],
+            Self::Kg50 => &["kg50_network", "kg50_v", "kg50_p6_v"],
             Self::Tank => &["valve_pressure_psi"],
             Self::Chamber => &["chamber_pressure_raw_volts_psi", "chamber_pressure_v"],
         }
@@ -123,26 +128,137 @@ impl Channel {
 }
 
 /// Samples of the preferred source are covered within this distance of
-/// their neighbours; longer holes are filled from the other source.
+/// their neighbours; longer holes are filled from the other source. The
+/// distance is [`cover_gap_ms`]: four times the preferred source's own
+/// median spacing, at least [`COVER_GAP_MIN_MS`] and at most this, so a
+/// 1 kHz SD file's dropped writes of a few tens of ms are filled from the
+/// 50 Hz radio rows while a 50 Hz source keeps its usual jitter.
 pub(crate) const COVER_GAP_MS: i64 = 250;
+pub(crate) const COVER_GAP_MIN_MS: i64 = 10;
+
+/// Median spacing of sorted samples (ms), ignoring repeats; None below 2 samples.
+pub(crate) fn median_spacing_ms(sorted: &[Sample]) -> Option<i64> {
+    let mut d: Vec<i64> = sorted
+        .windows(2)
+        .map(|w| w[1].t_ms - w[0].t_ms)
+        .filter(|d| *d > 0)
+        .collect();
+    if d.is_empty() {
+        return None;
+    }
+    d.sort_unstable();
+    Some(d[d.len() / 2])
+}
+
+pub(crate) fn cover_gap_ms(sorted_preferred: &[Sample]) -> i64 {
+    median_spacing_ms(sorted_preferred).map_or(COVER_GAP_MS, |m| {
+        (4 * m).clamp(COVER_GAP_MIN_MS, COVER_GAP_MS)
+    })
+}
+
+/// Sorts by time and drops exact repeats (one source, one timestamp, one
+/// value: a lead-up file overlapping its launch file, a row heard on two
+/// links). Distinct samples in one millisecond stay: the DAQ's 1 kHz rows
+/// carry whole-ms network timestamps and about 0.7 % land on the previous
+/// row's millisecond.
+pub(crate) fn sort_dedup(samples: &mut Vec<Sample>) {
+    samples.sort_by(|a, b| a.t_ms.cmp(&b.t_ms).then(a.value.total_cmp(&b.value)));
+    samples.dedup_by(|b, a| {
+        a.t_ms == b.t_ms && a.source == b.source && a.value.to_bits() == b.value.to_bits()
+    });
+}
 
 pub(crate) fn merge(preferred: &[Sample], other: &[Sample]) -> Vec<Sample> {
     let mut p: Vec<Sample> = preferred.to_vec();
-    p.sort_by_key(|s| s.t_ms);
+    sort_dedup(&mut p);
+    let cover = cover_gap_ms(&p);
     let covered = |t: i64| -> bool {
         let i = p.partition_point(|s| s.t_ms < t);
         let next = p.get(i).map(|s| s.t_ms - t);
         let prev = i.checked_sub(1).map(|j| t - p[j].t_ms);
         match (prev, next) {
-            (Some(a), Some(b)) => a + b <= COVER_GAP_MS || a.min(b) <= COVER_GAP_MS / 5,
-            (Some(a), None) | (None, Some(a)) => a <= COVER_GAP_MS / 5,
+            (Some(a), Some(b)) => a + b <= cover || a.min(b) <= cover / 5,
+            (Some(a), None) | (None, Some(a)) => a <= cover / 5,
             (None, None) => false,
         }
     };
     let mut out = p.clone();
     out.extend(other.iter().copied().filter(|s| !covered(s.t_ms)));
-    out.sort_by_key(|s| s.t_ms);
+    sort_dedup(&mut out);
     out
+}
+
+/// The capture's own station calibration of one load cell, volts to kg:
+/// fitted from the station's recorded raw rows (`KG1000` / `KG50`, ADC-pin
+/// volts) and the calibrated rows it made from them at the same source
+/// timestamp (`LOADCELL_WEIGHT_KG` / `LOADCELL_50_WEIGHT_KG`). The DAQ's
+/// volts records (v5 `kg1000_p5_v`, `kg50_p6_v`) carry no kg, so this is how
+/// they get the same calibration as the station's own telemetry. Accepted
+/// only when the station's conversion is linear over the capture (residual
+/// within [`VoltsMap::MAX_RESIDUAL_KG`] plus 0.1 % of the span).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VoltsMap {
+    pub kg_per_v: f64,
+    pub zero_kg: f64,
+    pub pairs: usize,
+    pub max_residual_kg: f64,
+}
+
+impl VoltsMap {
+    pub(crate) const MAX_RESIDUAL_KG: f64 = 0.05;
+    const MIN_PAIRS: usize = 20;
+
+    pub(crate) fn fit(volts: &[(i64, f64)], kg: &[Sample]) -> Option<Self> {
+        let mut by_t: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
+        for s in kg
+            .iter()
+            .filter(|s| s.source == Source::GsTelemetry && s.value.is_finite())
+        {
+            by_t.entry(s.t_ms).or_insert(s.value);
+        }
+        let pairs: Vec<(f64, f64)> = volts
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .filter_map(|(t, v)| by_t.get(t).map(|k| (*v, *k)))
+            .collect();
+        if pairs.len() < Self::MIN_PAIRS {
+            return None;
+        }
+        let n = pairs.len() as f64;
+        let (mx, my) = pairs
+            .iter()
+            .fold((0.0, 0.0), |(a, b), (x, y)| (a + x / n, b + y / n));
+        let (sxx, sxy) = pairs.iter().fold((0.0, 0.0), |(a, b), (x, y)| {
+            (a + (x - mx) * (x - mx), b + (x - mx) * (y - my))
+        });
+        if sxx <= 0.0 || !sxx.is_finite() {
+            return None;
+        }
+        let kg_per_v = sxy / sxx;
+        let zero_kg = my - kg_per_v * mx;
+        let (lo, hi) = pairs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), (_, y)| {
+            (lo.min(*y), hi.max(*y))
+        });
+        let max_residual_kg = pairs
+            .iter()
+            .map(|(x, y)| (kg_per_v * x + zero_kg - y).abs())
+            .fold(0.0, f64::max);
+        let span = (hi - lo).abs();
+        // A span under 1 kg says nothing about the slope.
+        (span >= 1.0
+            && kg_per_v.is_finite()
+            && max_residual_kg <= Self::MAX_RESIDUAL_KG + 0.001 * span)
+            .then_some(Self {
+                kg_per_v,
+                zero_kg,
+                pairs: pairs.len(),
+                max_residual_kg,
+            })
+    }
+
+    pub(crate) fn apply(&self, volts: f64) -> f64 {
+        self.kg_per_v * volts + self.zero_kg
+    }
 }
 
 /// Network-UTC rows of the four channels from a DAQ SD CSV (launch file or
@@ -214,14 +330,80 @@ pub(crate) fn parse_sd_line(line: &str, source: Source) -> Option<(Channel, Samp
     let channel = Channel::ALL.into_iter().find(|c| match source {
         Source::DaqSd => c.daq_sensors().contains(&sensor),
         Source::HtfpSd => c.external_sensors().contains(&sensor),
-        Source::GsTelemetry | Source::HtfpLive => false,
+        Source::GsTelemetry | Source::HtfpLive | Source::DaqSdVolts => false,
     })?;
     let t_ms = fields[0].trim().parse::<i64>().ok()?;
+    let num = |i: usize| -> Option<f64> {
+        fields
+            .get(i)
+            .and_then(|f| f.trim().parse::<f64>().ok())
+            .filter(|v| !v.is_nan())
+    };
+    // The DAQ's volts records (`*_v`, format v4 on) declare `v=ovr`: their
+    // `value` column is the over-range flag (empty in range, `1` above +full
+    // scale, `-1` below -full scale; data-pipeline.md section 3.5), and a
+    // flagged row's other numbers are invalid. A flagged row is the ±inf
+    // over-range marker.
+    if source == Source::DaqSd && sensor.ends_with("_v") {
+        match fields.get(3).map(|f| f.trim()).unwrap_or("") {
+            "" => {}
+            "1" => {
+                return Some((
+                    channel,
+                    Sample {
+                        t_ms,
+                        value: f64::INFINITY,
+                        source,
+                    },
+                ));
+            }
+            "-1" => {
+                return Some((
+                    channel,
+                    Sample {
+                        t_ms,
+                        value: f64::NEG_INFINITY,
+                        source,
+                    },
+                ));
+            }
+            _ => return None,
+        }
+        // v5 load-cell inputs recorded as volts only: converted later with
+        // the capture's station calibration (`VoltsMap`).
+        if matches!(sensor, "kg1000_p5_v" | "kg50_p6_v") {
+            let volts = num(5).or_else(|| num(6))?;
+            if volts.is_infinite() {
+                return Some((
+                    channel,
+                    Sample {
+                        t_ms,
+                        value: volts,
+                        source,
+                    },
+                ));
+            }
+            return Some((
+                channel,
+                Sample {
+                    t_ms,
+                    value: volts,
+                    source: Source::DaqSdVolts,
+                },
+            ));
+        }
+        let value = num(6)?;
+        return Some((
+            channel,
+            Sample {
+                t_ms,
+                value,
+                source,
+            },
+        ));
+    }
     // `inf` / `-inf` is an over-range bin (format v4): kept as the marker.
-    let value = [3usize, 6]
-        .iter()
-        .filter_map(|i| fields.get(*i).and_then(|f| f.trim().parse::<f64>().ok()))
-        .find(|v| !v.is_nan())?;
+    let value = [3usize, 6].iter().find_map(|i| num(*i))?;
     Some((
         channel,
         Sample {

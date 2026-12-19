@@ -707,12 +707,25 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
 - The ignition reference is the first VB `VALVE_STATE` main-valve open with load-cell
   data around it, else the first clear KG50 unloading (3 kg below its 3 s median) or
   KG1000 load, minus 0.15 s.
-- DAQ SD rows used: `kg1000_network`, `kg50_network`, `chamber_pressure_raw_volts_psi`
-  (preferred over telemetry) and `valve_pressure_psi` (the VB tank PT relayed; the
-  station's own VB telemetry is preferred), network-time rows only, `value` else
-  `calibrated_value`. Station rows use `source_timestamp_ms` when present. The
-  preferred source covers a stretch when its neighbouring samples are within 250 ms;
-  the other source fills the rest.
+- DAQ SD rows used: the load cells (`kg1000_network`, `kg1000_v`, v5 `kg1000_p5_v`;
+  `kg50_network`, `kg50_v`, v5 `kg50_p6_v`) and the chamber PT
+  (`chamber_pressure_raw_volts_psi`, `chamber_pressure_v`) at the full ADC rate,
+  preferred over telemetry, and `valve_pressure_psi` (the VB tank PT relayed; the
+  station's own VB telemetry is preferred, the DAQ copy fills its holes and the other
+  way round). Network-time rows only (see "Clock alignment" in section 9.1). For the
+  DAQ's volts records (`*_v`, `v=ovr`) the `value` column is the over-range flag
+  (`1` / `-1` give the ±inf marker) and the reading is `calibrated_value`; for the
+  others `value` else `calibrated_value`. The v5 inputs `kg1000_p5_v` and `kg50_p6_v`
+  carry volts only: they are converted with the capture's own station calibration,
+  fitted from the recorded `KG1000`/`KG50` volts and the `LOADCELL_WEIGHT_KG` /
+  `LOADCELL_50_WEIGHT_KG` rows made from them at the same source timestamp (linear,
+  max residual 0.05 kg + 0.1 % of the span, at least 20 pairs and 1 kg of span);
+  without such a fit they are left out and flagged `sd_volts_uncalibrated`. Station
+  rows use `source_timestamp_ms` when present. Repeats of one source at one timestamp
+  (a lead-up file overlapping its launch file) are kept once. The preferred source
+  covers a stretch when its neighbouring samples are within four times its own
+  median spacing (at least 10 ms, at most 250 ms); the other source fills the rest,
+  so a 1 kHz SD file's dropped writes are filled from the 50 Hz radio rows.
 - KG1000 samples at a rail (outside −50..600 kg), within 60 ms of one, or more than
   max(40 kg, 35 %) from their 7-sample median are dropped. If the first trusted sample
   comes after 0.15 s, the start is bridged with a ramp (0.10-0.30 s) to that level and
@@ -826,6 +839,60 @@ only: `environment`, the conditions at the fire from the record (`tank_temp_c` a
 `measured`, else the saturation temperature of `tank_psi_at_ignition`; `ambient_c`;
 the weather's surface pressure). The motor learning reads the phases of accepted fires
 (docs/model-learning.md, "Burn phases").
+
+### 9.1 Merged samples, provenance and gaps
+
+Every burn report and fire record carries `channels[]`, one entry per channel that has
+data (`kg1000`, `kg50`, `tank`, `chamber`; `burn_report/channels.rs`):
+
+| field | meaning |
+|---|---|
+| `channel`, `label`, `unit` | key, plain name ("1000 kg load cell", "50 kg load cell", "Tank PT", "Chamber PT"), `kg` or `psig` |
+| `primary_source` | the source with the most rows in the window |
+| `sources[]` | `{source, kind, rows, rate_hz}`: `source` is `daq_sd`, `htfp_sd`, `daq_telemetry`, `valve_board_telemetry` or `htfp_live`; `kind` is `sd` or `radio`; `rate_hz` = 1000 / that source's median spacing |
+| `rows`, `effective_rate_hz`, `sample_rate_hz` | rows in the window, rows per second over the window, 1000 / the merged median spacing |
+| `window_from_s`, `window_to_s` | the report window (ignition reference −10 s … +30 s) |
+| `gap_threshold_ms` | a hole is a gap above max(100 ms, 5 × the merged median spacing) |
+| `gaps[]` | `{from_ms, to_ms, from_s, to_s, duration_s, overlaps_burn}`: no sample from any source between the last sample before and the first after (or the window edge); `*_ms` network-time epoch ms, `*_s` from the ignition reference |
+| `longest_gap_s`, `gap_total_s`, `gap_overlaps_burn` | summary; the burn is ignition reference … burn end (at least 0.5 s) |
+| `filled[]`, `filled_spans` | runs of a non-primary source (`{from_s, to_s, source, rows}`, at most 200 listed; `filled_spans` counts all): where the primary source had a hole the other filled |
+| `degraded[]` | `{from_s, to_s, received_pct, longest_gap_s, overlaps_burn}`: stretches of at least 1 s (500 ms bins) where the channel got under half the samples of its slowest source's normal rate, so samples arrive only in bursts; a stretch one gap already covers is not repeated here |
+| `summary[]` | plain lines: one per degraded stretch ("Tank PT mostly not received T-9.50 s … T+2.00 s (11.50 s): 17 % of samples, longest gap 0.96 s, during the burn") and one per gap of 0.5 s or more that overlaps none of them ("Tank PT not received T+21.05 s … T+24.56 s (3.51 s)"); shorter gaps are only in `gaps[]` |
+
+A gap or degraded stretch that overlaps the burn adds the quality flag
+`data_gap_in_burn` (`warn`) with those summary lines (or the longest such gap when
+all are under 0.5 s): the values there are not measured, and plots must not draw a line across
+any gap. The fire record adds `gap_overlaps_burn` at its top level.
+
+**Full-rate data.** The merged samples are written beside the report
+(`burn_samples.csv` in the capture folder) and into the fire record (`samples.csv`):
+`t_ms,t_s,channel,value,source`, one row per sample at the source's own rate (the DAQ
+SD at 1 kHz for the load cells and the chamber PT), `inf` / `-inf` for over-range
+markers, the window above. `GET /api/fire_archive/{id}/samples` serves it (CSV,
+ViewData); `?every_ms=N` thins it for plotting to the first sample per channel in each
+N ms bucket, keeping the samples on both sides of every hole longer than N. The 0.1 s
+curves (`thrust.csv`, `tank.csv`, `chamber.csv`) stay the plotting traces;
+`GET /api/fire_archive/{id}/thrust` adds `channels` so the gaps can be drawn on them.
+A record is about 30 bytes per sample (about 4 MB for a 40 s window with three 1 kHz
+channels).
+
+**Clock alignment.** Everything is on network time, the clock behind
+`GET /api/network_time`: the station's rows by their `source_timestamp_ms` (the
+board's network timestamp, set by the SEDSnet time sync), the board SD rows by
+`timestamp_ms` when their `time_source` is `network`. Rows on a board's local clock
+(`local`, before the board had network time) are never merged: they have no known
+offset, and the station does not guess one. No offset is fitted between SD and radio
+rows; the same sample carries the same network timestamp in both (the DAQ stamps its
+SD rows and its packets from one clock), so a row present in both is deduplicated by
+the coverage rule above.
+
+**Valve Board tank PT.** The Valve Board has no SD card. Its PT reaches the station
+over the radio (`OX_TANK_PRESSURE` / `PRESSURE_TRANSDUCER_CALIBRATED`) and the DAQ's SD
+file as `valve_pressure_psi` (the VB's 250 Hz `VALVE_PRESSURE_SD_V1` stream). The
+merge takes whichever has a sample; a stretch neither has is a gap.
+`TANK_PRESSURE_SELECTED_PSI` (sender `GS`) is no third source: it is the station's
+20 ms decimation of the chosen tank PT (`htfp_live/tank_source.rs`), the Valve Board
+PT whenever it is healthy, so it has the same holes.
 
 ## 10. API
 

@@ -159,7 +159,7 @@ fn series(inputs: &Inputs, t0: i64, burn_end_s: f64) -> Series {
         }
         let source = if w.iter().all(|s| s.source == w[0].source) {
             match w[0].source {
-                Source::DaqSd => "daq_sd",
+                Source::DaqSd | Source::DaqSdVolts => "daq_sd",
                 Source::GsTelemetry => "gs_telemetry",
                 Source::HtfpSd => "htfp_sd",
                 Source::HtfpLive => "htfp_live",

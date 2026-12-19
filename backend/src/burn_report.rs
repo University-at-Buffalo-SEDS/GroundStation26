@@ -55,6 +55,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod capture_inputs;
+pub(crate) mod channels;
+#[cfg(test)]
+mod channels_tests;
 #[cfg(test)]
 mod htfp_only_tests;
 pub(crate) mod merge;
@@ -84,6 +87,8 @@ use thrust::Flag;
 
 pub(crate) const REPORT_FILE: &str = "burn_report.json";
 pub(crate) const CURVE_FILE: &str = "burn_thrust.csv";
+/// The merged samples at full rate with provenance ([`channels::samples_csv`]).
+pub(crate) const SAMPLES_FILE: &str = "burn_samples.csv";
 /// The live provisional report waits this long after the capture starts.
 const LIVE_AFTER_START_MS: i64 = 40_000;
 /// Telemetry before the ignition reference used for the pre-burn level.
@@ -256,6 +261,16 @@ pub struct BurnReport {
     /// liquid and vapour burn, transition, peak), with the error.
     #[serde(default)]
     pub comparison: Vec<crate::motor_prediction::ComparisonRow>,
+    /// Per channel (`kg1000`, `kg50`, `tank`, `chamber`): the rows each
+    /// source supplied, the effective sample rate and the gaps no source
+    /// covers (`channels.rs`). Empty for reports made before it existed.
+    #[serde(default)]
+    pub channels: Vec<channels::ChannelRecord>,
+    /// The merged samples at full rate with provenance
+    /// ([`channels::samples_csv`]); written beside the report, never served
+    /// inside it.
+    #[serde(skip)]
+    pub samples_csv: Option<String>,
 }
 
 /// The conditions at the fire: the fill and N2O state from the burn's own
@@ -502,6 +517,15 @@ impl BurnReport {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Inputs {
     pub channels: HashMap<Channel, Vec<Sample>>,
+    /// The station's raw load-cell rows (`KG1000` / `KG50` from the DAQ,
+    /// ADC-pin volts) by source time: they give the capture's own volts-to-kg
+    /// calibration ([`merge::VoltsMap`]) for DAQ SD volts records.
+    pub telemetry_volts: HashMap<Channel, Vec<(i64, f64)>>,
+    /// The calibration used for each channel's DAQ SD volts records.
+    pub volts_maps: HashMap<Channel, merge::VoltsMap>,
+    /// DAQ SD volts records left out because no linear station calibration
+    /// could be fitted from the capture.
+    pub volts_unmapped: HashMap<Channel, usize>,
     /// Main valve open (VB VALVE_STATE valve 0) times seen.
     pub valve_open_ms: Vec<i64>,
     /// An external board's (HTFP) tank PT: a second tank source, never merged
@@ -565,6 +589,22 @@ impl Inputs {
                 }
             }
             return;
+        }
+        if sender == "DAQ" {
+            let raw = match data_type {
+                "KG1000" => Some(Channel::Kg1000),
+                "KG50" => Some(Channel::Kg50),
+                _ => None,
+            };
+            if let Some(channel) = raw {
+                if let Some(v) = values.first().copied().flatten().filter(|v| v.is_finite()) {
+                    self.telemetry_volts
+                        .entry(channel)
+                        .or_default()
+                        .push((t_ms, v));
+                }
+                return;
+            }
         }
         let Some(channel) = Channel::from_gs(data_type, sender) else {
             return;
@@ -655,7 +695,30 @@ impl Inputs {
         }
         for channel in Channel::ALL {
             let gs = self.channels.remove(&channel).unwrap_or_default();
-            let sd = daq.remove(&channel).unwrap_or_default();
+            let (volts, mut sd): (Vec<Sample>, Vec<Sample>) = daq
+                .remove(&channel)
+                .unwrap_or_default()
+                .into_iter()
+                .partition(|s| s.source == Source::DaqSdVolts);
+            if !volts.is_empty() {
+                let raw = self
+                    .telemetry_volts
+                    .get(&channel)
+                    .map_or(&[][..], Vec::as_slice);
+                match merge::VoltsMap::fit(raw, &gs) {
+                    Some(map) => {
+                        self.volts_maps.insert(channel, map);
+                        sd.extend(volts.into_iter().map(|s| Sample {
+                            value: map.apply(s.value),
+                            source: Source::DaqSd,
+                            ..s
+                        }));
+                    }
+                    None => {
+                        *self.volts_unmapped.entry(channel).or_default() += volts.len();
+                    }
+                }
+            }
             let merged = if channel.preferred() == Source::DaqSd {
                 merge::merge(&sd, &gs)
             } else {
@@ -1182,6 +1245,35 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         tank: labels(Channel::Tank, tank_series),
         chamber: labels(Channel::Chamber, chamber_series),
     };
+    let window = (t0 - PRE_MS, t0 + POST_MS);
+    let burn_window = (t0, t0 + (thrust.burn_end_s.max(0.5) * 1000.0) as i64);
+    let merged: [(Channel, &[Sample]); 4] = [
+        (Channel::Kg1000, inputs.series(Channel::Kg1000)),
+        (Channel::Kg50, inputs.series(Channel::Kg50)),
+        // A tank PT judged absent (a long hole) is still recorded, with its gaps.
+        (
+            Channel::Tank,
+            if tank_series.is_empty() {
+                inputs.series(Channel::Tank)
+            } else {
+                tank_series
+            },
+        ),
+        (Channel::Chamber, chamber_series),
+    ];
+    let (channel_records, gap_flag) = channels::for_report(&merged, t0, window, burn_window);
+    flags.extend(gap_flag);
+    for (channel, n) in &inputs.volts_unmapped {
+        flags.push(Flag::new(
+            "sd_volts_uncalibrated",
+            "info",
+            format!(
+                "{n} DAQ SD {} rows recorded as volts were left out: the capture has no linear station calibration to convert them",
+                channels::label(*channel)
+            ),
+        ));
+    }
+    let samples_csv = Some(channels::samples_csv(&merged, t0, window));
     if meta.simulated {
         flags.push(Flag::new(
             "simulated",
@@ -1251,6 +1343,8 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         measured_thrust_source: String::new(),
         measured_thrust_label: String::new(),
         comparison: Vec::new(),
+        channels: channel_records,
+        samples_csv,
     }
     .with_motor_setup(crate::motor_provider::current_setup())
     .with_comparison())

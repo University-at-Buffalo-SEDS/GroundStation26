@@ -404,6 +404,9 @@ pub(crate) fn curve_csv(curve: &[[f64; 2]]) -> String {
 }
 
 fn save(folder: &Path, report: &BurnReport) -> std::io::Result<()> {
+    if let Some(csv) = &report.samples_csv {
+        write_atomic(&folder.join(SAMPLES_FILE), csv.as_bytes())?;
+    }
     write_atomic(
         &folder.join(CURVE_FILE),
         curve_csv(&report.curve).as_bytes(),
