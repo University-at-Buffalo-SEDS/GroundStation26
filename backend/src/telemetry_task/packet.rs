@@ -217,6 +217,21 @@ pub(super) async fn handle_packet_inner(
         return Vec::new();
     }
 
+    if pkt.data_type() == crate::telemetry_schema::data_type("DAQ_SD_WRITE_STATS") {
+        if let Ok(words) = pkt.data_as_u32() {
+            let accepted = state.network_health.lock().unwrap().observe_sd_write_stats(
+                &sender_id,
+                &words,
+                std::time::Instant::now(),
+                get_current_timestamp_ms(),
+            );
+            if accepted {
+                recording_diagnostics::raw_health(state, db_tx, &pkt, &sender_id);
+            }
+        }
+        return Vec::new();
+    }
+
     if pkt.data_type() == crate::telemetry_schema::data_type("DAQ_DAC_STATUS") {
         let accepted = state.network_health.lock().unwrap().observe_dac_status(
             &sender_id,

@@ -24,6 +24,7 @@ struct Record {
     diagnostics: Option<(BoardDiagnostics, Instant)>,
     diagnostic_header_utc: Option<u64>,
     sd_status: Option<(crate::daq_sd::SdStatus, Instant)>,
+    sd_write_stats: Option<(crate::types::DaqSdWriteStats, Instant)>,
     input_health: Option<(crate::daq_input_health::Report, Instant)>,
     dac_status: Option<(crate::daq_dac::Status, Instant)>,
     launch_log: Option<(crate::daq_launch_log::Observation, Instant, u64)>,
@@ -291,6 +292,7 @@ impl Tracker {
                     diagnostics: None,
                     diagnostic_header_utc: None,
                     sd_status: None,
+                    sd_write_stats: None,
                     input_health: None,
                     dac_status: None,
                     launch_log: None,
@@ -380,6 +382,24 @@ impl Tracker {
             return false;
         };
         self.record("DAQ", now, wall_ms).sd_status = Some((status, now));
+        true
+    }
+
+    /// DAQ_SD_WRITE_STATS from the canonical DAQ only.
+    pub fn observe_sd_write_stats(
+        &mut self,
+        sender: &str,
+        words: &[u32],
+        now: Instant,
+        wall_ms: u64,
+    ) -> bool {
+        if canonical_sender_id(sender.trim()) != "DAQ" {
+            return false;
+        }
+        let Some(stats) = crate::daq_sd::decode_write_stats(words) else {
+            return false;
+        };
+        self.record("DAQ", now, wall_ms).sd_write_stats = Some((stats, now));
         true
     }
 
@@ -586,6 +606,7 @@ impl Tracker {
                     }
                     None if status_without_health
                         && (r.sd_status.is_some()
+                            || r.sd_write_stats.is_some()
                             || r.dac_status.is_some()
                             || r.launch_log.is_some()
                             || r.input_health.is_some()) =>
@@ -597,6 +618,11 @@ impl Tracker {
                 .map(|mut report| {
                     if let Some((status, received)) = &r.sd_status {
                         status.overlay(&mut report, elapsed(now, *received));
+                    }
+                    if let Some((stats, received)) = &r.sd_write_stats {
+                        let mut stats = stats.clone();
+                        stats.received_age_ms = elapsed(now, *received);
+                        report.sd_write_stats = Some(stats);
                     }
                     if let Some((input, received)) = &r.input_health {
                         let mut status =

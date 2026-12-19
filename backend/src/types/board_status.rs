@@ -203,6 +203,45 @@ pub struct DaqLaunchLogStatus {
     pub expected_deadline_utc_ms: Option<u64>,
     pub expected_revision: Option<u64>,
 }
+/// DAQ_SD_WRITE_STATS v1 (DAQ-Board `Core/Inc/sd_write_stats.h`). Counters
+/// are since DAQ boot. `raw_*` are ADC records (load cells, chamber PT,
+/// supply) lost before the card; their sum is BOARD_HEALTH word 18. Latency
+/// buckets are milliseconds: <10, 10-25, 25-50, 50-100, 100-250, >=250.
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default, Hash)]
+pub struct DaqSdWriteStats {
+    pub received_age_ms: u64,
+    pub raw_not_ready: u32,
+    pub raw_pool_full: u32,
+    pub raw_queue_full: u32,
+    pub raw_optional_shed: u32,
+    pub raw_unformattable: u32,
+    pub rows_required_dropped: u32,
+    pub rows_optional_dropped: u32,
+    /// VB pressure records the DAQ refused while its queue was full; the VB
+    /// resends them, so this is back-pressure, not loss.
+    pub pressure_refused: u32,
+    pub write_errors: u32,
+    pub dma_errors: u32,
+    pub dma_timeouts: u32,
+    pub dma_recoveries: u32,
+    pub raw_backlog_peak: u32,
+    pub raw_blocks_peak: u32,
+    pub raw_blocks_total: u32,
+    pub syncs: u32,
+    pub syncs_deferred: u32,
+    pub write_max_ms: u32,
+    pub sync_max_ms: u32,
+    pub open_max_ms: u32,
+    pub write_latency_hist: [u32; 6],
+    pub sync_latency_hist: [u32; 6],
+    /// Last successful card initialization and mount, ms.
+    pub mount_ms: u32,
+    /// DAQ uptime when logging first became ready; `None` until then.
+    pub ready_uptime_ms: Option<u32>,
+    /// Part of `raw_pool_full` + `raw_queue_full` lost while no card was
+    /// mounted (boot or card re-initialization).
+    pub raw_lost_unmounted: u32,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default, Hash)]
 pub struct BoardDiagnostics {
     /// Internal MCU die temperature, not ambient. Absent on older firmware.
@@ -258,6 +297,10 @@ pub struct BoardDiagnostics {
     pub sd_init_failures: Option<u32>,
     #[serde(default)]
     pub launch_log: Option<DaqLaunchLogStatus>,
+    /// DAQ SD loss by cause and write/sync latency (DAQ_SD_WRITE_STATS).
+    /// Missing on older DAQ firmware and other boards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sd_write_stats: Option<DaqSdWriteStats>,
     /// DAQ live input faults (DAQ_INPUT_HEALTH). Missing on older firmware/other boards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daq_input: Option<DaqInputHealthStatus>,

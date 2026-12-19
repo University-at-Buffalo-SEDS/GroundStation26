@@ -136,6 +136,7 @@ Health types bypass the cap.
 | `DAQ_POWER_MONITOR` | f32[4]: VMON V, IMON V, VMAIN V, input A | ≈ 8/s (weight 2) | generic | as received | V, A |
 | `DAQ_INPUT_HEALTH` | u32[28], version 3 (layout in `daq_input_health.rs` header; version 2 u32[18] and version 1 u32[10] still decode from recordings): faults (8 VDDA_HIGH, 9 VDDA_LOW added in v3) plus per-channel noise/drift, excitation mV, ADC frame counters, ADC over-range now/latched/direction masks and per-channel counters, VDDA (+3V3A) max/now, applied MCP3564R reference | 1/s, at most every 200 ms (`DAQ_INPUT_HEALTH_PERIOD_MS`, `Core/Inc/daq_input_fault_config.h:131`) | `network_health::observe_input_health`, `daq_input_health::observe_alerts` | raw payload row, `values_json` `[]`; alerts; Board status `daq_input` (`adc_channels`, `vdda_v`, `vdda_max_v`, `mcp_vref_v`, `mcp_vref_source`) | mV fields |
 | `DAQ_SD_HEALTH` | u32[8] | every 5 s | `network_health::observe_sd_status` | raw payload row | |
+| `DAQ_SD_WRITE_STATS` | u32[35] | every 5 s | `network_health::observe_sd_write_stats` | raw payload row | |
 | `DAQ_LAUNCH_LOG_STATUS` | u32[7] | every 5 s | `network_health::observe_launch_log_status` | raw payload row; `/api/network_topology` `launch_log` | |
 | `DAQ_DAC_STATUS` | u8[80] | while the DAC runs | `network_health::observe_dac_status`, `daq_dac::observe_status` | raw payload row | |
 | `BOARD_HEALTH` | u32[24] | every 5 s (all boards) | `network_health::observe_diagnostics_with_source`; DAQ `board_config_sync::observe_daq_health` | raw payload row | |

@@ -57,6 +57,42 @@ impl SdStatus {
     }
 }
 
+/// DAQ_SD_WRITE_STATS v1: 35 words; any other length or version is refused.
+pub(crate) fn decode_write_stats(words: &[u32]) -> Option<crate::types::DaqSdWriteStats> {
+    if words.len() != 35 || words[0] != 1 {
+        return None;
+    }
+    let hist = |at: usize| -> [u32; 6] { std::array::from_fn(|i| words[at + i]) };
+    Some(crate::types::DaqSdWriteStats {
+        received_age_ms: 0,
+        raw_not_ready: words[1],
+        raw_pool_full: words[2],
+        raw_queue_full: words[3],
+        raw_optional_shed: words[4],
+        raw_unformattable: words[5],
+        rows_required_dropped: words[6],
+        rows_optional_dropped: words[7],
+        pressure_refused: words[8],
+        write_errors: words[9],
+        dma_errors: words[10],
+        dma_timeouts: words[11],
+        dma_recoveries: words[12],
+        raw_backlog_peak: words[13],
+        raw_blocks_peak: words[14] & 0xFFFF,
+        raw_blocks_total: words[14] >> 16,
+        syncs: words[15],
+        syncs_deferred: words[16],
+        write_max_ms: words[17],
+        sync_max_ms: words[18],
+        open_max_ms: words[19],
+        write_latency_hist: hist(20),
+        sync_latency_hist: hist(26),
+        mount_ms: words[32],
+        ready_uptime_ms: (words[33] != u32::MAX).then_some(words[33]),
+        raw_lost_unmounted: words[34],
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct RetryGate {
     last_request: Option<(u32, Instant)>,
@@ -239,6 +275,50 @@ pub async fn retry(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn write_stats_decode_layout_and_refusals() {
+        assert!(decode_write_stats(&[1; 34]).is_none());
+        assert!(decode_write_stats(&[1; 36]).is_none());
+        let mut words: Vec<u32> = (0..35).collect();
+        assert!(decode_write_stats(&words).is_none(), "version 0 is refused");
+        words[0] = 1;
+        words[14] = (235 << 16) | 113;
+        let stats = decode_write_stats(&words).unwrap();
+        assert_eq!(
+            (
+                stats.raw_not_ready,
+                stats.raw_pool_full,
+                stats.raw_queue_full
+            ),
+            (1, 2, 3)
+        );
+        assert_eq!((stats.raw_optional_shed, stats.raw_unformattable), (4, 5));
+        assert_eq!(
+            (
+                stats.pressure_refused,
+                stats.dma_recoveries,
+                stats.raw_backlog_peak
+            ),
+            (8, 12, 13)
+        );
+        assert_eq!((stats.raw_blocks_peak, stats.raw_blocks_total), (113, 235));
+        assert_eq!(
+            (stats.syncs, stats.syncs_deferred, stats.open_max_ms),
+            (15, 16, 19)
+        );
+        assert_eq!(stats.write_latency_hist, [20, 21, 22, 23, 24, 25]);
+        assert_eq!(stats.sync_latency_hist, [26, 27, 28, 29, 30, 31]);
+        assert_eq!(
+            (
+                stats.mount_ms,
+                stats.ready_uptime_ms,
+                stats.raw_lost_unmounted
+            ),
+            (32, Some(33), 34)
+        );
+        words[33] = u32::MAX;
+        assert_eq!(decode_write_stats(&words).unwrap().ready_uptime_ms, None);
+    }
     #[test]
     fn companion_rejects_wrong_lengths_flags_and_preserves_never_ages() {
         assert!(SdStatus::decode(&[]).is_none());

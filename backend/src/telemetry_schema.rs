@@ -182,12 +182,15 @@ mod tests {
         assert_eq!(data_type("DAQ_LAUNCH_LOG_STATUS").as_u32(), 203505696);
         // DAQ-Board SEDS_DT_DAQ_INPUT_HEALTH.
         assert_eq!(data_type("DAQ_INPUT_HEALTH").as_u32(), 188337040);
+        // DAQ-Board SEDS_DT_DAQ_SD_WRITE_STATS.
+        assert_eq!(data_type("DAQ_SD_WRITE_STATS").as_u32(), 73205476);
         for (name, count) in [
             ("BOARD_HEALTH", 24),
             ("DAQ_SD_HEALTH", 8),
             ("DAQ_SD_RETRY", 1),
             ("DAQ_LAUNCH_LOG_STATUS", 7),
             ("DAQ_INPUT_HEALTH", 28),
+            ("DAQ_SD_WRITE_STATS", 35),
         ] {
             let good = vec![0u8; count * 4];
             assert!(
