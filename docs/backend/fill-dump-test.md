@@ -63,7 +63,7 @@ While a test is in any non-final state (Closing, Starting fill, Filling,
 Holding full, Dumping, Aborted: recording) the station refuses every GSE
 sequence the test does not own, with the reason "Fill and dump test running:
 other GSE sequences are refused until the test ends": Valve self-test,
-Nitrogen test, Turbocharge, Auto Cold Flow and the guided fill's Continue.
+Nitrogen test, Supercharge, Auto Cold Flow and the guided fill's Continue.
 Start fill is refused in Closing, Dumping and Aborted: recording (after the
 dump or an ABORT a fill is no longer the test's; it would complete with all
 valves closed). In Starting fill, Filling and Holding full a fill is the

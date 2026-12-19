@@ -197,7 +197,7 @@ Dump and Vent once (not while ABORT is latched); otherwise it sends nothing
 else. Leaving the hold resets the QD state, so a later Launch needs its own
 retract and settle. Start is refused while the station is armed or a launch
 state is active, and without the operator's own session token. While it runs, the other GSE
-sequences (self-test, nitrogen test, Turbocharge, Auto Cold Flow, and a Start
+sequences (self-test, nitrogen test, Supercharge, Auto Cold Flow, and a Start
 fill it does not own) are refused with "Fill and dump test running". See
 [fill-dump-test.md](fill-dump-test.md).
 
