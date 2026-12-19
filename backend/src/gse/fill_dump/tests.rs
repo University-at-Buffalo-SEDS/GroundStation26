@@ -532,6 +532,27 @@ async fn a_running_test_blocks_the_mode_switch_and_end_while_the_fill_starts() {
     assert_eq!(test_state(&state), Some(State::StartingFill));
 }
 
+#[tokio::test]
+async fn a_running_test_counts_as_gse_work_for_settings_saves() {
+    // Closing leaves the engine idle; the quiet-ground gate (fill targets,
+    // GSE configuration) must still ask for the Actions unlock.
+    let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Hitl);
+    let state = crate::state::tests::test_app_state().await;
+    state.gse.lock().unwrap().test_now_ms = Some(1_000);
+    {
+        let rt = state.gse.lock().unwrap();
+        assert!(!crate::gse::settings_gate_activity(&rt));
+    }
+    begin(&state);
+    let rt = state.gse.lock().unwrap();
+    assert!(!rt.engine.active());
+    assert!(crate::gse::settings_gate_activity(&rt));
+    assert_eq!(
+        crate::gse::quiet_ground_refusal(crate::types::FlightState::Idle, &rt),
+        Some(crate::gse::SEQUENCE_RUNNING_REFUSAL)
+    );
+}
+
 #[path = "end_state_tests.rs"]
 mod end_state_tests;
 #[path = "guard_tests.rs"]

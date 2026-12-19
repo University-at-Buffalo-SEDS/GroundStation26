@@ -74,6 +74,10 @@ the command worker. Always available: Pause fill, Cancel fill, End test, Open
 Dump and Vent, ABORT, and the manual valve controls (the operator's explicit
 choice, logged).
 
+Saving the fill targets or the GSE configuration counts a running test as
+GSE work too (`gse::quiet_ground_refusal`): while it runs, such a save needs
+the Actions unlock ([settings-access.md](settings-access.md)).
+
 ## States
 
 | State | Leaves by | Notes |

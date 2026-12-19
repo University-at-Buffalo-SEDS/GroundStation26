@@ -24,9 +24,10 @@ pub const FLIGHT_REFUSAL: &str =
 pub const SOFTWARE_BUTTONS_REFUSAL: &str = "The station's software buttons are off: enable them to change the fill targets while a sequence runs.";
 
 /// GSE work for this gate: any sequence phase, a running engine, turbocharge,
-/// cold flow, or loaded propellant (qualification Fill, Armed or Fire, so a
-/// misfire with the tank still loaded stays closed). Unlike the mission-phase
-/// probe this ignores HITL, so a HITL fill counts.
+/// cold flow, a running fill and dump test (its closing, dump and recording
+/// phases leave the engine idle), or loaded propellant (qualification Fill,
+/// Armed or Fire, so a misfire with the tank still loaded stays closed).
+/// Unlike the mission-phase probe this ignores HITL, so a HITL fill counts.
 pub(crate) fn settings_gate_activity(rt: &Runtime) -> bool {
     let loaded = matches!(
         rt.operational.saved.qualification.stage(),
@@ -34,7 +35,7 @@ pub(crate) fn settings_gate_activity(rt: &Runtime) -> bool {
             | gse_sequence::qualification::MissionStage::Armed
             | gse_sequence::qualification::MissionStage::Fire
     );
-    rt.engine.active() || runtime_fill_activity(rt) || loaded
+    rt.engine.active() || runtime_fill_activity(rt) || rt.fill_dump.active() || loaded
 }
 
 /// Why a settings save without the Actions unlock is refused now, or None in
