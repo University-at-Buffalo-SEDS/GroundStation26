@@ -180,6 +180,18 @@ fn target_image(source: &Source, slots: &SlotStatus) -> Result<Image, String> {
     Ok(image)
 }
 
+/// Only a `.seds` package names its board, so only a package may carry a
+/// bootloader onto one: a raw bundle is refused for `bootloader` and `full`.
+pub(crate) const RAW_BUNDLE_BOOTLOADER: &str =
+    "a raw bundle names no board; only a .seds package naming the board can carry a bootloader";
+
+/// Why a `bootloader` or `full` update is refused for a file that names no board.
+pub(crate) fn unnamed_bootloader_refusal(source: &Source, requested: UpdateKind) -> Option<String> {
+    (matches!(requested, UpdateKind::Bootloader | UpdateKind::Full)
+        && matches!(source, Source::Bundle(_)))
+    .then(|| RAW_BUNDLE_BOOTLOADER.to_string())
+}
+
 /// Chooses what to send, or says why nothing is sent.
 pub(crate) fn plan(
     board: Board,
@@ -210,6 +222,9 @@ pub(crate) fn plan(
         }
         _ => {}
     }
+    if let Some(why) = unnamed_bootloader_refusal(source, requested) {
+        return Err(why);
+    }
     let slots = match receiver {
         Receiver::Delta { .. } => return plan_delta(source, requested),
         Receiver::Slots(slots) => slots,
@@ -227,11 +242,10 @@ pub(crate) fn plan(
             let skip = match bundle {
                 None => None,
                 // Only a package names its board; a raw bundle's bootloader
-                // goes only when asked for by name.
-                Some(_) if !matches!(source, Source::Package(_)) => Some(
-                    "a raw bundle names no board; ask for the bootloader or full kind explicitly"
-                        .to_string(),
-                ),
+                // never goes.
+                Some(_) if !matches!(source, Source::Package(_)) => {
+                    Some(RAW_BUNDLE_BOOTLOADER.to_string())
+                }
                 Some(b) => bootloader_blocked(b, slots).or_else(|| {
                     (slots.bootloader_copies == 0 && !accept_single_copy_risk).then(|| {
                         format!(

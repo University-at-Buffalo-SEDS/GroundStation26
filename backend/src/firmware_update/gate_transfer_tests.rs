@@ -70,7 +70,14 @@ async fn slot_transfer_refused_at_the_check_before_finish() {
 }
 
 /// A delta receiver that records every request payload.
-async fn run_delta_job(upload: Vec<u8>, gate: OtaGate) -> (FirmwareUpdateStatus, Vec<Vec<u8>>) {
+/// A whole delta job against a recording mock on "AB". With `garble_begin` the
+/// mock answers BEGIN with a reply the station cannot read (as if the answer
+/// were lost after the board began).
+async fn run_delta_job_with(
+    upload: Vec<u8>,
+    gate: OtaGate,
+    garble_begin: bool,
+) -> (FirmwareUpdateStatus, Vec<Vec<u8>>) {
     let (client, server) = routed_pair("AB");
     let board = server.clone();
     let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
@@ -88,6 +95,10 @@ async fn run_delta_job(upload: Vec<u8>, gate: OtaGate) -> (FirmwareUpdateStatus,
                 OTA_OP_BEGIN_DELTA => *got = 0,
                 OTA_OP_CHUNK => *got += p.len() - 5,
                 _ => {}
+            }
+            if garble_begin && p[0] == OTA_OP_BEGIN_DELTA {
+                drop(got);
+                return board.send_p2p_stream(event.stream_id, &[p[0] | OTA_RESPONSE_FLAG; 5]);
             }
             let mut r = [0_u8; 13];
             r[0] = p[0] | OTA_RESPONSE_FLAG;
@@ -115,6 +126,10 @@ async fn run_delta_job(upload: Vec<u8>, gate: OtaGate) -> (FirmwareUpdateStatus,
     pump.await.unwrap();
     let transcript = seen.lock().unwrap().clone();
     (MANAGER.get(id).unwrap(), transcript)
+}
+
+async fn run_delta_job(upload: Vec<u8>, gate: OtaGate) -> (FirmwareUpdateStatus, Vec<Vec<u8>>) {
+    run_delta_job_with(upload, gate, false).await
 }
 
 /// The exchange the station sent before this change: no STATUS, a 5-byte
@@ -168,4 +183,41 @@ async fn delta_transfer_stops_at_an_arbitrary_chunk_and_before_finish() {
     let mut expected = base[..base.len() - 1].to_vec(); // all but FINISH
     expected.push(vec![OTA_OP_ABORT]);
     assert_eq!(transcript, expected);
+}
+
+#[tokio::test]
+async fn abort_follows_a_sent_begin_whose_answer_is_lost() {
+    let _serial = TRANSFER_TESTS.lock().await;
+    let upload = delta(250);
+    let (status, transcript) = run_delta_job_with(upload.clone(), open_gate(), true).await;
+    assert_eq!(
+        status.phase,
+        FirmwareUpdatePhase::Failed,
+        "{}",
+        status.message
+    );
+    assert!(
+        status.message.contains("invalid OTA response length"),
+        "{}",
+        status.message
+    );
+    // BEGIN went out, its answer was unreadable: ABORT once, no chunk.
+    assert_eq!(
+        transcript,
+        vec![base_delta_exchange(&upload)[0].clone(), vec![OTA_OP_ABORT]]
+    );
+}
+
+#[tokio::test]
+async fn no_abort_when_the_gate_refuses_before_begin() {
+    let _serial = TRANSFER_TESTS.lock().await;
+    // Check 1 (start) passes, check 2 (before BEGIN) refuses.
+    let (status, transcript) = run_delta_job(delta(250), gate_closing_after(1)).await;
+    assert_eq!(
+        status.phase,
+        FirmwareUpdatePhase::Refused,
+        "{}",
+        status.message
+    );
+    assert!(transcript.is_empty(), "{transcript:?}");
 }

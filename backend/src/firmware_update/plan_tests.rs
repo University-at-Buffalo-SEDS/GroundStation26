@@ -435,18 +435,24 @@ fn auto_never_sends_a_bootloader_from_a_file_that_names_no_board() {
     let auto = plan(VB, &raw, UpdateKind::Auto, &board, true).unwrap();
     assert_eq!(auto.kind, UpdateKind::Firmware);
     assert!(auto.notes[0].contains("names no board"), "{:?}", auto.notes);
-    // Asked for by name, it goes.
+    // Asked for by name, it is refused too: only a package naming the board
+    // carries a bootloader.
+    for kind in [UpdateKind::Full, UpdateKind::Bootloader] {
+        for accept_risk in [false, true] {
+            let err = plan(VB, &raw, kind, &board, accept_risk).unwrap_err();
+            assert_eq!(err, RAW_BUNDLE_BOOTLOADER, "{kind:?}");
+        }
+        assert_eq!(
+            super::file_refusal(VB, &raw, kind).as_deref(),
+            Some(RAW_BUNDLE_BOOTLOADER)
+        );
+    }
+    // The firmware in the same raw bundle still goes.
     assert_eq!(
-        plan(VB, &raw, UpdateKind::Full, &board, false)
+        plan(VB, &raw, UpdateKind::Firmware, &board, false)
             .unwrap()
             .kind,
-        UpdateKind::Full
-    );
-    assert_eq!(
-        plan(VB, &raw, UpdateKind::Bootloader, &board, false)
-            .unwrap()
-            .kind,
-        UpdateKind::Bootloader
+        UpdateKind::Firmware
     );
     let bootloader_only = Source::parse(bundle(6, true, 1000)).unwrap();
     let err = plan(VB, &bootloader_only, UpdateKind::Auto, &board, true).unwrap_err();

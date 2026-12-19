@@ -12,9 +12,10 @@ receiver takes. An update is one of three kinds:
 `auto` (the default) sends `full` when the file has a bootloader the board
 needs and can take, and `firmware` otherwise, saying why the bootloader was
 left out. It never takes the single-bootloader risk by itself (below), and it
-sends a bootloader only from a `.seds` package that names the board: a raw
-bundle or image names no board, so its bootloader goes only when `bootloader`
-or `full` is asked for by name.
+sends a bootloader only from a `.seds` package that names the board. A raw
+bundle names no board, so its bootloader never goes: `auto` leaves it out, and
+`bootloader` or `full` from a raw bundle is refused (its firmware may still go
+as `firmware`).
 
 Code: `backend/src/firmware_update.rs` (jobs and the stream exchange),
 `firmware_update/package.rs` (files), `firmware_update/plan.rs` (what to send,
@@ -50,8 +51,10 @@ reads the answer:
   into its staging area and nothing else. A delta firmware update sends the
   same requests as before: no STATUS, BEGIN_DELTA (`0x01`, u32 size), CHUNKs
   of at most 112 bytes, FINISH. Two things differ: the gate is checked before
-  every chunk, and a cancel or failure after BEGIN sends ABORT once (the
-  earlier code could send it twice).
+  every chunk, and a cancel or failure once BEGIN has been sent sends ABORT
+  once (the earlier code could send it twice). That includes a BEGIN whose
+  answer is lost (a timeout or a dropped stream), since the board may have
+  begun.
 - **32 bytes: slot receiver** (H7-Prototype `docs/protocol.md` section 4). It
   reports its active and target slot, the target slot's base, the running
   application and bootloader versions and its bootloader layout (one
@@ -84,6 +87,7 @@ after the STATUS answer.
 | A sequence or launch is under way (see the gate below) | 409, or `refused`; mid-transfer: `failed`, the board is told ABORT, FINISH is never sent |
 | Package for another board, unknown format, damaged member | 400 |
 | `bootloader`/`full` and the file has no bootloader; `firmware` and it has only one | 400 |
+| `bootloader`/`full` from a raw bundle (no `.seds` package naming the board) | 400: only a package naming the board can carry a bootloader |
 | Delta receiver and anything but a delta firmware update | `refused`: "takes LaunchCore deltas only" |
 | Slot receiver and a delta | `refused` |
 | Bootloader not newer than the board's | `refused` (`auto`: left out) |
@@ -122,10 +126,17 @@ while:
   change, `station_mode_switch::station_busy`).
 
 The gate is checked at admission, before BEGIN, before every chunk and before
-FINISH. A refusal after BEGIN sends ABORT before any further chunk and never
-FINISH; a GSE lock still held after the short retry counts as a refusal. It
+FINISH. A refusal once BEGIN has been sent sends ABORT before any further chunk
+and never FINISH; a GSE lock still held after the short retry counts as a refusal. It
 only reads state. Nothing in OTA starts on its own: every job and probe is one operator
 request. Cancel is never gated.
+
+**Do not actuate valves or start GSE sequences during an OTA.** The gate works
+one way only: it is polled before each chunk and before FINISH, and stops the
+update when something starts. It is not a reverse interlock, so nothing stops a
+valve command or a sequence while an update runs. FINISH reboots the board, and
+a board that reboots drops what it was doing (outputs go to their reset state).
+Keep the station idle until the job reports its end.
 
 ## What a job reports
 
@@ -143,15 +154,14 @@ FINISH ([firmware-update-truth.md](firmware-update-truth.md)).
 | FC, RF, PB, VB, GB, AB, DAQ | yes: delta | board firmware work | board firmware work |
 | H7-Prototype | yes | yes (two copies) | yes |
 
-The 2026 boards have delta receivers and one bootloader in sector 0 with no
-bootloader staging area. Bootloader and full updates need board firmware with
-a LaunchCore bundle receiver (`launchcore_bundle_update_*`), a bootloader
-staging area and a 32-byte STATUS answer; until those boards have two
-bootloader copies, every bootloader update on them is the single-bootloader
-risk above. LaunchCore 4.0.0 makes two copies the default on every family
-(its bootloaders then run from RAM, which the station reads from the bundle);
-no board runs it yet (H7, VB and AB are on 3.5.0, the others on 3.3.0). The
-file formats did not change between 3.3.0 and 4.0.0, so a board that moves to
-4.0.0 with a slot receiver gets bootloader and full updates without a station
-change. H7-Prototype is not a station target today (it updates from
-h7-ui over USB); it is the reference for the slot receiver.
+All boards now run LaunchCore 4.0.0 with delta receivers and one bootloader in
+sector 0, with no bootloader staging area. Only the H7-Prototype has a slot
+receiver. Bootloader and full updates on the other boards need board firmware
+with a LaunchCore bundle receiver (`launchcore_bundle_update_*`), a bootloader
+staging area and a 32-byte STATUS answer. While a board has one bootloader,
+every bootloader update on it is the single-bootloader risk above. The file
+formats did not change between 3.3.0 and 4.0.0, so a board that gains a slot
+receiver gets bootloader and full updates without a station change (the
+station reads from the bundle whether a bootloader runs from RAM and needs two
+copies). H7-Prototype is not a station target today (it updates from h7-ui
+over USB); it is the reference for the slot receiver.

@@ -376,7 +376,7 @@ pub(crate) fn file_refusal(board: Board, source: &Source, kind: UpdateKind) -> O
             Some("a full update needs a file with both a bootloader and firmware".into())
         }
         UpdateKind::Firmware if !firmware => Some("this file carries only a bootloader".into()),
-        _ => None,
+        _ => plan::unnamed_bootloader_refusal(source, kind),
     }
 }
 
@@ -794,9 +794,12 @@ async fn send_plan(
     if let Wire::Slots { begin_kind } = plan.wire {
         begin.push(begin_kind);
     }
+    // From the moment BEGIN is sent the board may have begun, even if its
+    // answer is lost (a timeout or a dropped stream): any failure from here on
+    // sends ABORT.
+    *began = true;
     let begin_response = link.request(&begin).await?;
     ensure_ota_ok(begin_response)?;
-    *began = true;
     if begin_response.expected_offset != 0 {
         return Err(format!(
             "{host} began the update at offset {}; expected 0",

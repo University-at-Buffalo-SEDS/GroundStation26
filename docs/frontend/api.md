@@ -618,7 +618,8 @@ one bundle), or `auto`. Details, the receivers, the refusal rules and the single
 `view_data`. Only one update or probe may be active at a time. Flash and probe are refused (409) while a sequence or
 launch is under way (also when a board reports Abort or a launch phase), and a running transfer is stopped before its
 next chunk when that happens; `ota_refusal` in the targets list says why. `auto` sends a bootloader only from a
-`.seds` package naming the board; a raw bundle's bootloader needs `bootloader` or `full`.
+`.seds` package naming the board; `bootloader` or `full` from a raw bundle is refused (400). Do not actuate valves or
+start GSE sequences during an update: the gate stops the update, not the actuation, and FINISH reboots the board.
 
 - `GET /api/firmware/targets` lists `FC`, `RF`, `PB`, `VB`, `GB`, `AB` and `DAQ` with discovery, live-OTA support,
   workflow, the reason an entry is unavailable, and:
