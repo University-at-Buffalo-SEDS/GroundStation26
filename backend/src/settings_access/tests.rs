@@ -147,6 +147,7 @@ fn an_operator_gets_what_its_permissions_allow() {
         "plumbing_drive",
         "apogee_planner_settings",
         "fire_review",
+        "loadcell_oscillation",
         "delete_saved_data",
         "los_prediction",
         "station_pairing",

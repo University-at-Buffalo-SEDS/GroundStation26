@@ -51,6 +51,9 @@ independently.
   live diagrams, telemetry views, overlays), cut/fade takes and the programme page.
 - [Raw stream feed](backend/raw-stream-feed.md): read-only WebSocket/NDJSON feed of every
   telemetry stream for overlays and external scripts; stream viewer tokens.
+- [Load-cell oscillation review](loadcell-oscillation.md): the spectrum of the stand load cells over a
+  window of a recorded fire or flight, peaks and likely stand resonances, and a zero-phase notch /
+  low-pass of the derived thrust with its effect on the burn values; recorded data only.
 - [Replay bundles](backend/replay-bundle.md): `.gsreplay` export of one recording for replay with no station.
 - [Flight predictor](flight-predictor.md): the standalone prediction crate (`shared/flight_predictor`),
   its versioned model, inputs/outputs, in-flight path, post-landing drift and the `flight-predict` CLI.

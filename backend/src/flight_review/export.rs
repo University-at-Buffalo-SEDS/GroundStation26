@@ -70,7 +70,7 @@ fn opt(v: Option<f64>, digits: usize, unit: &str) -> String {
     })
 }
 
-fn csv_cell(text: &str) -> String {
+pub(crate) fn csv_cell(text: &str) -> String {
     if text.contains([',', '"', '\n']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {

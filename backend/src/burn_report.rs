@@ -739,6 +739,12 @@ fn median(mut xs: Vec<f64>) -> Option<f64> {
     Some(xs[xs.len() / 2])
 }
 
+/// [`ignition`] for other reviews of the same inputs (the load-cell
+/// oscillation review, `flight_review/oscillation.rs`).
+pub(crate) fn ignition_reference(inputs: &Inputs) -> Option<(i64, &'static str)> {
+    ignition(inputs)
+}
+
 /// The ignition reference: the first main-valve open with load-cell data
 /// around it, else the first clear unloading of KG50 / load on KG1000
 /// (minus the nominal ignition delay).

@@ -190,6 +190,19 @@
       "section": "flight"
     },
     {
+      "affects": "The saved window and filter of a recording's load-cell oscillation review, which every user sees and its motor export carries. The recorded samples are never changed.",
+      "confirm": "required",
+      "editable": true,
+      "id": "loadcell_oscillation",
+      "label": "Load-cell oscillation filter",
+      "requires": [
+        [
+          "admin"
+        ]
+      ],
+      "section": "flight"
+    },
+    {
       "affects": "Deletes saved captures, recordings, simulator runs or fire archive records for every user; they cannot be restored.",
       "confirm": "required",
       "editable": true,

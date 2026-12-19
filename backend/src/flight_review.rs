@@ -50,6 +50,7 @@ pub(crate) mod flight;
 pub(crate) mod labels;
 pub(crate) mod motor;
 pub(crate) mod offline;
+pub(crate) mod oscillation;
 pub(crate) mod plot;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -326,6 +327,9 @@ pub(crate) struct Loaded {
     pub data: data::Data,
     pub review: RecordingReview,
     pub extra_daq: Vec<(Channel, Sample)>,
+    /// The load-cell oscillation review with the recording's saved settings,
+    /// for its motor export (`oscillation::routes::saved_for_export`).
+    pub oscillation: Option<oscillation::Analysis>,
 }
 
 /// Reads and reviews one replay source. `root` is the station's data
@@ -455,6 +459,7 @@ pub(crate) async fn load(
         data,
         review,
         extra_daq,
+        oscillation: None,
     })
 }
 
@@ -575,7 +580,15 @@ pub(crate) async fn motor_export_bytes(
     let name = format!("motor-{}.zip", export::file_stem(&loaded.review.label));
     Some((
         name,
-        export::motor_bundle(&loaded.data, &loaded.extra_daq, &view, prov, raster).await,
+        export::motor_bundle(
+            &loaded.data,
+            &loaded.extra_daq,
+            &view,
+            prov,
+            raster,
+            loaded.oscillation.as_ref(),
+        )
+        .await,
     ))
 }
 
@@ -721,10 +734,15 @@ async fn get_export(
             "Another export is being prepared. Retry when it finishes.",
         );
     };
-    let loaded = match open_and_load(&state, &id, &range).await {
+    let mut loaded = match open_and_load(&state, &id, &range).await {
         Ok(loaded) => loaded,
         Err(response) => return response,
     };
+    if motor_kind {
+        // A saved oscillation review travels with the motor download.
+        let root = crate::recording_export::directory(&state);
+        loaded.oscillation = oscillation::routes::saved_for_export(&root, &id, &loaded).await;
+    }
     let (now, raster) = (now_ms(), range.raster.unwrap_or(true));
     let built = if motor_kind {
         motor_export_bytes(loaded, now, raster).await
@@ -953,4 +971,5 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             "/api/flight_review/recording/{id}/flight_export",
             get(get_flight_export),
         )
+        .merge(oscillation::routes::routes())
 }

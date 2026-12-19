@@ -243,6 +243,16 @@ pub const ENTRIES: &[Entry] = &[
         confirm: Required,
         affects: "Whether a fire is accepted into the archive that predictions and every user read.",
     },
+    // PUT /api/flight_review/recording/{id}/oscillation/settings: the
+    // load-cell oscillation review's window and filter for one recording.
+    Entry {
+        id: "loadcell_oscillation",
+        section: "flight",
+        label: "Load-cell oscillation filter",
+        requires: &[&[Admin]],
+        confirm: Required,
+        affects: "The saved window and filter of a recording's load-cell oscillation review, which every user sees and its motor export carries. The recorded samples are never changed.",
+    },
     // POST /api/data/delete (and its preview): captures, recordings,
     // simulator runs, fire archive records. No Actions unlock, no command.
     Entry {

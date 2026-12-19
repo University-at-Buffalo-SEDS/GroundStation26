@@ -132,6 +132,7 @@ pub(crate) async fn motor_bundle(
     view: &MotorView,
     mut prov: Provenance,
     raster_too: bool,
+    oscillation: Option<&crate::flight_review::oscillation::Analysis>,
 ) -> Vec<u8> {
     let zero = view.ignition_ms.or(prov.from_ms).or(data.first_ms());
     let zero_name = if view.ignition_ms.is_some() {
@@ -416,6 +417,24 @@ pub(crate) async fn motor_bundle(
         zip.add(name, body.as_bytes());
         listed.push((name, what));
     }
+    if let Some(a) = oscillation {
+        zip.add(
+            "loadcell_oscillation.csv",
+            crate::flight_review::oscillation::csv(a).as_bytes(),
+        );
+        zip.add(
+            "loadcell_oscillation.json",
+            &serde_json::to_vec_pretty(a).unwrap_or_default(),
+        );
+        listed.push((
+            "loadcell_oscillation.csv",
+            "load-cell spectrum, peaks, the saved filter, raw vs filtered (filtered is derived; raw is unchanged)",
+        ));
+        listed.push((
+            "loadcell_oscillation.json",
+            "the same oscillation review as the station serves it",
+        ));
+    }
     // Charts.
     let rel_series = |c: Channel| -> Vec<[f64; 2]> {
         inputs
@@ -569,6 +588,12 @@ pub(crate) async fn motor_bundle(
         }
         body += "</table>";
         sections.push(("Quality flags".to_string(), body));
+    }
+    if let Some(a) = oscillation {
+        sections.push((
+            "Load-cell oscillation".to_string(),
+            crate::flight_review::oscillation::html_section(a),
+        ));
     }
     listed.push(("report.html", "everything above in one page"));
     listed.push(("provenance.json", "where the data came from"));
