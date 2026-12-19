@@ -13,6 +13,13 @@ pub(super) struct FirmwareTarget {
     pub(super) artifact_kind: &'static str,
     pub(super) workflow: &'static str,
     pub(super) unavailable_reason: Option<&'static str>,
+    /// `firmware`, `bootloader` and `full`, each with its state and reason.
+    pub(super) update_kinds: Vec<firmware_update::KindAvailability>,
+    /// The board's last STATUS answer (null until probed or updated).
+    pub(super) receiver: Option<firmware_update::Receiver>,
+    pub(super) receiver_seen_at_ms: Option<u64>,
+    /// Why the station refuses every OTA right now (sequence, launch, phase).
+    pub(super) ota_refusal: Option<String>,
 }
 /// Lists every board that can be addressed by the common LaunchCore OTA stream protocol.
 pub(super) async fn get_firmware_targets(
@@ -23,27 +30,39 @@ pub(super) async fn get_firmware_targets(
         return response;
     }
     let router = state.topology_router.get();
+    let gate_state = state.clone();
+    let ota_refusal =
+        tokio::task::spawn_blocking(move || firmware_update::ota_refusal(&gate_state))
+            .await
+            .unwrap_or_else(|_| Some("the OTA safety check failed".into()));
     let targets = Board::ALL
         .iter()
         .copied()
         .filter(|board| *board != Board::GroundStation)
-        .map(|board| FirmwareTarget {
-            board: board.sender_id().to_string(),
-            board_label: board.as_str().to_string(),
-            hostname: board.sender_id().to_string(),
-            discovered: router
-                .is_some_and(|router| router.resolve_hostname(board.sender_id()).is_some()),
-            supported: firmware_update::supports_live_ota(board),
-            ota_stream_port: firmware_update::OTA_STREAM_PORT,
-            artifact_kind: "launchcore_delta",
-            workflow: if firmware_update::supports_live_ota(board) {
-                "sedsnet_delta"
-            } else {
-                "unavailable"
-            },
-            unavailable_reason: (!firmware_update::supports_live_ota(board)).then_some(
-                "current board firmware does not implement the live SEDSnet OTA receiver",
-            ),
+        .map(|board| {
+            let receiver = firmware_update::last_receiver(board);
+            FirmwareTarget {
+                board: board.sender_id().to_string(),
+                board_label: board.as_str().to_string(),
+                hostname: board.sender_id().to_string(),
+                discovered: router
+                    .is_some_and(|router| router.resolve_hostname(board.sender_id()).is_some()),
+                supported: firmware_update::supports_live_ota(board),
+                ota_stream_port: firmware_update::OTA_STREAM_PORT,
+                artifact_kind: "launchcore_delta",
+                workflow: if firmware_update::supports_live_ota(board) {
+                    "sedsnet_delta"
+                } else {
+                    "unavailable"
+                },
+                unavailable_reason: (!firmware_update::supports_live_ota(board)).then_some(
+                    "current board firmware does not implement the live SEDSnet OTA receiver",
+                ),
+                update_kinds: firmware_update::update_kinds(board, None),
+                receiver_seen_at_ms: receiver.as_ref().map(|(_, at)| *at),
+                receiver: receiver.map(|(receiver, _)| receiver),
+                ota_refusal: ota_refusal.clone(),
+            }
         })
         .collect::<Vec<_>>();
     Json(targets).into_response()
@@ -71,32 +90,55 @@ pub(super) async fn get_firmware_update(
         None => (StatusCode::NOT_FOUND, "firmware update not found").into_response(),
     }
 }
+/// Session check shared by every route that talks to a board's receiver.
+async fn authorize_firmware_write(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+) -> Result<(), axum::response::Response> {
+    let principal = authorize_headers(state, headers, Permission::SendCommands).await?;
+    if state
+        .shutdown_requested
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ground station is shutting down",
+        )
+            .into_response());
+    }
+    if !principal.permissions.send_commands {
+        return Err((StatusCode::FORBIDDEN, "permission denied").into_response());
+    }
+    if !principal.allows_command_name("FirmwareUpdate") {
+        return Err((StatusCode::FORBIDDEN, "firmware update not allowed").into_response());
+    }
+    Ok(())
+}
+
+fn refusal_status(err: &str) -> StatusCode {
+    if err.contains("already active") {
+        StatusCode::CONFLICT
+    } else if err.contains("refused:") || err.contains("stopped before") {
+        StatusCode::CONFLICT
+    } else if err.contains("not present") {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if err.contains("timed out") || err.contains("closed") || err.contains("rejected") {
+        StatusCode::BAD_GATEWAY
+    } else {
+        StatusCode::BAD_REQUEST
+    }
+}
+
 /// Accepts a `.seds` firmware artifact and starts an asynchronous SEDSnet stream transfer.
+/// `X-Firmware-Update-Kind` picks `auto` (default), `firmware`, `bootloader` or `full`.
 pub(super) async fn start_firmware_update(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(board): Path<String>,
     body: Body,
 ) -> impl IntoResponse {
-    let principal = match authorize_headers(&state, &headers, Permission::SendCommands).await {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
-    if state
-        .shutdown_requested
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "ground station is shutting down",
-        )
-            .into_response();
-    }
-    if !principal.permissions.send_commands {
-        return (StatusCode::FORBIDDEN, "permission denied").into_response();
-    }
-    if !principal.allows_command_name("FirmwareUpdate") {
-        return (StatusCode::FORBIDDEN, "firmware update not allowed").into_response();
+    if let Err(response) = authorize_firmware_write(&state, &headers).await {
+        return response;
     }
     let Some(board) = firmware_update::parse_board_target(&board) else {
         return (StatusCode::BAD_REQUEST, "unknown firmware target board").into_response();
@@ -115,6 +157,25 @@ pub(super) async fn start_firmware_update(
         Ok(filename) => filename,
         Err(err) => return (StatusCode::BAD_REQUEST, err).into_response(),
     };
+    let raw_kind = headers
+        .get("x-firmware-update-kind")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("auto");
+    let Some(kind) = firmware_update::UpdateKind::parse(raw_kind) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "X-Firmware-Update-Kind must be auto, firmware, bootloader or full",
+        )
+            .into_response();
+    };
+    let accept_single_copy_risk = headers
+        .get(firmware_update::RISK_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .trim()
+                .eq_ignore_ascii_case(firmware_update::RISK_VALUE)
+        });
     let firmware = match to_bytes(body, firmware_update::MAX_UPLOAD_BYTES).await {
         Ok(bytes) => bytes.to_vec(),
         Err(_) => {
@@ -138,11 +199,114 @@ pub(super) async fn start_firmware_update(
     let Some(router) = state.topology_router.get() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "router unavailable").into_response();
     };
-    match firmware_update::start_update(router.clone(), board, filename, firmware) {
+    let request = firmware_update::UpdateRequest {
+        board,
+        filename,
+        firmware,
+        kind,
+        accept_single_copy_risk,
+    };
+    let gate = firmware_update::gate_for_state(state.clone());
+    let router = router.clone();
+    let started = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Handle::current();
+        let _entered = runtime.enter();
+        firmware_update::start_update(router, request, gate)
+    })
+    .await
+    .unwrap_or_else(|_| Err("the firmware update could not be admitted".into()));
+    match started {
         Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
-        Err(err) if err.contains("already active") => (StatusCode::CONFLICT, err).into_response(),
-        Err(err) if err.contains("not present") => {
-            (StatusCode::SERVICE_UNAVAILABLE, err).into_response()
+        Err(err) => (refusal_status(&err), err).into_response(),
+    }
+}
+
+/// Asks the board's OTA receiver what it takes (STATUS only; nothing is written).
+pub(super) async fn probe_firmware_target(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(board): Path<String>,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_firmware_write(&state, &headers).await {
+        return response;
+    }
+    let Some(board) = firmware_update::parse_board_target(&board) else {
+        return (StatusCode::BAD_REQUEST, "unknown firmware target board").into_response();
+    };
+    let Some(router) = state.topology_router.get() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "router unavailable").into_response();
+    };
+    let gate = firmware_update::gate_for_state(state.clone());
+    match firmware_update::probe_receiver(router.clone(), board, gate).await {
+        Ok((receiver, seen_at_ms)) => Json(serde_json::json!({
+            "board": board.sender_id(),
+            "receiver": receiver,
+            "receiver_seen_at_ms": seen_at_ms,
+            "update_kinds": firmware_update::update_kinds(board, None),
+        }))
+        .into_response(),
+        Err(err) => (refusal_status(&err), err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct InspectQuery {
+    board: Option<String>,
+}
+
+/// Reads an uploaded `.seds` file and says what it holds; with `?board=`, also
+/// what each update kind would do on that board (from its last STATUS answer).
+/// Nothing is sent to any board.
+pub(super) async fn inspect_firmware(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<InspectQuery>,
+    body: Body,
+) -> impl IntoResponse {
+    if let Err(response) = authorize_firmware_write(&state, &headers).await {
+        return response;
+    }
+    let board = match query
+        .board
+        .as_deref()
+        .map(firmware_update::parse_board_target)
+    {
+        None => None,
+        Some(Some(board)) => Some(board),
+        Some(None) => {
+            return (StatusCode::BAD_REQUEST, "unknown firmware target board").into_response();
+        }
+    };
+    let Ok(bytes) = to_bytes(body, firmware_update::MAX_UPLOAD_BYTES).await else {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "firmware upload exceeds the server limit",
+        )
+            .into_response();
+    };
+    let parsed = tokio::task::spawn_blocking(move || {
+        let source = firmware_update::Source::parse(bytes.to_vec())?;
+        let summary = source.summary();
+        let kinds = board.map(|board| {
+            let refusal = |kind| firmware_update::file_refusal(board, &source, kind);
+            (
+                firmware_update::update_kinds(board, Some(&source)),
+                refusal(firmware_update::UpdateKind::Auto),
+            )
+        });
+        Ok::<_, String>((summary, kinds))
+    })
+    .await
+    .unwrap_or_else(|_| Err("the file could not be read".into()));
+    match parsed {
+        Ok((summary, kinds)) => {
+            let mut body = serde_json::to_value(&summary).unwrap_or_default();
+            if let (Some(board), Some((kinds, refusal))) = (board, kinds) {
+                body["target"] = serde_json::json!(board.sender_id());
+                body["update_kinds"] = serde_json::to_value(kinds).unwrap_or_default();
+                body["file_refusal"] = serde_json::json!(refusal);
+            }
+            Json(body).into_response()
         }
         Err(err) => (StatusCode::BAD_REQUEST, err).into_response(),
     }
@@ -162,6 +326,7 @@ pub(super) async fn cancel_firmware_update(
     if !principal.allows_command_name("FirmwareUpdate") {
         return (StatusCode::FORBIDDEN, "firmware update not allowed").into_response();
     }
+    // Cancel is never gated: stopping a transfer is always allowed.
     match firmware_update::cancel_update(id) {
         Ok(status) => Json::<FirmwareUpdateStatus>(status).into_response(),
         Err(err) if err.contains("not found") => (StatusCode::NOT_FOUND, err).into_response(),

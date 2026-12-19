@@ -444,3 +444,21 @@ For example, an invented saved catalogue might return:
 ```
 
 Request the next page with the same recording and bounds, and the two values from `next`. A saved message has `kind:"message"` and `provenance:"messages"`. A recording with no matching rows, including one whose rows lack network time, returns `{"recording":"event.manual.gallery.db","events":[],"next":null}`. The final page also has `next:null`. Invalid bounds or an incomplete cursor return 400. The endpoint reads archived text and does not infer transitions from telemetry.
+
+## Firmware OTA
+
+Full description: [backend/firmware-update.md](backend/firmware-update.md); routes in
+[frontend/api.md](frontend/api.md#firmware-ota-endpoints).
+
+- `GET /api/firmware/targets` (ViewData): per board `update_kinds` (`firmware`, `bootloader`, `full`, each
+  `{kind, state, reason}`), `receiver` (the board's last STATUS answer), `receiver_seen_at_ms`, `ota_refusal`.
+  Older stations omit these: treat every board as firmware (delta) only.
+- `POST /api/firmware/targets/{board}/probe` (SendCommands + FirmwareUpdate): STATUS only.
+- `POST /api/firmware/inspect[?board=]` (SendCommands + FirmwareUpdate): what a `.seds` file holds; nothing sent.
+- `POST /api/firmware/flash/{board}`: `X-Firmware-Update-Kind` (`auto` default, `firmware`, `bootloader`, `full`),
+  `X-Firmware-Accept-Bootloader-Risk: single-copy` for a bootloader on a one-bootloader board.
+- Jobs add `update_kind`, `selected_kind`, `protocol`, `app_version`, `bootloader_version`, `notes`, `receiver` and
+  the terminal phase `refused` (nothing written).
+- OTA is refused (409) outside Startup/Idle, with any launch clock, a pending Launch, a fill/launch sequence, a GSE
+  sequence, turbocharge or cold flow. The app shows the reasons the station gives and never decides availability
+  itself.

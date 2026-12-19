@@ -23,6 +23,8 @@ bootloader/application image installed over a wired programmer. Its staging area
 is only 16 KiB; only deltas which fit can be sent through the OTA UI. A full-image
 `.seds` fallback is not a live OTA upload. Use a wired factory flash when a delta
 does not fit, or when the installed base image differs.
+Its receiver takes deltas only, so bootloader and full updates are refused
+with that reason ([backend/firmware-update.md](backend/firmware-update.md)).
 
 Validation: backend HITL tests exercise retained launch-clock delivery across
 router recreation, disk-cache restart, T-minus/T-plus deadline conversion and OTA

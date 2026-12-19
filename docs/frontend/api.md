@@ -611,23 +611,39 @@ Frontend expectations:
 
 ### Firmware OTA endpoints
 
-Firmware updates use the LaunchCore delta protocol over a routed SEDSnet v4 P2P stream. They require a session with
+One flow updates every board with any of three kinds: `firmware`, `bootloader` or `full` (bootloader and firmware in
+one bundle), or `auto`. Details, the receivers, the refusal rules and the single-bootloader risk:
+[firmware-update.md](../backend/firmware-update.md). Writing routes (flash, probe, inspect) need a session with
 `send_commands`; a restricted command allowlist must also include `FirmwareUpdate`. Read-only status endpoints require
-`view_data`. Only one update may be active at a time.
+`view_data`. Only one update or probe may be active at a time. Flash and probe are refused (409) while a sequence or
+launch is under way; `ota_refusal` in the targets list says why.
 
-The sibling 2026 firmware repositories currently expose this live receiver only in `ActuatorBoard26`, on port 4510.
-The other board entries are reported as unsupported until their application firmware implements the same receiver.
-ActuatorBoard's build may also emit a full-image `.seds` fallback when a delta cannot be generated or does not fit; that
-artifact is intentionally rejected here because its supported workflow is UART bootloader recovery, not live SEDSnet OTA.
-
-- `GET /api/firmware/targets` lists `FC`, `RF`, `PB`, `VB`, `GB`, `AB`, and `DAQ`, including discovery, live-OTA support,
-  workflow, and the reason an entry is unavailable.
-- `POST /api/firmware/flash/{board}` accepts a raw `.seds` firmware artifact as the request body and returns `202 Accepted` with
-  a job object. Set `Content-Type: application/octet-stream` and the required `X-Firmware-Filename` header; the filename
-  must end in `.seds`.
+- `GET /api/firmware/targets` lists `FC`, `RF`, `PB`, `VB`, `GB`, `AB` and `DAQ` with discovery, live-OTA support,
+  workflow, the reason an entry is unavailable, and:
+  - `update_kinds`: `[{kind, state, reason}]` for `firmware`, `bootloader`, `full`; `state` is `available`,
+    `needs_acknowledgement` (send the risk header below), `unavailable` or `unknown` (probe first);
+  - `receiver`: the board's last STATUS answer, `{protocol: "delta", max_patch_size}` or `{protocol: "slots",
+    max_chunk, active_slot, target_slot, target_slot_base, active_app_version, bootloader_version,
+    bootloader_copies, bootloader_on_trial}` (`target_slot` null while the running image is an unconfirmed trial;
+    `bootloader_copies` 0 or 2), null until asked; `receiver_seen_at_ms`;
+  - `ota_refusal`: why every OTA is refused right now, or null.
+- `POST /api/firmware/targets/{board}/probe` asks the board's receiver what it takes (STATUS only, nothing written) and
+  returns `{board, receiver, receiver_seen_at_ms, update_kinds}`. 409 while refused or busy, 503 when the board is not
+  in the address book, 502 when it does not answer.
+- `POST /api/firmware/inspect[?board=VB]` takes a `.seds` body and returns what it holds without contacting a board:
+  `{artifact, board, app_version, bootloader_version, bootloader_needs_two_copies, signed, slots: [{slot, slot_base,
+  version}], offers_firmware, offers_bootloader, offers_full, bytes}`; `artifact` is `seds_package`,
+  `launchcore_delta`, `launchcore_image` or `launchcore_bundle`. With `board`, also `target`, `file_refusal` (e.g. a
+  package for another board) and `update_kinds` for this file on that board (from its last STATUS answer).
+- `POST /api/firmware/flash/{board}` takes the `.seds` file as the body (`Content-Type: application/octet-stream`) and
+  returns `202 Accepted` with a job. Headers: `X-Firmware-Filename` (required, ends in `.seds`);
+  `X-Firmware-Update-Kind`: `auto` (default), `firmware`, `bootloader` or `full`;
+  `X-Firmware-Accept-Bootloader-Risk: single-copy` to send a bootloader to a board with one bootloader (a power loss
+  during that update needs an ST-Link to recover; without the header `auto` leaves the bootloader out and
+  `bootloader`/`full` are refused). 400 for a file or kind that cannot work, 409 while refused or busy.
 - `GET /api/firmware/updates` returns recent jobs.
 - `GET /api/firmware/updates/{id}` returns progress for one job.
-- `POST /api/firmware/updates/{id}/cancel` aborts an active transfer and resets its stream.
+- `POST /api/firmware/updates/{id}/cancel` aborts an active transfer and resets its stream (never refused by the gate).
 
 Example:
 
@@ -635,15 +651,19 @@ Example:
 curl -X POST \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/octet-stream" \
-  -H "X-Firmware-Filename: ActuationBoard.seds" \
-  --data-binary @ActuationBoard.seds \
-  http://localhost:3000/api/firmware/flash/AB
+  -H "X-Firmware-Filename: ValveBoard26.seds" \
+  -H "X-Firmware-Update-Kind: full" \
+  --data-binary @ValveBoard26.seds \
+  http://localhost:3000/api/firmware/flash/VB
 ```
 
-The returned `phase` progresses through `queued`, `connecting`, `beginning`, `transferring`, `finishing`, `rebooting`,
-and `completed`, or ends as `failed`/`cancelled`. `bytes_sent`, `total_bytes`, `progress_percent`, `board_max_bytes`, and
-`message` provide operator feedback. A completed job means the board accepted the artifact and requested its LaunchCore
-reboot; boot confirmation happens on the board after restart.
+A job has `phase` `queued`, `connecting`, `beginning`, `transferring`, `finishing`, then `prepared_reboot_unverified`,
+or ends `refused` (nothing written; `message` says why), `failed` or `cancelled`. It also carries `update_kind` (asked
+for), `selected_kind`, `protocol` (`delta`/`slots`), `artifact_kind` (`launchcore_delta`, `launchcore_image`,
+`launchcore_bundle_bootloader`, `launchcore_bundle_full`), `app_version`, `bootloader_version`, `notes` (e.g. why the
+bootloader was left out, or the accepted risk), `receiver`, `bytes_sent`, `total_bytes` (the bytes actually sent, set
+once chosen), `progress_percent`, `board_max_bytes` and `message`. `prepared_reboot_unverified` means the board accepted
+FINISH; the reboot and running image are not verified ([firmware-update-truth.md](../backend/firmware-update-truth.md)).
 
 ### `GET /api/notifications`
 

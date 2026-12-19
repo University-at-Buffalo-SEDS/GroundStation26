@@ -1,6 +1,55 @@
 use super::*;
 use sedsnet::router::{P2pStreamEvent, RouterConfig};
 
+/// Transfer tests share the station-wide job manager: one at a time.
+pub(super) static TRANSFER_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) fn open_gate() -> OtaGate {
+    Arc::new(|| None)
+}
+
+/// A station router and a board router joined back to back.
+pub(super) fn routed_pair(board_host: &str) -> (Arc<Router>, Arc<Router>) {
+    let client = Arc::new(Router::new(
+        RouterConfig::default()
+            .with_hostname("GS")
+            .with_static_address(0x1001),
+    ));
+    let server = Arc::new(Router::new(
+        RouterConfig::default()
+            .with_hostname(board_host)
+            .with_static_address(0x1002),
+    ));
+    let server_rx = server.clone();
+    client.add_side_packet("to-board", move |packet| server_rx.rx_from_side(packet, 0));
+    let client_rx = client.clone();
+    server.add_side_packet("to-gs", move |packet| client_rx.rx_from_side(packet, 0));
+    client.announce_discovery().expect("client discovery");
+    server.announce_discovery().expect("server discovery");
+    for _ in 0..3 {
+        client.process_all_queues().expect("client queues");
+        server.process_all_queues().expect("server queues");
+    }
+    assert!(client.resolve_hostname(board_host).is_some());
+    (client, server)
+}
+
+pub(super) fn spawn_pump(
+    client: Arc<Router>,
+    server: Arc<Router>,
+) -> (Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
+    let pumping = Arc::new(AtomicBool::new(true));
+    let pumping_task = pumping.clone();
+    let pump = tokio::spawn(async move {
+        while pumping_task.load(Ordering::Relaxed) {
+            client.process_all_queues().expect("client pump");
+            server.process_all_queues().expect("server pump");
+            tokio::task::yield_now().await;
+        }
+    });
+    (pumping, pump)
+}
+
 #[test]
 fn prepared_transfer_is_terminal_without_reboot_or_running_image_claim() {
     let manager = FirmwareUpdateManager::new();
@@ -27,6 +76,7 @@ fn prepared_transfer_is_terminal_without_reboot_or_running_image_claim() {
 
 #[test]
 fn parses_ota_response() {
+    assert!(parse_response(&[0_u8; 20]).is_err());
     let mut bytes = [0_u8; 13];
     bytes[0] = OTA_OP_CHUNK | OTA_RESPONSE_FLAG;
     bytes[5..9].copy_from_slice(&240_u32.to_le_bytes());
@@ -148,28 +198,8 @@ async fn transfers_firmware_over_a_routed_p2p_stream() {
         response
     }
 
-    let client = Arc::new(Router::new(
-        RouterConfig::default()
-            .with_hostname("GS")
-            .with_static_address(0x1001),
-    ));
-    let server = Arc::new(Router::new(
-        RouterConfig::default()
-            .with_hostname("AB")
-            .with_static_address(0x1002),
-    ));
-    let server_rx = server.clone();
-    client.add_side_packet("to-ab", move |packet| server_rx.rx_from_side(packet, 0));
-    let client_rx = client.clone();
-    server.add_side_packet("to-gs", move |packet| client_rx.rx_from_side(packet, 0));
-
-    client.announce_discovery().expect("client discovery");
-    server.announce_discovery().expect("server discovery");
-    for _ in 0..3 {
-        client.process_all_queues().expect("client queues");
-        server.process_all_queues().expect("server queues");
-    }
-    assert!(client.resolve_hostname("AB").is_some());
+    let _serial = TRANSFER_TESTS.lock().await;
+    let (client, server) = routed_pair("AB");
 
     let received = Arc::new(Mutex::new(MockOta::default()));
     let received_for_handler = received.clone();
@@ -215,25 +245,23 @@ async fn transfers_firmware_over_a_routed_p2p_stream() {
         })
         .expect("bind mock OTA service");
 
-    let pumping = Arc::new(AtomicBool::new(true));
-    let pumping_task = pumping.clone();
-    let pump_client = client.clone();
-    let pump_server = server.clone();
-    let pump = tokio::spawn(async move {
-        while pumping_task.load(Ordering::Relaxed) {
-            pump_client.process_all_queues().expect("client pump");
-            pump_server.process_all_queues().expect("server pump");
-            tokio::task::yield_now().await;
-        }
-    });
+    let (pumping, pump) = spawn_pump(client.clone(), server.clone());
 
     let firmware = (0..250_u16).map(|value| value as u8).collect::<Vec<_>>();
     let (job, cancel, mut lease) = MANAGER
         .create_job(Board::ActuatorBoard, "mock.seds".into(), firmware.len())
         .unwrap();
-    run_update_inner(job, &client, Board::ActuatorBoard, &firmware, &cancel)
-        .await
-        .expect("OTA transfer should complete");
+    let job = Job {
+        id: job,
+        board: Board::ActuatorBoard,
+        kind: UpdateKind::Auto,
+        accept_single_copy_risk: false,
+        cancel,
+        gate: open_gate(),
+    };
+    let finished = run_update_inner(&job, &client, &Source::Delta(firmware.clone())).await;
+    assert!(finished.is_ok(), "OTA transfer should complete");
+    let job = job.id;
     pumping.store(false, Ordering::Relaxed);
     pump.await.expect("router pump task");
 

@@ -1,4 +1,14 @@
+mod gate;
+mod package;
+mod plan;
+
+pub(crate) use gate::{OtaGate, for_state as gate_for_state, ota_refusal};
+pub(crate) use package::Source;
+pub use plan::{KindAvailability, Receiver, SlotStatus, UpdateKind};
+pub(crate) use plan::{RISK_HEADER, RISK_VALUE};
+
 use crate::types::Board;
+use plan::{Plan, Wire};
 use sedsnet::router::{P2pStreamEventKind, P2pStreamId, Router};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -22,6 +32,11 @@ const OTA_OP_BEGIN_DELTA: u8 = 0x01;
 const OTA_OP_CHUNK: u8 = 0x02;
 const OTA_OP_FINISH: u8 = 0x03;
 const OTA_OP_ABORT: u8 = 0x04;
+const OTA_OP_STATUS: u8 = 0x05;
+/// Slot receivers (32-byte answers) take chunks in multiples of this.
+const SLOTS_CHUNK_ALIGN: usize = 32;
+/// The station re-checks the OTA gate after this many chunks.
+const GATE_EVERY_CHUNKS: usize = 64;
 const OTA_RESPONSE_FLAG: u8 = 0x80;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -39,6 +54,8 @@ pub enum FirmwareUpdatePhase {
     Transferring,
     Finishing,
     PreparedRebootUnverified,
+    /// Nothing was written: the station or the plan refused, with the reason.
+    Refused,
     Cancelling,
     Cancelled,
     Failed,
@@ -65,6 +82,18 @@ pub struct FirmwareUpdateStatus {
     pub board_label: String,
     pub filename: String,
     pub artifact_kind: &'static str,
+    /// What the operator asked for (`auto`, `firmware`, `bootloader`, `full`).
+    pub update_kind: UpdateKind,
+    /// What is being sent, once the board's receiver has answered.
+    pub selected_kind: Option<UpdateKind>,
+    /// `delta` (13-byte receiver) or `slots` (32-byte receiver), once known.
+    pub protocol: Option<&'static str>,
+    pub app_version: Option<String>,
+    pub bootloader_version: Option<u32>,
+    /// Why a bootloader was left out, accepted risks and the like.
+    pub notes: Vec<String>,
+    /// The board's STATUS answer for this job, when one was asked for.
+    pub receiver: Option<Receiver>,
     pub phase: FirmwareUpdatePhase,
     pub bytes_sent: usize,
     pub total_bytes: usize,
@@ -105,6 +134,7 @@ impl Drop for TransferLease {
 }
 struct FirmwareUpdateManager {
     shutdown_closed: AtomicBool,
+    probing: AtomicBool,
     lifecycle: Arc<TransferLifecycle>,
     jobs: Mutex<HashMap<u64, JobEntry>>,
     next_id: AtomicU64,
@@ -124,13 +154,16 @@ struct OtaResponse {
     opcode: u8,
     status: u32,
     expected_offset: u32,
+    /// Delta receivers: the largest patch; slot receivers: the largest chunk.
     max_patch_size: u32,
+    slots: Option<SlotStatus>,
 }
 
 impl FirmwareUpdateManager {
     fn new() -> Self {
         Self {
             shutdown_closed: AtomicBool::new(false),
+            probing: AtomicBool::new(false),
             lifecycle: Arc::new(TransferLifecycle::default()),
             jobs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -173,6 +206,9 @@ impl FirmwareUpdateManager {
                 active.status.id, active.status.board
             ));
         }
+        if self.probing.load(Ordering::Acquire) {
+            return Err("a board receiver probe is already active".into());
+        }
         self.lifecycle
             .in_flight
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -195,6 +231,13 @@ impl FirmwareUpdateManager {
                     board_label: board.as_str().to_string(),
                     filename,
                     artifact_kind: "launchcore_delta",
+                    update_kind: UpdateKind::Auto,
+                    selected_kind: None,
+                    protocol: None,
+                    app_version: None,
+                    bootloader_version: None,
+                    notes: Vec::new(),
+                    receiver: None,
                     phase: FirmwareUpdatePhase::Queued,
                     bytes_sent: 0,
                     total_bytes,
@@ -236,6 +279,40 @@ impl FirmwareUpdateManager {
         job.status.updated_at_ms = now_ms();
     }
 
+    /// Admits a receiver probe: like a job, it excludes every other OTA stream.
+    fn begin_probe(&self) -> Result<TransferLease, String> {
+        let jobs = self.jobs.lock().expect("firmware update jobs poisoned");
+        if self.shutdown_closed.load(Ordering::Acquire) {
+            return Err("ground station is shutting down".into());
+        }
+        if let Some(active) = jobs.values().find(|job| job.status.phase.is_active()) {
+            return Err(format!(
+                "firmware update {} for {} is already active",
+                active.status.id, active.status.board
+            ));
+        }
+        if self.probing.swap(true, Ordering::AcqRel) {
+            return Err("a board receiver probe is already active".into());
+        }
+        self.lifecycle.in_flight.fetch_add(1, Ordering::AcqRel);
+        Ok(TransferLease {
+            lifecycle: self.lifecycle.clone(),
+            completed: false,
+        })
+    }
+
+    fn end_probe(&self) {
+        self.probing.store(false, Ordering::Release);
+    }
+
+    fn amend(&self, id: u64, change: impl FnOnce(&mut FirmwareUpdateStatus)) {
+        let mut jobs = self.jobs.lock().expect("firmware update jobs poisoned");
+        if let Some(job) = jobs.get_mut(&id) {
+            change(&mut job.status);
+            job.status.updated_at_ms = now_ms();
+        }
+    }
+
     fn get(&self, id: u64) -> Option<FirmwareUpdateStatus> {
         self.jobs
             .lock()
@@ -272,12 +349,51 @@ impl FirmwareUpdateManager {
     }
 }
 
-pub fn start_update(
+/// What the operator asked for with an upload.
+pub struct UpdateRequest {
+    pub board: Board,
+    pub filename: String,
+    pub firmware: Vec<u8>,
+    pub kind: UpdateKind,
+    /// The operator accepted that a single-bootloader board can be bricked by
+    /// a power loss during its bootloader update (`RISK_HEADER`).
+    pub accept_single_copy_risk: bool,
+}
+
+/// Refusals that need no board: the file and the request alone.
+pub(crate) fn file_refusal(board: Board, source: &Source, kind: UpdateKind) -> Option<String> {
+    if let Source::Package(p) = source
+        && !plan::package_is_for(board, &p.board)
+    {
+        return Some(format!(
+            "the package is for {}, not {}",
+            p.board,
+            board.as_str()
+        ));
+    }
+    let (firmware, bootloader) = source.offers();
+    match kind {
+        UpdateKind::Bootloader if !bootloader => Some("this file carries no bootloader".into()),
+        UpdateKind::Full if !(firmware && bootloader) => {
+            Some("a full update needs a file with both a bootloader and firmware".into())
+        }
+        UpdateKind::Firmware if !firmware => Some("this file carries only a bootloader".into()),
+        _ => None,
+    }
+}
+
+pub(crate) fn start_update(
     router: Arc<Router>,
-    board: Board,
-    filename: String,
-    firmware: Vec<u8>,
+    request: UpdateRequest,
+    gate: OtaGate,
 ) -> Result<FirmwareUpdateStatus, String> {
+    let UpdateRequest {
+        board,
+        filename,
+        firmware,
+        kind,
+        accept_single_copy_risk,
+    } = request;
     let filename = validate_firmware_filename(&filename)?;
     if board == Board::GroundStation {
         return Err("the ground station cannot be an OTA target".to_string());
@@ -300,7 +416,14 @@ pub fn start_update(
     if firmware.len() > u32::MAX as usize {
         return Err("firmware upload is too large for the OTA protocol".to_string());
     }
-    validate_live_ota_artifact(&firmware)?;
+    let upload_bytes = firmware.len();
+    let source = Source::parse(firmware)?;
+    if let Some(reason) = file_refusal(board, &source, kind) {
+        return Err(reason);
+    }
+    if let Some(reason) = gate() {
+        return Err(format!("firmware update refused: {reason}"));
+    }
     if router.resolve_hostname(board.sender_id()).is_none() {
         return Err(format!(
             "{} ({}) is not present in the SEDSnet address book",
@@ -309,19 +432,32 @@ pub fn start_update(
         ));
     }
 
-    let (id, cancel, lease) = MANAGER.create_job(board, filename, firmware.len())?;
+    let (id, cancel, lease) = MANAGER.create_job(board, filename, upload_bytes)?;
+    MANAGER.amend(id, |status| {
+        status.update_kind = kind;
+        status.artifact_kind = source.summary().artifact;
+    });
     let status = MANAGER.get(id).expect("new firmware update must exist");
-    tokio::spawn(run_owned_transfer(
-        lease,
-        run_update(id, router, board, firmware, cancel),
-    ));
+    let job = Job {
+        id,
+        board,
+        kind,
+        accept_single_copy_risk,
+        cancel,
+        gate,
+    };
+    tokio::spawn(run_owned_transfer(lease, run_update(job, router, source)));
 
     Ok(status)
 }
 
-async fn run_owned_transfer(mut lease: TransferLease, work: impl std::future::Future<Output = ()>) {
-    work.await;
+async fn run_owned_transfer<T>(
+    mut lease: TransferLease,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let result = work.await;
     lease.complete();
+    result
 }
 
 pub fn update_status(id: u64) -> Option<FirmwareUpdateStatus> {
@@ -336,196 +472,413 @@ pub fn cancel_update(id: u64) -> Result<FirmwareUpdateStatus, String> {
     MANAGER.cancel(id)
 }
 
-async fn run_update(
-    id: u64,
+static RECEIVERS: LazyLock<Mutex<HashMap<Board, (Receiver, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn remember_receiver(board: Board, receiver: &Receiver) {
+    RECEIVERS
+        .lock()
+        .expect("receiver cache poisoned")
+        .insert(board, (receiver.clone(), now_ms()));
+}
+
+/// The board's last STATUS answer and when it came (ms since the epoch).
+pub fn last_receiver(board: Board) -> Option<(Receiver, u64)> {
+    RECEIVERS
+        .lock()
+        .expect("receiver cache poisoned")
+        .get(&board)
+        .cloned()
+}
+
+/// Availability of each update kind for `board`, from its last STATUS answer
+/// and, with a file, from what the file holds.
+pub(crate) fn update_kinds(board: Board, source: Option<&Source>) -> Vec<KindAvailability> {
+    let receiver = last_receiver(board).map(|(receiver, _)| receiver);
+    plan::kinds(board, receiver.as_ref(), source)
+}
+
+/// Asks a board's OTA receiver what it takes (STATUS only; nothing is written).
+pub(crate) async fn probe_receiver(
     router: Arc<Router>,
     board: Board,
-    firmware: Vec<u8>,
+    gate: OtaGate,
+) -> Result<(Receiver, u64), String> {
+    if board == Board::GroundStation || !supports_live_ota(board) {
+        return Err(format!(
+            "{} does not expose a live SEDSnet OTA receiver",
+            board.as_str()
+        ));
+    }
+    if router.resolve_hostname(board.sender_id()).is_none() {
+        return Err(format!(
+            "{} ({}) is not present in the SEDSnet address book",
+            board.as_str(),
+            board.sender_id()
+        ));
+    }
+    gate::check(&gate).await?;
+    let lease = MANAGER.begin_probe()?;
+    let task = tokio::spawn(run_owned_transfer(lease, async move {
+        let result = probe_inner(&router, board).await;
+        MANAGER.end_probe();
+        result
+    }));
+    let receiver = task
+        .await
+        .map_err(|_| "the receiver probe stopped unexpectedly".to_string())??;
+    remember_receiver(board, &receiver);
+    Ok((receiver, now_ms()))
+}
+
+async fn probe_inner(router: &Arc<Router>, board: Board) -> Result<Receiver, String> {
+    let mut link = OtaLink::open(router, board).await?;
+    let result = link.status().await;
+    link.close(result.is_ok());
+    result
+}
+
+struct Job {
+    id: u64,
+    board: Board,
+    kind: UpdateKind,
+    accept_single_copy_risk: bool,
     cancel: Arc<AtomicBool>,
-) {
-    if let Err(err) = run_update_inner(id, &router, board, &firmware, &cancel).await {
-        let phase = if cancel.load(Ordering::Relaxed) {
-            FirmwareUpdatePhase::Cancelled
-        } else {
-            FirmwareUpdatePhase::Failed
-        };
-        let sent = MANAGER.get(id).map_or(0, |status| status.bytes_sent);
-        MANAGER.update(id, phase, sent, None, err);
+    gate: OtaGate,
+}
+
+enum Stop {
+    /// Nothing was written to the board.
+    Refused(String),
+    Failed(String),
+}
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
     }
 }
 
-async fn run_update_inner(
-    id: u64,
-    router: &Arc<Router>,
-    board: Board,
-    firmware: &[u8],
-    cancel: &Arc<AtomicBool>,
-) -> Result<(), String> {
-    let source_port = MANAGER.next_source_port();
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<OwnedStreamEvent>();
-    router
-        .bind_p2p_stream_port(source_port, move |event| {
-            event_tx
-                .send(OwnedStreamEvent {
-                    kind: event.kind,
-                    stream_id: event.stream_id,
-                    peer_hostname: event.peer_hostname.to_string(),
-                    payload: event.payload.to_vec(),
-                })
-                .map_err(|_| sedsnet::TelemetryError::HandlerError("OTA event receiver closed"))
-        })
-        .map_err(|err| format!("failed to bind OTA response stream: {err}"))?;
+async fn run_update(job: Job, router: Arc<Router>, source: Source) {
+    if let Err(stop) = run_update_inner(&job, &router, &source).await {
+        let sent = MANAGER.get(job.id).map_or(0, |status| status.bytes_sent);
+        let (phase, message) = match stop {
+            _ if job.cancel.load(Ordering::Relaxed) => (
+                FirmwareUpdatePhase::Cancelled,
+                "firmware update cancelled".to_string(),
+            ),
+            Stop::Refused(message) => (FirmwareUpdatePhase::Refused, message),
+            Stop::Failed(message) => (FirmwareUpdatePhase::Failed, message),
+        };
+        MANAGER.update(job.id, phase, sent, None, message);
+    }
+}
 
-    let mut active_stream = None;
-    let mut update_started = false;
-    let result = async {
+/// One OTA stream to a board's receiver on port 4510.
+struct OtaLink<'a> {
+    router: &'a Router,
+    board: Board,
+    source_port: u16,
+    events: mpsc::UnboundedReceiver<OwnedStreamEvent>,
+    stream: Option<P2pStreamId>,
+}
+
+impl<'a> OtaLink<'a> {
+    async fn open(router: &'a Router, board: Board) -> Result<OtaLink<'a>, String> {
+        let source_port = MANAGER.next_source_port();
+        let (event_tx, events) = mpsc::unbounded_channel::<OwnedStreamEvent>();
+        router
+            .bind_p2p_stream_port(source_port, move |event| {
+                event_tx
+                    .send(OwnedStreamEvent {
+                        kind: event.kind,
+                        stream_id: event.stream_id,
+                        peer_hostname: event.peer_hostname.to_string(),
+                        payload: event.payload.to_vec(),
+                    })
+                    .map_err(|_| sedsnet::TelemetryError::HandlerError("OTA event receiver closed"))
+            })
+            .map_err(|err| format!("failed to bind OTA response stream: {err}"))?;
+        let mut link = OtaLink {
+            router,
+            board,
+            source_port,
+            events,
+            stream: None,
+        };
+        if let Err(error) = link.connect().await {
+            link.close(false);
+            return Err(error);
+        }
+        Ok(link)
+    }
+
+    async fn connect(&mut self) -> Result<(), String> {
+        let host = self.board.sender_id();
+        let stream_id = self
+            .router
+            .open_p2p_stream_to_hostname(host, OTA_STREAM_PORT, self.source_port)
+            .map_err(|err| format!("failed to open OTA stream to {host}: {err}"))?;
+        self.stream = Some(stream_id);
+        wait_for_connected(&mut self.events, stream_id, host)
+            .await
+            .map_err(|error| {
+                if self.board == Board::FlightComputer {
+                    format!("{error}. FC must first receive the OTA-capable combined factory image over ST-Link; older firmware has no OTA receiver.")
+                } else {
+                    error
+                }
+            })
+    }
+
+    fn stream(&self) -> P2pStreamId {
+        self.stream.expect("connected OTA link")
+    }
+
+    async fn request(&mut self, payload: &[u8]) -> Result<OtaResponse, String> {
+        let host = self.board.sender_id();
+        let stream_id = self.stream();
+        send_ota(self.router, stream_id, host, payload)?;
+        wait_for_response(&mut self.events, stream_id, host, payload[0]).await
+    }
+
+    async fn status(&mut self) -> Result<Receiver, String> {
+        let response = self.request(&[OTA_OP_STATUS]).await?;
+        ensure_ota_ok(response)?;
+        Ok(match response.slots {
+            Some(slots) => Receiver::Slots(slots),
+            None => Receiver::Delta {
+                max_patch_size: response.max_patch_size,
+            },
+        })
+    }
+
+    fn abort(&self) {
+        if let Some(stream_id) = self.stream {
+            let _ = self.router.send_p2p_stream(stream_id, &[OTA_OP_ABORT]);
+        }
+    }
+
+    fn close(mut self, clean: bool) {
+        if let Some(stream_id) = self.stream.take() {
+            if clean {
+                let _ = self.router.close_p2p_stream(stream_id);
+            } else {
+                let _ = self.router.reset_p2p_stream(stream_id);
+            }
+        }
+        self.router.clear_p2p_stream_port(self.source_port);
+    }
+}
+
+async fn run_update_inner(job: &Job, router: &Arc<Router>, source: &Source) -> Result<(), Stop> {
+    let id = job.id;
+    let host = job.board.sender_id();
+    gate::check(&job.gate).await.map_err(Stop::Refused)?;
+    MANAGER.update(
+        id,
+        FirmwareUpdatePhase::Connecting,
+        0,
+        None,
+        format!("connecting to {host} on stream port {OTA_STREAM_PORT}"),
+    );
+    let mut link = OtaLink::open(router, job.board).await?;
+    let mut began = false;
+    let result = transfer(job, &mut link, source, &mut began).await;
+    if result.is_err() && began {
+        link.abort();
+    }
+    link.close(result.is_ok());
+    result
+}
+
+async fn transfer(
+    job: &Job,
+    link: &mut OtaLink<'_>,
+    source: &Source,
+    began: &mut bool,
+) -> Result<(), Stop> {
+    let id = job.id;
+    check_cancel(&job.cancel)?;
+    // A delta for a firmware update keeps the original delta exchange: no
+    // STATUS first. Everything else asks the receiver what it takes.
+    let delta_only = matches!(source, Source::Delta(_))
+        && matches!(job.kind, UpdateKind::Auto | UpdateKind::Firmware);
+    let receiver = if delta_only {
+        Receiver::Delta { max_patch_size: 0 }
+    } else {
         MANAGER.update(
             id,
             FirmwareUpdatePhase::Connecting,
             0,
             None,
-            format!(
-                "connecting to {} on stream port {OTA_STREAM_PORT}",
-                board.sender_id()
-            ),
+            "asking the board what its OTA receiver takes",
         );
-        let stream_id = router
-            .open_p2p_stream_to_hostname(board.sender_id(), OTA_STREAM_PORT, source_port)
-            .map_err(|err| format!("failed to open OTA stream to {}: {err}", board.sender_id()))?;
-        active_stream = Some(stream_id);
-        wait_for_connected(&mut event_rx, stream_id, board.sender_id())
-            .await
-            .map_err(|error| {
-                if board == Board::FlightComputer {
-                    format!("{error}. FC must first receive the OTA-capable combined factory image over ST-Link; older firmware has no OTA receiver.")
-                } else {
-                    error
-                }
-            })?;
-        check_cancel(cancel)?;
+        let receiver = link.status().await?;
+        remember_receiver(job.board, &receiver);
+        MANAGER.amend(id, |status| status.receiver = Some(receiver.clone()));
+        receiver
+    };
+    let plan = plan::plan(
+        job.board,
+        source,
+        job.kind,
+        &receiver,
+        job.accept_single_copy_risk,
+    )
+    .map_err(Stop::Refused)?;
+    MANAGER.amend(id, |status| {
+        status.total_bytes = plan.bytes.len();
+        status.artifact_kind = plan.artifact_kind;
+        status.selected_kind = Some(plan.kind);
+        status.protocol = Some(match plan.wire {
+            Wire::Delta => "delta",
+            Wire::Slots { .. } => "slots",
+        });
+        status.app_version = plan.app_version.clone();
+        status.bootloader_version = plan.bootloader_version;
+        status.notes = plan.notes.clone();
+    });
+    check_cancel(&job.cancel)?;
+    gate::check(&job.gate).await.map_err(Stop::Refused)?;
+    send_plan(job, link, &plan, &receiver, began).await?;
+    let firmware_len = plan.bytes.len();
+    // FINISH OK certifies preparation only. No transaction-correlated
+    // boot/image identity is observed here; Launch can suppress the reset.
+    MANAGER.update(
+        id,
+        FirmwareUpdatePhase::PreparedRebootUnverified,
+        firmware_len,
+        None,
+        "Patch prepared; reset requested, but reboot and running image are not verified. Launch may prevent reset. Verify the board before another explicit update.",
+    );
+    Ok(())
+}
 
-        MANAGER.update(
-            id,
-            FirmwareUpdatePhase::Beginning,
-            0,
-            None,
-            "starting delta update",
-        );
-        let mut begin = [0_u8; 5];
-        begin[0] = OTA_OP_BEGIN_DELTA;
-        begin[1..].copy_from_slice(&(firmware.len() as u32).to_le_bytes());
-        send_ota(router, stream_id, board.sender_id(), &begin)?;
-        let begin_response = wait_for_response(
-            &mut event_rx,
-            stream_id,
-            board.sender_id(),
-            OTA_OP_BEGIN_DELTA,
-        )
-        .await?;
-        ensure_ota_ok(begin_response)?;
-        update_started = true;
-        if begin_response.expected_offset != 0 {
+async fn send_plan(
+    job: &Job,
+    link: &mut OtaLink<'_>,
+    plan: &Plan,
+    receiver: &Receiver,
+    began: &mut bool,
+) -> Result<(), String> {
+    let id = job.id;
+    let host = job.board.sender_id();
+    let firmware = &plan.bytes;
+    let what = match plan.kind {
+        UpdateKind::Bootloader => "bootloader",
+        UpdateKind::Full => "bootloader and firmware",
+        _ => "firmware",
+    };
+    MANAGER.update(
+        id,
+        FirmwareUpdatePhase::Beginning,
+        0,
+        None,
+        match plan.wire {
+            Wire::Delta => "starting delta update".to_string(),
+            Wire::Slots { .. } => format!("starting {what} update"),
+        },
+    );
+    let mut begin = vec![OTA_OP_BEGIN_DELTA];
+    begin.extend_from_slice(&(firmware.len() as u32).to_le_bytes());
+    if let Wire::Slots { begin_kind } = plan.wire {
+        begin.push(begin_kind);
+    }
+    let begin_response = link.request(&begin).await?;
+    ensure_ota_ok(begin_response)?;
+    *began = true;
+    if begin_response.expected_offset != 0 {
+        return Err(format!(
+            "{host} began the update at offset {}; expected 0",
+            begin_response.expected_offset
+        ));
+    }
+    let (chunk_len, board_max) = match plan.wire {
+        Wire::Delta => {
+            if firmware.len() > begin_response.max_patch_size as usize {
+                return Err(format!(
+                    "firmware is {} bytes but {host} accepts at most {} bytes",
+                    firmware.len(),
+                    begin_response.max_patch_size
+                ));
+            }
+            (OTA_MAX_CHUNK, Some(begin_response.max_patch_size))
+        }
+        Wire::Slots { .. } => {
+            let max_chunk = match receiver {
+                Receiver::Slots(slots) => slots.max_chunk.min(begin_response.max_patch_size),
+                Receiver::Delta { .. } => begin_response.max_patch_size,
+            } as usize;
+            let len = max_chunk.min(OTA_MAX_CHUNK) / SLOTS_CHUNK_ALIGN * SLOTS_CHUNK_ALIGN;
+            if len == 0 {
+                return Err(format!(
+                    "{host} reports a chunk limit of {max_chunk} bytes; at least {SLOTS_CHUNK_ALIGN} are needed"
+                ));
+            }
+            (len, None)
+        }
+    };
+    MANAGER.update(
+        id,
+        FirmwareUpdatePhase::Transferring,
+        0,
+        board_max,
+        format!("transferring {what}"),
+    );
+
+    let mut offset = 0_usize;
+    let mut chunks = 0_usize;
+    while offset < firmware.len() {
+        if job.cancel.load(Ordering::Relaxed) {
+            MANAGER.update(
+                id,
+                FirmwareUpdatePhase::Cancelling,
+                offset,
+                None,
+                "aborting update on board",
+            );
+            return Err("firmware update cancelled".to_string());
+        }
+        chunks += 1;
+        if chunks % GATE_EVERY_CHUNKS == 0 {
+            gate::check(&job.gate).await?;
+        }
+        let end = (offset + chunk_len).min(firmware.len());
+        let mut chunk = Vec::with_capacity(5 + end - offset);
+        chunk.push(OTA_OP_CHUNK);
+        chunk.extend_from_slice(&(offset as u32).to_le_bytes());
+        chunk.extend_from_slice(&firmware[offset..end]);
+        let response = link.request(&chunk).await?;
+        ensure_ota_ok(response)?;
+        if response.expected_offset != end as u32 {
             return Err(format!(
-                "{} began the update at offset {}; expected 0",
-                board.sender_id(),
-                begin_response.expected_offset
+                "{host} acknowledged offset {}, expected {end}",
+                response.expected_offset
             ));
         }
-        if firmware.len() > begin_response.max_patch_size as usize {
-            return Err(format!(
-                "firmware is {} bytes but {} accepts at most {} bytes",
-                firmware.len(),
-                board.sender_id(),
-                begin_response.max_patch_size
-            ));
-        }
+        offset = end;
         MANAGER.update(
             id,
             FirmwareUpdatePhase::Transferring,
-            0,
-            Some(begin_response.max_patch_size),
-            "transferring firmware",
+            offset,
+            board_max.map(|_| response.max_patch_size),
+            format!("transferred {offset}/{} bytes", firmware.len()),
         );
-
-        let mut offset = 0_usize;
-        while offset < firmware.len() {
-            if cancel.load(Ordering::Relaxed) {
-                MANAGER.update(
-                    id,
-                    FirmwareUpdatePhase::Cancelling,
-                    offset,
-                    None,
-                    "aborting update on board",
-                );
-                let _ = router.send_p2p_stream(stream_id, &[OTA_OP_ABORT]);
-                let _ = router.reset_p2p_stream(stream_id);
-                return Err("firmware update cancelled".to_string());
-            }
-            let end = (offset + OTA_MAX_CHUNK).min(firmware.len());
-            let mut chunk = Vec::with_capacity(5 + end - offset);
-            chunk.push(OTA_OP_CHUNK);
-            chunk.extend_from_slice(&(offset as u32).to_le_bytes());
-            chunk.extend_from_slice(&firmware[offset..end]);
-            send_ota(router, stream_id, board.sender_id(), &chunk)?;
-            let response =
-                wait_for_response(&mut event_rx, stream_id, board.sender_id(), OTA_OP_CHUNK)
-                    .await?;
-            ensure_ota_ok(response)?;
-            if response.expected_offset != end as u32 {
-                return Err(format!(
-                    "{} acknowledged offset {}, expected {}",
-                    board.sender_id(),
-                    response.expected_offset,
-                    end
-                ));
-            }
-            offset = end;
-            MANAGER.update(
-                id,
-                FirmwareUpdatePhase::Transferring,
-                offset,
-                Some(response.max_patch_size),
-                format!("transferred {offset}/{} bytes", firmware.len()),
-            );
-        }
-
-        check_cancel(cancel)?;
-        MANAGER.update(
-            id,
-            FirmwareUpdatePhase::Finishing,
-            firmware.len(),
-            None,
-            "validating and committing firmware",
-        );
-        send_ota(router, stream_id, board.sender_id(), &[OTA_OP_FINISH])?;
-        let finish =
-            wait_for_response(&mut event_rx, stream_id, board.sender_id(), OTA_OP_FINISH).await?;
-        ensure_ota_ok(finish)?;
-        update_started = false;
-        let _ = router.close_p2p_stream(stream_id);
-        // FINISH OK certifies preparation only. No transaction-correlated
-        // boot/image identity is observed here; Launch can suppress the reset.
-        MANAGER.update(
-            id,
-            FirmwareUpdatePhase::PreparedRebootUnverified,
-            firmware.len(),
-            Some(finish.max_patch_size),
-            "Patch prepared; reset requested, but reboot and running image are not verified. Launch may prevent reset. Verify the board before another explicit update.",
-        );
-        Ok(())
     }
-    .await;
 
-    if result.is_err()
-        && let Some(stream_id) = active_stream
-    {
-        if update_started {
-            let _ = router.send_p2p_stream(stream_id, &[OTA_OP_ABORT]);
-        }
-        let _ = router.reset_p2p_stream(stream_id);
-    }
-    router.clear_p2p_stream_port(source_port);
-    result
+    check_cancel(&job.cancel)?;
+    gate::check(&job.gate).await?;
+    MANAGER.update(
+        id,
+        FirmwareUpdatePhase::Finishing,
+        firmware.len(),
+        None,
+        "validating and committing firmware",
+    );
+    let finish = link.request(&[OTA_OP_FINISH]).await?;
+    ensure_ota_ok(finish)?;
+    *began = false;
+    Ok(())
 }
 
 fn send_ota(
@@ -597,18 +950,33 @@ async fn wait_for_response(
 }
 
 fn parse_response(payload: &[u8]) -> Result<OtaResponse, String> {
-    if payload.len() != 13 {
-        return Err(format!(
-            "invalid OTA response length {}; expected 13",
-            payload.len()
-        ));
+    let u32_at = |o: usize| u32::from_le_bytes(payload[o..o + 4].try_into().expect("four bytes"));
+    match payload.len() {
+        // Delta receivers: u8 op, u32 status, u32 expected offset, u32 max patch size.
+        13 => Ok(OtaResponse {
+            opcode: payload[0],
+            status: u32_at(1),
+            expected_offset: u32_at(5),
+            max_patch_size: u32_at(9),
+            slots: None,
+        }),
+        // Slot receivers (H7-Prototype docs/protocol.md section 4): u8 op,
+        // u8 status, u16, u32 expected offset, u32 max chunk, slot and
+        // bootloader facts.
+        32 => {
+            let raw: &[u8; 32] = payload.try_into().expect("32 bytes");
+            Ok(OtaResponse {
+                opcode: payload[0],
+                status: u32::from(payload[1]),
+                expected_offset: u32_at(4),
+                max_patch_size: u32_at(8),
+                slots: Some(SlotStatus::from_raw(raw)),
+            })
+        }
+        n => Err(format!(
+            "invalid OTA response length {n}; expected 13 or 32"
+        )),
     }
-    Ok(OtaResponse {
-        opcode: payload[0],
-        status: u32::from_le_bytes(payload[1..5].try_into().expect("four-byte status")),
-        expected_offset: u32::from_le_bytes(payload[5..9].try_into().expect("four-byte offset")),
-        max_patch_size: u32::from_le_bytes(payload[9..13].try_into().expect("four-byte maximum")),
-    })
 }
 
 fn ensure_ota_ok(response: OtaResponse) -> Result<(), String> {
@@ -623,6 +991,7 @@ fn ensure_ota_ok(response: OtaResponse) -> Result<(), String> {
         5 => "storage error",
         6 => "bad image",
         7 => "internal error",
+        8 => "image linked for the wrong slot",
         _ => "unknown error",
     };
     Err(format!(
@@ -758,12 +1127,18 @@ pub fn parse_board_target(raw: &str) -> Option<Board> {
         "pb" | "powerboard" => Some(Board::PowerBoard),
         "vb" | "valveboard" => Some(Board::ValveBoard),
         "gb" | "gw" | "gateway" | "gatewayboard" => Some(Board::GatewayBoard),
-        "ab" | "actuator" | "actuatorboard" => Some(Board::ActuatorBoard),
+        "ab" | "actuator" | "actuatorboard" | "actuationboard" => Some(Board::ActuatorBoard),
         "daq" | "daqb" | "daqboard" => Some(Board::DaqBoard),
         _ => None,
     }
 }
 
+#[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
+mod slots_transfer_tests;
+#[cfg(test)]
+mod test_artifacts;
 #[cfg(test)]
 mod tests;
 
@@ -802,7 +1177,7 @@ mod shutdown_owner_tests {
         let (_, _, lease) = manager
             .create_job(Board::DaqBoard, "mock.seds".into(), 1)
             .unwrap();
-        let task = tokio::spawn(run_owned_transfer(lease, std::future::pending()));
+        let task = tokio::spawn(run_owned_transfer(lease, std::future::pending::<()>()));
         tokio::task::yield_now().await;
         assert!(!manager.seal_shutdown_and_is_quiescent());
         task.abort();
