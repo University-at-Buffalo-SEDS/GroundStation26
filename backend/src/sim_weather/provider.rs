@@ -192,6 +192,10 @@ pub(crate) async fn refresh(state: &AppState) -> Vec<&'static str> {
     if !fetched.is_empty() || cache.last_error.is_some() {
         save(state);
     }
+    // The launch plan's forecast, when its cached copy has expired.
+    if crate::launch_weather::refresh_due(state).await {
+        fetched.push("launch");
+    }
     fetched
 }
 

@@ -122,7 +122,7 @@ pub const DEFINITIONS: &[Definition] = &[
         SOURCE_PROVIDER,
         "Weather provider (internet)",
         DefaultValue::PlannerOnlineWeather,
-        "The internet forecast and current observation (Open-Meteo): the surface every few minutes, the winds aloft once per new model run. Requests carry only the launch site rounded to 0.01° and a generic client name. Off: the station stops fetching (the apogee planner's Fetch too) and the cached copy is not used. Until set here it follows the apogee planner's online weather setting.",
+        "The internet forecast and current observation (Open-Meteo): the surface every few minutes, the winds aloft once per new model run. Requests carry only the launch site rounded to 0.01°, its altitude and a generic client name. Off: the station stops fetching (the apogee planner's Fetch too) and the cached copy is not used. Until set here it follows the apogee planner's online weather setting.",
     ),
     toggle(
         SOURCE_MANUAL,
@@ -515,7 +515,15 @@ pub(crate) fn load(state: &AppState, dir: PathBuf) {
     let mut inner = rt(state).inner.lock().unwrap();
     inner.file = file;
     inner.provider = cache;
-    inner.dir = Some(dir);
+    inner.dir = Some(dir.clone());
+    drop(inner);
+    // The launch plan's weather lives beside these settings.
+    crate::launch_weather::load(state, dir);
+}
+
+/// The newest model run the provider announced (ms), when known.
+pub(crate) fn model_run_init_ms(state: &AppState) -> Option<i64> {
+    rt(state).inner.lock().unwrap().provider.model_run_init_ms
 }
 
 pub(crate) fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T) -> std::io::Result<()> {
@@ -719,6 +727,13 @@ pub(crate) fn resolve(state: &AppState, extras: &FlightExtras) -> sources::Resol
     if let Some(f) = forecast.as_mut() {
         f.site.alt_msl_m = site.alt_msl_m;
     }
+    let mut forecast_label = "forecast (Open-Meteo)".to_string();
+    // On launch day at the launch site, the launch plan's weather (its
+    // hour's forecast) stands in for the site's own forecast.
+    if let Some((snap, label)) = crate::launch_weather::prediction_snapshot(state, site) {
+        forecast = Some(snap);
+        forecast_label = label;
+    }
     let provider_note = cache.last_error.clone().map(|e| {
         format!(
             "last fetch failed ({e}); {}",
@@ -734,7 +749,7 @@ pub(crate) fn resolve(state: &AppState, extras: &FlightExtras) -> sources::Resol
         now_ms: now,
         enabled: eff.enabled,
         forecast,
-        forecast_label: "forecast (Open-Meteo)".into(),
+        forecast_label,
         observation: cache.observation.clone(),
         observation_label: "observation (Open-Meteo current conditions)".into(),
         manual: file.manual.clone(),

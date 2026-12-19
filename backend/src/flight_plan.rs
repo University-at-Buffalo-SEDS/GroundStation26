@@ -385,6 +385,10 @@ pub(crate) fn resolve(
         settings,
         site: request.site,
         now_ms: Some(now_ms),
+        launch_plan: !request
+            .weather
+            .as_ref()
+            .is_some_and(|w| matches!(w.source.as_deref(), Some("manual" | "cached"))),
     };
     let mut prepared = planner::prepare_with(state, Some(&overrides))?;
     let mut warnings = std::mem::take(&mut prepared.extra_warnings);

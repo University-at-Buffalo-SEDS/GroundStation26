@@ -61,11 +61,19 @@ fn prepare_inner(
     let fit = motor::MotorFit::fit(&points);
     let targets = current_targets(state);
     let station_pa = station_pressure(state, now);
+    let launch_plan = crate::launch_weather::current(state);
     let inner = rt(state).inner.lock().unwrap();
     let settings = overrides
         .map(|o| o.settings.clone())
         .unwrap_or_else(|| inner.settings.clone());
-    let launch_ms = settings.launch_time_ms.unwrap_or(now);
+    // A launch plan (docs/launch-weather.md) is flown while it is set, unless
+    // a run asked for the manual or cached weather itself.
+    let launch_plan = launch_plan.filter(|_| overrides.is_none_or(|o| o.launch_plan));
+    let launch_ms = launch_plan
+        .as_ref()
+        .map(|w| w.launch_time_ms)
+        .or(settings.launch_time_ms)
+        .unwrap_or(now);
     let mut extra = selection_warnings;
     let manual = |extra: &mut Vec<String>, why: Option<String>| {
         if let Some(why) = why {
@@ -77,6 +85,13 @@ fn prepare_inner(
         settings.weather_source.as_str(),
         inner.weather_cache.clone(),
     ) {
+        _ if launch_plan.is_some() => {
+            let w = launch_plan.as_ref().unwrap();
+            if let Some(note) = &w.note {
+                extra.push(format!("Launch weather: {note}"));
+            }
+            w.snapshot()
+        }
         ("manual", _) => manual(&mut extra, None),
         (source, None) => manual(
             &mut extra,
@@ -128,7 +143,8 @@ fn prepare_inner(
     };
     let manual_pressure =
         snapshot.provider == "manual" && settings.manual_weather.surface_pressure_hpa.is_some();
-    if settings.use_station_pressure && !manual_pressure {
+    // The pad barometer reads now and here, not at the launch plan's hour and place.
+    if settings.use_station_pressure && !manual_pressure && launch_plan.is_none() {
         if let Some((pa, age_s)) = station_pa {
             snapshot.surface_pressure_pa = Some(pa);
             snapshot.pressure_source = Some(format!(
@@ -173,7 +189,7 @@ fn prepare_inner(
     let nominal = settings
         .nominal_supercharge_psi
         .unwrap_or(targets.nitrous_target_pressure_psi);
-    let hash = fnv(&serde_json::to_string(&json!({
+    let mut hashed = json!({
         "settings": settings,
         // Manual weather is part of the settings; a forecast is identified by its fetch time.
         "weather": if snapshot.provider == "manual" { 0 } else { snapshot.fetched_ms }, "weather_source": settings.weather_source,
@@ -181,8 +197,13 @@ fn prepare_inner(
         "max_sc": max_sc, "nominal": nominal,
         "regulators": regulators, "window": window, "fill_tolerance": fill_tolerance,
         "learned": learned.as_ref().map(|l| l.0),
-    }))
-    .unwrap_or_default());
+    });
+    // The launch plan (its typed values too), only when there is one.
+    if let Some(w) = &launch_plan {
+        hashed["launch_plan"] =
+            json!({"plan": w.plan, "fetched_ms": w.fetched_ms, "status": w.status});
+    }
+    let hash = fnv(&serde_json::to_string(&hashed).unwrap_or_default());
     let weather_age_s = ((now - snapshot.fetched_ms).max(0) as f64) / 1000.0;
     let (mut physics, mut physics_fit, mut residual_active) = (None, None, false);
     if with_motor && settings.motor_model == "physics" {

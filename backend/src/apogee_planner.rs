@@ -820,6 +820,9 @@ pub(crate) struct Overrides {
     pub(crate) site: Option<weather::Site>,
     /// The computation's clock (the plan's creation time).
     pub(crate) now_ms: Option<i64>,
+    /// Fly the launch plan's weather when one is set (docs/launch-weather.md);
+    /// false when the run asked for the manual or cached weather itself.
+    pub(crate) launch_plan: bool,
 }
 
 fn prepare(state: &AppState) -> Result<Prepared, (StatusCode, String)> {
