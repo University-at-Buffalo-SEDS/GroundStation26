@@ -650,11 +650,183 @@
         "source": "none"
       },
       "chamber_secondary_curve": [],
+      "channels": [
+        {
+          "channel": "kg1000",
+          "degraded": [],
+          "effective_rate_hz": 85.025,
+          "filled": [
+            {
+              "from_s": 10.0,
+              "rows": 401,
+              "source": "daq_telemetry",
+              "to_s": 20.0
+            }
+          ],
+          "filled_spans": 1,
+          "gap_overlaps_burn": false,
+          "gap_threshold_ms": 100,
+          "gap_total_s": 15.0,
+          "gaps": [
+            {
+              "duration_s": 5.0,
+              "from_ms": 1799999990000,
+              "from_s": -10.0,
+              "overlaps_burn": false,
+              "to_ms": 1799999995000,
+              "to_s": -5.0
+            },
+            {
+              "duration_s": 10.0,
+              "from_ms": 1800000020000,
+              "from_s": 20.0,
+              "overlaps_burn": false,
+              "to_ms": 1800000030000,
+              "to_s": 30.0
+            }
+          ],
+          "label": "1000 kg load cell",
+          "longest_gap_s": 10.0,
+          "primary_source": "daq_sd",
+          "rows": 3401,
+          "sample_rate_hz": 200.0,
+          "sources": [
+            {
+              "kind": "sd",
+              "rate_hz": 200.0,
+              "rows": 3000,
+              "source": "daq_sd"
+            },
+            {
+              "kind": "radio",
+              "rate_hz": 40.0,
+              "rows": 401,
+              "source": "daq_telemetry"
+            }
+          ],
+          "summary": [
+            "1000 kg load cell not received T-10.00 s … T-5.00 s (5.00 s)",
+            "1000 kg load cell not received T+20.00 s … T+30.00 s (10.00 s)"
+          ],
+          "unit": "kg",
+          "window_from_s": -10.0,
+          "window_to_s": 30.0
+        },
+        {
+          "channel": "kg50",
+          "degraded": [],
+          "effective_rate_hz": 85.025,
+          "filled": [
+            {
+              "from_s": 10.0,
+              "rows": 401,
+              "source": "daq_telemetry",
+              "to_s": 20.0
+            }
+          ],
+          "filled_spans": 1,
+          "gap_overlaps_burn": false,
+          "gap_threshold_ms": 100,
+          "gap_total_s": 15.0,
+          "gaps": [
+            {
+              "duration_s": 5.0,
+              "from_ms": 1799999990000,
+              "from_s": -10.0,
+              "overlaps_burn": false,
+              "to_ms": 1799999995000,
+              "to_s": -5.0
+            },
+            {
+              "duration_s": 10.0,
+              "from_ms": 1800000020000,
+              "from_s": 20.0,
+              "overlaps_burn": false,
+              "to_ms": 1800000030000,
+              "to_s": 30.0
+            }
+          ],
+          "label": "50 kg load cell",
+          "longest_gap_s": 10.0,
+          "primary_source": "daq_sd",
+          "rows": 3401,
+          "sample_rate_hz": 200.0,
+          "sources": [
+            {
+              "kind": "sd",
+              "rate_hz": 200.0,
+              "rows": 3000,
+              "source": "daq_sd"
+            },
+            {
+              "kind": "radio",
+              "rate_hz": 40.0,
+              "rows": 401,
+              "source": "daq_telemetry"
+            }
+          ],
+          "summary": [
+            "50 kg load cell not received T-10.00 s … T-5.00 s (5.00 s)",
+            "50 kg load cell not received T+20.00 s … T+30.00 s (10.00 s)"
+          ],
+          "unit": "kg",
+          "window_from_s": -10.0,
+          "window_to_s": 30.0
+        },
+        {
+          "channel": "tank",
+          "degraded": [],
+          "effective_rate_hz": 25.0,
+          "filled": [],
+          "filled_spans": 0,
+          "gap_overlaps_burn": false,
+          "gap_threshold_ms": 125,
+          "gap_total_s": 15.025,
+          "gaps": [
+            {
+              "duration_s": 5.0,
+              "from_ms": 1799999990000,
+              "from_s": -10.0,
+              "overlaps_burn": false,
+              "to_ms": 1799999995000,
+              "to_s": -5.0
+            },
+            {
+              "duration_s": 10.025,
+              "from_ms": 1800000019975,
+              "from_s": 19.975,
+              "overlaps_burn": false,
+              "to_ms": 1800000030000,
+              "to_s": 30.0
+            }
+          ],
+          "label": "Tank PT",
+          "longest_gap_s": 10.025,
+          "primary_source": "valve_board_telemetry",
+          "rows": 1000,
+          "sample_rate_hz": 40.0,
+          "sources": [
+            {
+              "kind": "radio",
+              "rate_hz": 40.0,
+              "rows": 1000,
+              "source": "valve_board_telemetry"
+            }
+          ],
+          "summary": [
+            "Tank PT not received T-10.00 s … T-5.00 s (5.00 s)",
+            "Tank PT not received T+19.98 s … T+30.00 s (10.03 s)"
+          ],
+          "unit": "psig",
+          "window_from_s": -10.0,
+          "window_to_s": 30.0
+        }
+      ],
       "comparison": [],
       "coverage": {
         "daq_rows": 6000,
         "daq_sd": true,
-        "gs_rows": 1798,
+        "gs_rows": 1802,
         "gs_telemetry": true,
         "htfp_live": false,
         "htfp_live_rows": 0,
@@ -7744,6 +7916,10 @@
           0.0
         ],
         [
+          10.0,
+          0.0
+        ],
+        [
           10.05,
           0.0
         ],
@@ -14315,6 +14491,10 @@
         ],
         [
           9.99,
+          0.0
+        ],
+        [
+          10.0,
           0.0
         ],
         [

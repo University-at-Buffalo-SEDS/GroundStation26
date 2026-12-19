@@ -9,6 +9,7 @@
       "capture_id": "groundstation_recording_2026-11-17_00-59-46_065.db",
       "chamber_peak_psi": null,
       "chamber_valid": false,
+      "channels": [],
       "date": "2026-11-17",
       "environment": {
         "ambient_c": null,
@@ -23,6 +24,7 @@
       "fill_before_kg": null,
       "fill_kg": 5.65,
       "fuel_used_kg": null,
+      "gap_overlaps_burn": false,
       "grain": "cylindrical_preset",
       "id": "2026-11-16_static_fire",
       "ignition_ms": 1794877195353,
@@ -385,6 +387,7 @@
       "capture_id": "groundstation_recording_2026-10-31_18-57-24_119.db",
       "chamber_peak_psi": 40.6,
       "chamber_valid": true,
+      "channels": [],
       "date": "2026-10-31",
       "environment": {
         "ambient_c": null,
@@ -399,6 +402,7 @@
       "fill_before_kg": null,
       "fill_kg": 3.98,
       "fuel_used_kg": null,
+      "gap_overlaps_burn": false,
       "grain": null,
       "id": "2026-10-31_static_fire",
       "ignition_ms": null,

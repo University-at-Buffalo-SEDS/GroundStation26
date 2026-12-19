@@ -43,6 +43,9 @@ const RECORD_FILE: &str = "fire.json";
 const CURVE_FILE: &str = "thrust.csv";
 const TANK_FILE: &str = "tank.csv";
 const CHAMBER_FILE: &str = "chamber.csv";
+/// The burn's merged samples at full rate with provenance
+/// (`burn_report::channels::samples_csv`).
+const SAMPLES_FILE: &str = "samples.csv";
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -102,6 +105,12 @@ pub struct FireRecord {
     /// version that found them; recomputed from the stored traces when the
     /// detector changes ([`refresh_derived`]).
     pub phases: Option<BurnPhases>,
+    /// Per channel: rows per source (SD or radio), effective sample rate,
+    /// gap spans and whether a gap overlaps the burn
+    /// (`burn_report::channels`, docs/apogee-planner.md section 9.1).
+    pub channels: Vec<crate::burn_report::channels::ChannelRecord>,
+    /// A gap with no data from any source overlaps the burn on some channel.
+    pub gap_overlaps_burn: bool,
     /// Served only: whether the fit uses this record now.
     #[serde(skip_deserializing)]
     pub in_fit: bool,
@@ -746,6 +755,8 @@ pub(crate) fn ingest(
         .map(|c| c.peak_psi);
     record.tank_psi_max = report.tank_psi_max;
     record.phases = report.phases.clone();
+    record.channels = report.channels.clone();
+    record.gap_overlaps_burn = report.channels.iter().any(|c| c.gap_overlaps_burn);
     record.result = manifest.result.clone();
     record.quality_flags = report.quality_flags.clone();
     record.simulated = report.simulated;
@@ -790,7 +801,22 @@ pub(crate) fn ingest(
         chamber.as_deref(),
     )
     .map_err(|e| e.to_string())?;
+    if let Some(csv) = &report.samples_csv {
+        write_atomic(
+            &archive_dir(data).join(&record.id).join(SAMPLES_FILE),
+            csv.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(record.id)
+}
+
+/// The fire's merged samples CSV, when the archive has one.
+pub(crate) fn samples(data: &Path, id: &str) -> Option<String> {
+    if !safe_id(id) {
+        return None;
+    }
+    std::fs::read_to_string(archive_dir(data).join(id).join(SAMPLES_FILE)).ok()
 }
 
 // ------------------------------------------------------------------ review
@@ -1190,14 +1216,65 @@ async fn get_thrust(
     }
     let data = data_dir(&state);
     match tokio::task::spawn_blocking(move || {
-        curve(&data, &id).map(|c| (c, tank_curve(&data, &id).unwrap_or_default()))
+        curve(&data, &id).map(|c| {
+            (
+                c,
+                tank_curve(&data, &id).unwrap_or_default(),
+                get(&data, &id).map(|r| r.channels).unwrap_or_default(),
+            )
+        })
     })
     .await
     .ok()
     .flatten()
     {
-        Some(c) => Json(json!({ "curve": c.0, "tank": c.1 })).into_response(),
+        Some(c) => Json(json!({ "curve": c.0, "tank": c.1, "channels": c.2 })).into_response(),
         None => error(StatusCode::NOT_FOUND, "No thrust curve for that fire."),
+    }
+}
+
+#[derive(Deserialize)]
+struct SamplesQuery {
+    /// Thin to the first sample per channel in each bucket of this many ms
+    /// (gap edges kept); full rate when absent.
+    every_ms: Option<i64>,
+}
+
+/// The fire's merged samples at full rate with provenance (CSV), or thinned
+/// for plotting with `?every_ms=`.
+async fn get_samples(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    axum::extract::Query(query): axum::extract::Query<SamplesQuery>,
+) -> Response {
+    if let Err(response) =
+        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
+    {
+        return response;
+    }
+    let data = data_dir(&state);
+    let every = query.every_ms.unwrap_or(0).clamp(0, 60_000);
+    let name = format!("{id}_samples.csv");
+    match tokio::task::spawn_blocking(move || {
+        samples(&data, &id).map(|csv| crate::burn_report::channels::thin_csv(&csv, every))
+    })
+    .await
+    .ok()
+    .flatten()
+    {
+        Some(csv) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "text/csv".to_owned()),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{name}\""),
+                ),
+            ],
+            csv,
+        )
+            .into_response(),
+        None => error(StatusCode::NOT_FOUND, "No merged samples for that fire."),
     }
 }
 
@@ -1322,6 +1399,10 @@ pub(crate) fn routes() -> axum::Router<Arc<AppState>> {
         .route(
             "/api/fire_archive/{id}/thrust",
             axum::routing::get(get_thrust),
+        )
+        .route(
+            "/api/fire_archive/{id}/samples",
+            axum::routing::get(get_samples),
         )
 }
 

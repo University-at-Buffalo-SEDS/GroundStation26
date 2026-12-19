@@ -108,6 +108,32 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
   Actions unlock, no command, audited. Answers the updated record; 400
   when accepting a simulated record or one without a burn. `PATCH
   /api/fire_archive/{id}` needs the same permission.
+- Merged data and gaps (full description: apogee-planner.md section 9.1).
+  Burn reports (`GET /api/burn_reports/{id}`) and fire records add
+  `channels[]`, one per channel with data: `{channel ("kg1000" | "kg50" |
+  "tank" | "chamber"), label, unit, primary_source, sources: [{source, kind
+  ("sd" | "radio"), rows, rate_hz}], rows, effective_rate_hz,
+  sample_rate_hz, window_from_s, window_to_s, gap_threshold_ms, gaps:
+  [{from_ms, to_ms, from_s, to_s, duration_s, overlaps_burn}],
+  longest_gap_s, gap_total_s, gap_overlaps_burn, filled: [{from_s, to_s,
+  source, rows}], filled_spans, degraded: [{from_s, to_s, received_pct,
+  longest_gap_s, overlaps_burn}], summary: [string]}`. `degraded` are
+  stretches of 1 s or more where samples came only in bursts (under half
+  the slowest source's rate); `summary` has one line per degraded stretch
+  and per gap of 0.5 s or more not overlapping one. `*_s` are seconds
+  from the ignition reference, `*_ms` network-time epoch ms. Show each
+  `summary` line as given (e.g. "Tank PT mostly not received T-9.50 s …
+  T+2.00 s (11.50 s): 17 % of samples, longest gap 0.96 s, during the
+  burn") and never draw a trace across a gap. A gap or
+  degraded stretch overlapping the burn adds the quality flag `data_gap_in_burn` (`warn`);
+  fire records add top-level `gap_overlaps_burn`. Records and reports made
+  before this have `channels: []`.
+- `GET /api/fire_archive/{id}/thrust` adds `channels` (as above).
+- `GET /api/fire_archive/{id}/samples` (ViewData, `text/csv`): the merged
+  samples at full rate, `t_ms,t_s,channel,value,source` (`source` as in
+  `sources[]`; `inf`/`-inf` over range); `?every_ms=N` thins to the first
+  sample per channel per N ms, keeping both edges of every hole. 404 when
+  the record has none (seeds, imports, records from before this).
 - `GET /api/apogee_planner`: `available_fires[]` add `fire_ms` and
   `most_recent`; `selected` is true for the most recent fire when
   `settings.fit_fire_ids` is null (the default: only the most recent valid
