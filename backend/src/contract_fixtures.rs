@@ -44,6 +44,7 @@ pub(crate) mod sd;
 
 mod device_pairing;
 mod htfp;
+mod oscillation;
 mod planning;
 mod pushed;
 mod replay;
@@ -53,6 +54,7 @@ mod station_pairing;
 mod watch_labels;
 use device_pairing::*;
 use htfp::*;
+use oscillation::*;
 use planning::*;
 use pushed::*;
 use replay::*;

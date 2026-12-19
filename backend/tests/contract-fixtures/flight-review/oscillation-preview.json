@@ -1,0 +1,445 @@
+{
+  "burn_end_s": 5.15,
+  "can_save": false,
+  "channels": [
+    {
+      "error": null,
+      "filtered": [
+        [
+          0.005,
+          -0.5342
+        ],
+        [
+          0.01,
+          2.0979
+        ],
+        [
+          0.015,
+          4.2073
+        ],
+        [
+          0.02,
+          4.8728
+        ],
+        [
+          0.025,
+          3.6439
+        ],
+        [
+          0.03,
+          0.7828
+        ]
+      ],
+      "filters_applied": [
+        "Notch 20.0 Hz (Q 5)",
+        "Low-pass 60.0 Hz"
+      ],
+      "gaps": 399,
+      "key": "kg1000",
+      "label": "Thrust load cell (KG1000)",
+      "max_gap_s": 0.055,
+      "notes": [
+        "Uneven timestamps: resampled onto a uniform 200.0 Hz grid by linear interpolation (this softens content near 100 Hz).",
+        "399 gap(s) in the samples (longest 0.055 s) are bridged by straight lines.",
+        "Samples come from more than one source; stretches filled from telemetry hold no content above their own lower rate.",
+        "No peak stands 10 dB above the noise floor between 3 Hz and 95 Hz."
+      ],
+      "nyquist_hz": 100.0,
+      "over_range_samples": 0,
+      "peaks": [],
+      "raw": [
+        [
+          0.005,
+          0.0
+        ],
+        [
+          0.01,
+          0.0
+        ],
+        [
+          0.015,
+          0.0
+        ],
+        [
+          0.02,
+          0.0
+        ],
+        [
+          0.025,
+          0.0
+        ],
+        [
+          0.03,
+          0.0
+        ]
+      ],
+      "resampled": true,
+      "resolution_hz": 0.7813,
+      "sample_rate_hz": 200.0,
+      "samples": 1030,
+      "segment_samples": 256,
+      "segments": 7,
+      "sources": [
+        "daq_sd",
+        "daq_telemetry"
+      ],
+      "spectrum": [
+        [
+          0.0,
+          9.136463365865996
+        ],
+        [
+          0.7813,
+          16.184957081150916
+        ],
+        [
+          1.5625,
+          3.779328914446037
+        ],
+        [
+          2.3438,
+          1.80702381572384
+        ],
+        [
+          3.125,
+          1.3342344137263704
+        ],
+        [
+          3.9063,
+          1.1053910271852971
+        ]
+      ],
+      "spectrum_filtered": [
+        [
+          0.0,
+          9.124271691156887
+        ],
+        [
+          0.7813,
+          16.164208551038996
+        ],
+        [
+          1.5625,
+          3.7767479097889005
+        ],
+        [
+          2.3438,
+          1.8067646821526657
+        ],
+        [
+          3.125,
+          1.3339929932500318
+        ],
+        [
+          3.9063,
+          1.1048454563795858
+        ]
+      ],
+      "unit": "kg"
+    },
+    {
+      "error": null,
+      "filtered": [
+        [
+          0.005,
+          6.4396
+        ],
+        [
+          0.01,
+          7.0792
+        ],
+        [
+          0.015,
+          7.3606
+        ],
+        [
+          0.02,
+          7.1251
+        ],
+        [
+          0.025,
+          6.4035
+        ],
+        [
+          0.03,
+          5.4282
+        ]
+      ],
+      "filters_applied": [
+        "Notch 20.0 Hz (Q 5)",
+        "Low-pass 60.0 Hz"
+      ],
+      "gaps": 399,
+      "key": "kg50",
+      "label": "Fill load cell (KG50)",
+      "max_gap_s": 0.055,
+      "notes": [
+        "Uneven timestamps: resampled onto a uniform 200.0 Hz grid by linear interpolation (this softens content near 100 Hz).",
+        "399 gap(s) in the samples (longest 0.055 s) are bridged by straight lines.",
+        "Samples come from more than one source; stretches filled from telemetry hold no content above their own lower rate.",
+        "No peak stands 10 dB above the noise floor between 3 Hz and 95 Hz."
+      ],
+      "nyquist_hz": 100.0,
+      "over_range_samples": 0,
+      "peaks": [],
+      "raw": [
+        [
+          0.005,
+          6.0
+        ],
+        [
+          0.01,
+          6.0
+        ],
+        [
+          0.015,
+          6.0
+        ],
+        [
+          0.02,
+          6.0
+        ],
+        [
+          0.025,
+          6.0
+        ],
+        [
+          0.03,
+          6.0
+        ]
+      ],
+      "resampled": true,
+      "resolution_hz": 0.7813,
+      "sample_rate_hz": 200.0,
+      "samples": 1030,
+      "segment_samples": 256,
+      "segments": 7,
+      "sources": [
+        "daq_sd",
+        "daq_telemetry"
+      ],
+      "spectrum": [
+        [
+          0.0,
+          1.6050099841388168
+        ],
+        [
+          0.7813,
+          2.823003123935083
+        ],
+        [
+          1.5625,
+          0.6199925587121085
+        ],
+        [
+          2.3438,
+          0.27710434960082614
+        ],
+        [
+          3.125,
+          0.20104293928280537
+        ],
+        [
+          3.9063,
+          0.16634113938421985
+        ]
+      ],
+      "spectrum_filtered": [
+        [
+          0.0,
+          1.6058838973421403
+        ],
+        [
+          0.7813,
+          2.8246321641498513
+        ],
+        [
+          1.5625,
+          0.6204406866289667
+        ],
+        [
+          2.3438,
+          0.277291686356455
+        ],
+        [
+          3.125,
+          0.20112399264970834
+        ],
+        [
+          3.9063,
+          0.16634036744320074
+        ]
+      ],
+      "unit": "kg"
+    }
+  ],
+  "derived": [
+    {
+      "change": 3.1,
+      "change_pct": 0.141,
+      "filtered": 2203.4,
+      "flag": null,
+      "key": "peak_thrust",
+      "label": "Peak thrust",
+      "raw": 2200.3,
+      "unit": "N"
+    },
+    {
+      "change": 1.8,
+      "change_pct": 0.017,
+      "filtered": 10732.9,
+      "flag": null,
+      "key": "total_impulse",
+      "label": "Total impulse",
+      "raw": 10731.1,
+      "unit": "N·s"
+    },
+    {
+      "change": 0.0,
+      "change_pct": 0.0,
+      "filtered": 5.0,
+      "flag": null,
+      "key": "burn_time",
+      "label": "Burn time",
+      "raw": 5.0,
+      "unit": "s"
+    },
+    {
+      "change": 0.4,
+      "change_pct": 0.019,
+      "filtered": 2146.6,
+      "flag": null,
+      "key": "average_thrust",
+      "label": "Average thrust",
+      "raw": 2146.2,
+      "unit": "N"
+    }
+  ],
+  "filter_label": "Notch 20.0 Hz (Q 5), low-pass 60.0 Hz",
+  "format": "seds-gs-loadcell-oscillation",
+  "ignition_ms": 1800000000000,
+  "ignition_source": "main_valve_open",
+  "label": "Launch",
+  "notes": [],
+  "reference_window": {
+    "from_s": -5.0,
+    "id": "pre",
+    "label": "Before ignition (quiet)",
+    "to_s": -0.2
+  },
+  "saved": null,
+  "settings": {
+    "custom_from_s": null,
+    "custom_to_s": null,
+    "lowpass_hz": 60.0,
+    "notches": [
+      {
+        "freq_hz": 20.0,
+        "q": 5.0
+      }
+    ],
+    "resolution_hz": null,
+    "thresholds": {
+      "floor_halfwidth_hz": 5.0,
+      "impulse_change_limit_pct": 1.0,
+      "match_tolerance_pct": 3.0,
+      "max_hz": null,
+      "max_peaks": 8,
+      "min_hz": 3.0,
+      "narrow_bins": 3.0,
+      "prominence_db": 10.0,
+      "reference_prominence_db": 6.0,
+      "resonance_q": 8.0
+    },
+    "window": "burn"
+  },
+  "settings_origin": "request",
+  "simulated": false,
+  "source_id": "event.launch.2027-01-15_09-00-00_fire.db",
+  "suggested_notches": [],
+  "thrust_filtered": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      0.05,
+      281.7
+    ],
+    [
+      0.1,
+      769.0
+    ],
+    [
+      0.15,
+      1547.5
+    ],
+    [
+      0.2,
+      1963.7
+    ],
+    [
+      0.25,
+      2180.7
+    ]
+  ],
+  "thrust_raw": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      0.05,
+      271.2
+    ],
+    [
+      0.1,
+      758.6
+    ],
+    [
+      0.15,
+      1537.4
+    ],
+    [
+      0.2,
+      1959.2
+    ],
+    [
+      0.25,
+      2180.2
+    ]
+  ],
+  "version": 1,
+  "window": {
+    "from_s": 0.0,
+    "id": "burn",
+    "label": "Burn",
+    "to_s": 5.15
+  },
+  "windows": [
+    {
+      "from_s": -5.0,
+      "id": "pre",
+      "label": "Before ignition (quiet)",
+      "to_s": -0.2
+    },
+    {
+      "from_s": 0.0,
+      "id": "burn",
+      "label": "Burn",
+      "to_s": 5.15
+    },
+    {
+      "from_s": 4.15,
+      "id": "tail",
+      "label": "Tail-off",
+      "to_s": 7.15
+    },
+    {
+      "from_s": 0.0,
+      "id": "custom",
+      "label": "Custom",
+      "to_s": 5.15
+    }
+  ]
+}

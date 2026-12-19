@@ -1,0 +1,10 @@
+{
+  "lowpass_hz": 60.0,
+  "notches": [
+    {
+      "freq_hz": 20.0,
+      "q": 5.0
+    }
+  ],
+  "window": "burn"
+}

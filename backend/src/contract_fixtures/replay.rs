@@ -428,6 +428,7 @@ pub(super) async fn replay_bundle(
     bundle_exports(root, state, app, id, &bundle, out).await;
     review_windows(root, state, app, out).await;
     prediction_accuracy(root, app, out).await;
+    loadcell_oscillation(app, out).await;
     replay_bundle_media(state, app, &headers, id, out).await;
     report_documents(state, app, id, &headers, out).await;
 }

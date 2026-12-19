@@ -178,6 +178,44 @@ station integration) without downloading the record. Code:
   once. Read only otherwise.
 - Fixtures: `fire-archive/list` and `replay-flights/list`.
 
+## Load-cell oscillation review
+
+Recorded data only ([loadcell-oscillation.md](loadcell-oscillation.md)):
+the spectrum of each stand load cell over a window of a recording, its
+peaks, likely stand resonances, and a zero-phase filter of the derived
+thrust. Code: `backend/src/flight_review/oscillation.rs`.
+
+- `GET /api/flight_review/recording/{id}/oscillation` (ViewData) and
+  `POST .../oscillation/preview` (ViewData, body: settings; nothing saved)
+  answer `{format: "seds-gs-loadcell-oscillation", version: 1, source_id,
+  label, simulated, ignition_ms, ignition_source, burn_end_s, settings,
+  settings_origin: "saved"|"default"|"request", saved: {saved_by,
+  saved_ms}|null, can_save, windows: [{id, label, from_s, to_s}], window,
+  reference_window, channels: [...], filter_label, derived: [...],
+  thrust_raw, thrust_filtered, suggested_notches: [{freq_hz, q}], notes}`.
+  Each channel: `key`, `label`, `unit` (show as given), `sources`,
+  `samples`, `sample_rate_hz`, `nyquist_hz`, `resampled`, `gaps`,
+  `max_gap_s`, `over_range_samples`, `resolution_hz`, `segment_samples`,
+  `segments`, `spectrum` and `spectrum_filtered` (`[Hz, amplitude]`),
+  `peaks: [{freq_hz, amplitude, floor, prominence_db, width_hz, q, narrow,
+  in_reference_window, likely_stand_resonance, suggested_notch, reasons}]`,
+  `raw` and `filtered` (`[s, value]`; `filtered` empty without a filter),
+  `filters_applied`, `notes`, `error` (why there is no spectrum). Each
+  derived row: `{key, label, unit, raw, filtered, change, change_pct,
+  flag}` (`flag` set when the impulse changes more than the limit). 422
+  `{error}` when the recording has no burn or no load-cell data.
+- Settings: `{window: "pre"|"burn"|"tail"|"custom", custom_from_s,
+  custom_to_s, resolution_hz, notches: [{freq_hz, q}], lowpass_hz,
+  thresholds: {...}}`, every field optional (400 with the reason when out
+  of range).
+- `PUT .../oscillation/settings` (body: settings): an administrator,
+  `loadcell_oscillation` in `/api/station/settings/access`; 403 otherwise.
+  Answers the review (`settings_origin: "saved"`). The app hides the save
+  controls when `can_save` is false.
+- `GET .../oscillation/export.csv` (ViewData): the review with the saved
+  settings as CSV; the motor export carries the same when settings are
+  saved.
+
 ## Deleting saved data
 
 Event captures and legacy recordings (with everything stored beside them),
