@@ -315,6 +315,8 @@ pub(crate) fn catalog_with(
     let defaults = fp::defaults(state);
     let firmware = firmware_engine();
     let (motor_models, provider_default, model) = motor_choice(state, offer);
+    // The planning targets (Simulator › Targets), when set, start each run's fill.
+    let planning = crate::sim_planning::planning_targets(state);
     json!({
         "format": "gs26.sim_catalog",
         "label": LABEL,
@@ -339,7 +341,9 @@ pub(crate) fn catalog_with(
             "kind": "flight",
             "motor_model": provider_default.or(defaults.motor_model),
             "target_apogee_m": defaults.target_apogee_m,
-            "supercharge_psi": defaults.supercharge_psi,
+            "supercharge_psi": planning.as_ref().map(|t| t.pressure_psi).or(defaults.supercharge_psi),
+            "fill_kg": planning.as_ref().map(|t| t.fill_mass_kg),
+            "planning_targets": planning,
             "tank_temp_c": defaults.tank_temp_c,
             "wind": defaults.weather.as_ref().and_then(|w| w.manual.as_ref()).map(|m| json!({"speed_mps": m.wind_mps, "from_deg": m.wind_from_deg, "gust_mps": m.gust_mps})),
             "launch": defaults.launch,

@@ -667,3 +667,41 @@ pub(super) fn headline(result: &Value) -> Value {
         "checks_total": checks.len(),
     })
 }
+
+/// Points of a list row's small chart (the Motors and Flight grids' cards).
+pub(super) const PREVIEW_POINTS: usize = 40;
+
+/// A list row's small chart: the thrust of a ground test or the altitude of
+/// a flight against time from ignition, in the shape of the station's other
+/// list previews: `{x_s, y, kind: "thrust_n" | "altitude_m"}`, at most
+/// [`PREVIEW_POINTS`] points with the peak always kept; null below two points.
+pub(super) fn preview(result: &Value) -> Value {
+    let key = if result["kind"] == "ground_test" || result["series"]["altitude_m"].is_null() {
+        "thrust_n"
+    } else {
+        "altitude_m"
+    };
+    let (t, v): (Vec<f64>, Vec<f64>) = column(&result["series"], "t_s")
+        .into_iter()
+        .zip(column(&result["series"], key))
+        .filter(|(t, v)| t.is_finite() && v.is_finite())
+        .unzip();
+    let n = t.len();
+    if n < 2 {
+        return Value::Null;
+    }
+    let peak = (0..n).max_by(|a, b| v[*a].total_cmp(&v[*b])).unwrap_or(0);
+    let step = n.div_ceil(PREVIEW_POINTS - 1).max(1);
+    let mut picks: Vec<usize> = (0..n).step_by(step).collect();
+    if !picks.contains(&peak) {
+        picks.push(peak);
+    }
+    if picks.last() != Some(&(n - 1)) {
+        picks.push(n - 1);
+    }
+    picks.sort_unstable();
+    picks.dedup();
+    let x: Vec<f64> = picks.iter().map(|&i| r(t[i], 2)).collect();
+    let y: Vec<f64> = picks.iter().map(|&i| r(v[i], 1)).collect();
+    json!({"x_s": x, "y": y, "kind": key})
+}

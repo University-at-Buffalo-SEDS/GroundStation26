@@ -722,3 +722,29 @@ async fn a_run_reports_its_progress_in_order_and_can_be_cancelled() {
     assert_eq!(row["error"], "Stopped before it finished.");
     assert_eq!(store::running_id(), None);
 }
+
+#[test]
+fn a_list_rows_preview_has_the_shape_of_the_other_list_previews() {
+    // Invented series: a ground test's thrust, a flight's altitude.
+    let t: Vec<f64> = (0..200).map(|i| i as f64 * 0.05).collect();
+    let thrust: Vec<f64> = t
+        .iter()
+        .map(|t| if *t < 5.0 { 1000.0 + t * 10.0 } else { 0.0 })
+        .collect();
+    let fire = serde_json::json!({"kind": "ground_test", "series": {"t_s": t, "thrust_n": thrust}});
+    let p = super::engine::preview(&fire);
+    assert_eq!(p["kind"], "thrust_n");
+    let (x, y) = (p["x_s"].as_array().unwrap(), p["y"].as_array().unwrap());
+    assert_eq!(x.len(), y.len());
+    assert!(x.len() <= super::engine::PREVIEW_POINTS + 2 && x.len() > 10);
+    assert_eq!(
+        y.iter().filter_map(Value::as_f64).fold(0.0, f64::max),
+        1049.5,
+        "the peak is kept"
+    );
+    let flight = serde_json::json!({"kind": "flight", "series": {"t_s": [0.0, 1.0, 2.0], "altitude_m": [0.0, 50.0, 90.0], "thrust_n": [0.0, 900.0, 0.0]}});
+    assert_eq!(super::engine::preview(&flight)["kind"], "altitude_m");
+    let short =
+        serde_json::json!({"kind": "flight", "series": {"t_s": [0.0], "altitude_m": [0.0]}});
+    assert!(super::engine::preview(&short).is_null());
+}

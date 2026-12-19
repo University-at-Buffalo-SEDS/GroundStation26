@@ -43,7 +43,7 @@ pub(crate) mod solver;
 #[path = "apogee_planner/tests.rs"]
 pub(crate) mod tests;
 
-mod compute;
+pub(crate) mod compute;
 mod routes;
 pub(crate) use compute::*;
 pub(crate) use routes::*;

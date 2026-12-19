@@ -171,6 +171,34 @@ the run's Stop. The dispersion reports its flights through a hook of the
 computing thread (`sim_progress::with_dispersion_hook`); the flights and
 their order are the same without it.
 
+## Flight setup and Targets
+
+Planning labels only. **Flight setup** (`POST /api/sim/flight_setup
+{target_apogee_m}`) runs the apogee planner's solve for the target with the
+planner's current inputs, as a progress task (`planner:<ms>`, kind
+`flight_setup`), and keeps the result in `<data>/sim_runs/flight_setup.json`.
+The planner's own plan, its history and the station's fill targets are not
+changed. **Targets** (`/api/sim/targets`) are the planning fill mass and
+pressure the Simulator's runs start from (the catalog's `defaults.fill_kg`
+and `supercharge_psi`), kept in `<data>/sim_runs/planning_targets.json`. A
+Flight setup result reaches them only when the user chooses "Use as targets"
+(`PUT /api/sim/targets` with `source: "flight_setup"`).
+
+The station's operational fill targets (`config/fill_targets.json`, read by
+the fill, the GSE limits and the launch checks) are a separate setting: the
+Targets page shows them read-only and nothing here writes them. The apogee
+planner's own "Set as fill targets" (`POST /api/apogee_planner/apply`) is
+still the only way a plan becomes the operational fill target.
+
+## Compare
+
+`GET /api/sim/compare` puts sim runs next to the station's recordings:
+flights as altitude from liftoff (runs and recorded flights), burns as
+thrust from ignition (ground tests, flight runs' thrust, the fire archive).
+The first recording is the reference; each figure (apogee, time to apogee,
+max speed; impulse, peak thrust, burn time) carries its delta and percent
+against it.
+
 ## Routes
 
 | Route | Who |
@@ -184,6 +212,9 @@ their order are the same without it.
 | `POST /api/data/delete` `{items: [{kind: "sim_run", id}]}` (preview: `/api/data/delete/preview`) | the same checks ([backend contract](backend-contract.md#deleting-saved-data)) |
 | `POST /api/sim/runs/{id}/stop` | send commands: a stopped run keeps no results |
 | `GET /api/sim/progress`, `POST /api/sim/progress/{id}/cancel` | view / send commands: the live progress of every simulation (above) |
+| `GET`, `PUT`, `DELETE /api/sim/targets` | view / send commands: the planning targets (above) |
+| `GET`, `POST /api/sim/flight_setup` | view / send commands: the Flight setup (above) |
+| `GET /api/sim/compare` | view: runs against recordings (above) |
 | `GET /api/sim/runs/{id}/json`, `/csv`, `/bundle` | view: the whole document, the series as CSV (headed `# SIMULATION: …`), a predicted `.gsreplay` (flight runs) that the replay view opens |
 | `POST /api/sim/runs/import` | send commands: a `/json` export (up to 16 MB) under a new id, `imported: true` |
 | `GET`, `PUT /api/sim/settings` | view / send commands: `{keep_days (0-3650, 0 no age limit), max_runs (1-500), landing_radius_m (50-50000)}`; a change applies the retention at once |

@@ -663,7 +663,7 @@ the connection. Progress-only changes of one task count at most every 200 ms.
   the seconds left at `updated_ms`, only once 5 % is done and a second has
   passed. Times are station (network) time: clients show the elapsed time
   against their estimate of the station's clock.
-- `result` of a finished task: `{kind: "sim_run" | "refined" | "flight_setup", id}`.
+- `result` of a finished task: `{kind: "sim_run" | "refine" | "flight_setup", id}`.
 - Ended tasks stay listed 15 minutes (at most 8), so a reconnecting page
   still shows how a run ended.
 - `revisions` count changes of the lists the Simulator pages show (runs;
@@ -677,3 +677,24 @@ task that has `cancellable: true` (a Simulator run: as `POST
 reason when it has ended or cannot be stopped (the planner's solve ends by
 itself in seconds); 404 for an unknown id. Nothing here sends a command or
 changes the station.
+
+## Simulator: Flight setup, Targets, Compare, Refine
+
+Planning and comparison pages of the Simulator ([simulator runs](simulator-runs.md)). None of them sends a board
+command or changes the station's operational settings; the lists they show
+are re-read when `/api/sim/progress` `revisions` move.
+
+| Route | Answer | Who |
+| --- | --- | --- |
+| `GET /api/sim/targets` | `{format:"gs26.sim_targets", label, planning:{fill_mass_kg, pressure_psi, source:"manual"\|"flight_setup", set_ms, by}\|null, operational:{fill_mass_kg, pressure_psi}, note, limits}`; `operational` is the station's nitrous fill target, shown read-only | view data |
+| `PUT /api/sim/targets` `{fill_mass_kg, pressure_psi, source?}`, `DELETE` | the same document; writes only `<data>/sim_runs/planning_targets.json` (never `config/fill_targets.json`) | send commands |
+| `GET /api/sim/flight_setup` | `{format:"gs26.sim_flight_setup", label, result:{id, computed_ms, by, vehicle, solution:{status, target_apogee_m, fill_mass_kg, supercharge_psi, apogee_m, apogee_band_m, apogee_band_confidence, max_achievable_apogee_m, min_achievable_apogee_m, rail_exit_mps, max_mach, time_to_apogee_s, burnout_s, drift_m, drift_bearing_deg, impulse_ns, warnings}}\|null, running, limits, note}` | view data |
+| `POST /api/sim/flight_setup` `{target_apogee_m}` | 202 `{task}` (progress `planner:<ms>`); 409 while one runs | send commands |
+| `GET /api/sim/compare?kind=flight\|fire&runs=&recordings=&fires=` | `{format:"gs26.sim_compare", kind, quantity, unit, aligned_on:"liftoff"\|"ignition", reference, series:[{id, source:"sim_run"\|"recording"\|"fire", label, simulated, points:[[t_s, value]]}], rows:[{key, label, quantity, values:[{series, value, delta, pct}]}], warnings}`; at most 6 series, 400 points each | view data |
+
+The Simulator's catalog `defaults` add `fill_kg` and `planning_targets` (the
+planning targets, when set; `supercharge_psi` then follows them), and each
+run's list row adds `preview` `{x_s:[seconds from ignition], y:[values], kind:"thrust_n"\|"altitude_m"}`,
+the same shape as the fire and flight list previews (thrust in N for a ground test, altitude in m
+for a flight; about 40 points, the peak and the end kept; null below two points) for the Motors
+and Flight grids.

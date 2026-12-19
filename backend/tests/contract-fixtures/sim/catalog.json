@@ -1,6 +1,7 @@
 {
   "defaults": {
     "dispersion_samples": 50,
+    "fill_kg": null,
     "kind": "flight",
     "launch": {
       "azimuth_deg": 60.0,
@@ -8,6 +9,7 @@
       "tilt_deg": 5.0
     },
     "motor_model": "physics",
+    "planning_targets": null,
     "radio_loss_pct": 0.0,
     "supercharge_psi": 750.0,
     "tank_temp_c": null,

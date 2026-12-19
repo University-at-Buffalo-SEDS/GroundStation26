@@ -194,6 +194,7 @@ pub(super) fn complete(
             }
             doc["inputs_summary"] = json!(req.summary(&plan));
             doc["headline"] = engine::headline(&result);
+            doc["preview"] = engine::preview(&result);
             doc["status"] = json!("done");
             // What made the run's motor (provider, version, commit, motor
             // file, grain), kept beside the plan the GET leaves out.
