@@ -447,6 +447,10 @@ async fn board_launch_files_attach_to_the_matching_launch_capture_with_a_lead_up
     assert_eq!(entry.sha256.len(), 64);
     assert!(read_manifest(&first.folder).unwrap().board_sd.is_empty());
     assert!(read_manifest(&igt.folder).unwrap().board_sd.is_empty());
+    // The attachment queues the burn report recompute (the report becomes
+    // final with the DAQ file); captures it did not reach get none.
+    assert!(board_sd::recompute_requested(&second.folder));
+    assert!(!board_sd::recompute_requested(&first.folder));
     // Offering it again (download and import of the same file) adds nothing.
     board_sd::offer_file(&root.0, &launch, "DAQ_LAUNCH_0007.CSV", "sd_import").unwrap();
     assert_eq!(read_manifest(&second.folder).unwrap().board_sd.len(), 1);

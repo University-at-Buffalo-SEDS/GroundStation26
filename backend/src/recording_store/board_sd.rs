@@ -617,8 +617,31 @@ pub(crate) fn attach_into(
     // The burn report becomes final with the DAQ's full-rate load cells; an
     // FC file triggers the same recompute so every consumer of the capture's
     // board SD files sees it.
-    crate::burn_report::request_recompute(&folder);
+    queue_burn_report(&folder);
     Ok(vec![Outcome::Attached(folder)])
+}
+
+/// Capture folders whose burn report an attachment queued (tests).
+#[cfg(test)]
+static RECOMPUTES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn queue_burn_report(folder: &Path) {
+    #[cfg(test)]
+    RECOMPUTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(folder.to_path_buf());
+    crate::burn_report::request_recompute(folder);
+}
+
+/// Whether an attachment into `folder` queued its burn report recompute.
+#[cfg(test)]
+pub(crate) fn recompute_requested(folder: &Path) -> bool {
+    RECOMPUTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|f| f == folder)
 }
 
 /// Capture folders holding `board`'s attached `file`.
