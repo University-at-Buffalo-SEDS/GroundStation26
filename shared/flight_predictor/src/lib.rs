@@ -8,6 +8,7 @@
 //! flight plans and live predictor use it; the `flight-predict` CLI runs the
 //! same model outside the station.
 pub mod band;
+pub mod boost;
 pub mod drift;
 pub mod flight;
 pub mod fusion;
@@ -26,6 +27,8 @@ pub mod winds;
 /// `run_tank_volume_l` in tools/flight_profile/vehicle.json (a test checks they agree).
 pub const DEFAULT_TANK_VOLUME_L: f64 = 15.8537;
 
+#[cfg(test)]
+mod boost_tests;
 #[cfg(test)]
 mod fusion_tests;
 #[cfg(test)]

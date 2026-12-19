@@ -1,6 +1,9 @@
 //! Barometer/GPS fusion and gating, and the flight-track wind estimate.
 use crate::flight::{self, Config, DescentScale, DescentStart, Trace};
-use crate::fusion::{BaroReject, BaroSample, FusionConfig, GpsFix, MACH_TRANSONIC, StateEstimator};
+use crate::fusion::{
+    BaroReject, BaroSample, FusionConfig, GATE_LOCKOUT_MS, GPS_STALE_MS, GpsFix, MACH_TRANSONIC,
+    StateEstimator,
+};
 use crate::inflight::Phase;
 use crate::weather::{Level, Site, Snapshot};
 use crate::winds::{self, DriftReject, DriftSample, FlightWinds, ProfileLevel};
@@ -93,6 +96,27 @@ fn fusion_survives_a_gps_altitude_dropout() {
 }
 
 #[test]
+fn a_single_noisy_barometer_sample_does_not_kick_the_rate() {
+    // A 15 m outlier at 50 Hz in the climb (the IGT noisy flight's 150 Pa)
+    // is a spike, not a 70 m/s change of the vertical rate.
+    let mut est = StateEstimator::new(cfg());
+    for k in 0..200 {
+        let t_ms = 40_000 + k * 20;
+        let (h, _) = truth(t_ms as f64 / 1000.0);
+        if k % 5 == 0 {
+            est.gps(&gps(t_ms, Some(SITE.alt_msl_m + h), None));
+        }
+        let before = est.altitude(t_ms).vu_mps.unwrap_or(0.0);
+        let r = est.baro(&baro(t_ms, if k == 150 { h + 15.0 } else { h }));
+        if k == 150 {
+            assert_eq!(r, Some(BaroReject::Spike));
+            let after = est.altitude(t_ms).vu_mps.unwrap();
+            assert!((after - before).abs() < 5.0, "{before} -> {after}");
+        }
+    }
+}
+
+#[test]
 fn a_barometer_spike_is_rejected_and_disagreement_flagged() {
     let mut est = StateEstimator::new(cfg());
     for k in 0..100 {
@@ -115,6 +139,36 @@ fn a_barometer_spike_is_rejected_and_disagreement_flagged() {
     let (h, _) = truth(t_ms as f64 / 1000.0);
     est2.gps(&gps(t_ms, Some(SITE.alt_msl_m + h + 200.0), None));
     assert!(est2.altitude(t_ms).disagree);
+}
+
+#[test]
+fn a_transonic_estimate_with_no_gps_altitude_does_not_freeze_the_filter() {
+    // The estimate says Mach ~0.9 but the barometer keeps reading a steady
+    // 2000 m: while the GPS altitude is current the barometer is rejected;
+    // once it has been gone (a GPS dropout in the boost) and the rejection
+    // has lasted the lockout, the filter restarts on the barometer.
+    let mut est = StateEstimator::new(cfg());
+    let a = flight::atmosphere(SITE.alt_msl_m + 2000.0, 0.0, 101_325.0).3;
+    est.gps(&gps(
+        10_000,
+        Some(SITE.alt_msl_m + 2000.0),
+        Some([0.0, 0.0, 0.9 * a]),
+    ));
+    let mut first_used = None;
+    for k in 1..=300 {
+        let t = 10_000 + k * 20;
+        let r = est.baro(&baro(t, 2000.0));
+        if t <= 10_000 + GPS_STALE_MS {
+            assert_eq!(r, Some(BaroReject::Transonic), "at {t} ms");
+        } else if r.is_none() && first_used.is_none() {
+            first_used = Some(t);
+        }
+    }
+    let used = first_used.expect("the barometer is used again");
+    assert!(used <= 10_000 + GPS_STALE_MS.max(GATE_LOCKOUT_MS) + 40);
+    assert!(est.mach().unwrap() < 0.1);
+    let alt = est.altitude(16_000);
+    assert!((alt.fused_msl_m.unwrap() - (SITE.alt_msl_m + 2000.0)).abs() < 5.0);
 }
 
 #[test]

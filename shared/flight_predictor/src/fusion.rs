@@ -15,6 +15,12 @@
 //!   up (an ejection charge pressurises the bay);
 //! - as a spike: a jump the filter's state cannot explain.
 //!
+//! The transonic and near-apogee gates use the filter's own velocity, which
+//! only the rejected samples could correct; so the apogee wait never applies
+//! during the burn, and either gate lasting [`GATE_LOCKOUT_MS`] with no
+//! current GPS altitude restarts the filter on the barometer rather than
+//! freezing it.
+//!
 //! The two disagreeing by more than the tolerance is flagged, never hidden.
 //! [`StateEstimator::pressure_input`] passes a barometer pressure on to the
 //! weather profile only when it is trustworthy: subsonic below Mach 0.8, not
@@ -22,13 +28,19 @@
 //! The rocket's temperature is never used (the tube is not ventilated).
 use crate::flight::atmosphere;
 use crate::geo::{Origin, round};
-use crate::inflight::{Phase, Sample};
+use crate::inflight::{Phase, Sample, StateSigma};
 use serde::{Deserialize, Serialize};
 
 /// Barometer samples this close to a deployment are rejected (ms after it).
 pub const EJECTION_WINDOW_MS: i64 = 3_000;
 /// The transonic band starts here (and the barometer is not used above it).
 pub const MACH_TRANSONIC: f64 = 0.8;
+/// The spike gate's fixed part (m); it grows by 60 m/s times the gap.
+pub const SPIKE_GATE_M: f64 = 10.0;
+/// A transonic or apogee-wait rejection this long with no current GPS
+/// altitude restarts the filter on the barometer (ms): the estimate froze,
+/// not the air.
+pub const GATE_LOCKOUT_MS: i64 = 2_000;
 /// A GPS altitude older than this is a dropout (ms).
 pub const GPS_STALE_MS: i64 = 3_000;
 /// The barometer counts as current this long after its last good sample (ms).
@@ -150,9 +162,16 @@ pub struct StateEstimator {
     last_pressure: Option<(f64, i64)>,
     last_reject: Option<BaroReject>,
     spike_since: Option<i64>,
+    /// Since when the barometer has been rejected (continuously) by a gate
+    /// on the filter's own velocity (transonic, apogee wait).
+    gate_since: Option<i64>,
+    /// The apogee wait lapsed once (no GPS to end it): not used again.
+    apogee_wait_lapsed: bool,
     liftoff_ms: Option<i64>,
     event_ms: Option<i64>,
     phase: Phase,
+    /// The highest filtered altitude (m MSL) since liftoff.
+    highest: Option<f64>,
 }
 
 fn finite(x: Option<f64>) -> Option<f64> {
@@ -174,9 +193,12 @@ impl StateEstimator {
             last_pressure: None,
             last_reject: None,
             spike_since: None,
+            gate_since: None,
+            apogee_wait_lapsed: false,
             liftoff_ms: None,
             event_ms: None,
             phase: Phase::Ascent,
+            highest: None,
         }
     }
 
@@ -217,6 +239,11 @@ impl StateEstimator {
             && v > LIFTOFF_VU
         {
             self.liftoff_ms = Some(t_ms);
+        }
+        if let Some((h, _, _)) = self.h
+            && self.liftoff_ms.is_some()
+        {
+            self.highest = Some(self.highest.map_or(h, |m: f64| m.max(h)));
         }
     }
 
@@ -267,10 +294,18 @@ impl StateEstimator {
         let after = self
             .event_ms
             .is_some_and(|e| t_ms >= e && t_ms - e < EJECTION_WINDOW_MS);
-        let apogee = self.phase == Phase::Ascent
+        after || self.apogee_wait(t_ms)
+    }
+
+    /// Near apogee on the way up: never while the motor burns (a slow
+    /// vertical rate there is a filter kicked by a noisy sample, not an
+    /// apogee) and not again once the wait has lapsed without GPS.
+    fn apogee_wait(&self, t_ms: i64) -> bool {
+        self.phase == Phase::Ascent
             && self.liftoff_ms.is_some()
-            && self.h.is_some_and(|(_, v, _)| v.abs() < APOGEE_VU);
-        after || apogee
+            && !self.burning(t_ms)
+            && !self.apogee_wait_lapsed
+            && self.h.is_some_and(|(_, v, _)| v.abs() < APOGEE_VU)
     }
 
     /// One GPS fix.
@@ -356,9 +391,39 @@ impl StateEstimator {
             // The first barometer sample with a current GPS altitude sets the bias.
             self.bias = Some(g - raw);
         }
-        let reject = if self.mach().is_some_and(|m| m >= MACH_TRANSONIC) {
+        let transonic = self.mach().is_some_and(|m| m >= MACH_TRANSONIC);
+        let apogee_wait = self.apogee_wait(s.t_ms);
+        let after_event = self
+            .event_ms
+            .is_some_and(|e| s.t_ms >= e && s.t_ms - e < EJECTION_WINDOW_MS);
+        if !(transonic || apogee_wait) {
+            self.gate_since = None;
+        }
+        // Mach and the apogee wait come from the filter's own velocity, which
+        // a rejected barometer no longer corrects: with no current GPS
+        // altitude either, such a rejection lasting GATE_LOCKOUT_MS means the
+        // estimate is what is wrong (a noisy sample kicked its velocity), and
+        // the filter restarts on the barometer instead of freezing.
+        let gps_current = self
+            .last_gps_alt
+            .is_some_and(|(_, t, _)| (s.t_ms - t).abs() <= GPS_STALE_MS);
+        let stuck = (transonic || apogee_wait)
+            && !gps_current
+            && self
+                .gate_since
+                .is_some_and(|t| s.t_ms - t > GATE_LOCKOUT_MS);
+        if stuck {
+            self.h = None;
+            self.gate_since = None;
+            self.apogee_wait_lapsed |= apogee_wait;
+        }
+        let reject = if transonic && !stuck {
+            self.gate_since.get_or_insert(s.t_ms);
             Some(BaroReject::Transonic)
-        } else if self.near_event(s.t_ms) {
+        } else if apogee_wait && !stuck {
+            self.gate_since.get_or_insert(s.t_ms);
+            Some(BaroReject::Ejection)
+        } else if after_event {
             Some(BaroReject::Ejection)
         } else {
             let z = raw + self.bias.unwrap_or(0.0);
@@ -368,7 +433,10 @@ impl StateEstimator {
                         .h
                         .map(|(_, _, t)| ((s.t_ms - t) as f64 / 1000.0).abs())
                         .unwrap_or(0.0);
-                    let gate = 30.0 + 60.0 * dt;
+                    // 10 m plus what 60 m/s of unexplained rate could add:
+                    // well above sensor noise, but below the single-sample
+                    // outliers that would kick the rate at 50 Hz.
+                    let gate = SPIKE_GATE_M + 60.0 * dt;
                     let spike = (z - hp).abs() > gate;
                     let lockout = spike && self.spike_since.is_some_and(|t| s.t_ms - t > 2_000);
                     if spike && !lockout {
@@ -467,6 +535,80 @@ impl StateEstimator {
             t_ms: pt,
             h_agl_m: round(g - self.cfg.site_msl_m, 1),
             pressure_pa: p,
+        })
+    }
+
+    /// Liftoff as the filter saw it: the vertical rate first above
+    /// [`LIFTOFF_VU`] (station clock ms).
+    pub fn liftoff_ms(&self) -> Option<i64> {
+        self.liftoff_ms
+    }
+
+    /// The highest filtered altitude since liftoff (m MSL).
+    pub fn highest_msl_m(&self) -> Option<f64> {
+        self.highest
+    }
+
+    /// 1σ of the state [`Self::latest`] gives (the live apogee band's state
+    /// inputs): the barometer in use (fused), else GPS with the receiver's
+    /// velocity, else GPS differenced; a disagreement or a dropout widens it.
+    pub fn state_sigma(&self, now_ms: i64) -> StateSigma {
+        let baro = self.last_reject.is_none()
+            && self
+                .last_baro_ok_ms
+                .is_some_and(|t| now_ms - t <= BARO_STALE_MS);
+        let v_acc = self.last_gps_alt.and_then(|g| g.2).unwrap_or(0.0);
+        let gps_vel = self.last_gps.is_some_and(|g| g.vel_enu_mps.is_some());
+        let (mut alt, mut vu, source) = if baro {
+            (4.0, 3.0, "barometer and GPS (fused)")
+        } else if gps_vel {
+            (v_acc.max(8.0), 2.5, "GPS with the receiver's velocity")
+        } else {
+            (v_acc.max(10.0), 6.0, "GPS, differenced")
+        };
+        let a = self.altitude(now_ms);
+        if a.disagree {
+            alt *= 2.0;
+            vu *= 1.5;
+        }
+        if a.gps_altitude_dropout && !baro {
+            alt *= 2.0;
+            vu *= 2.0;
+        }
+        StateSigma {
+            alt_m: alt,
+            vu_mps: vu,
+            source,
+        }
+    }
+
+    /// The rocket state at the filter's newest time: like [`Self::sample`],
+    /// but a barometer sample newer than the newest fix moves it on (the
+    /// position carried by the horizontal velocity), so the path follows
+    /// every fresh source, not only the fixes.
+    pub fn latest(&self, phase: Phase) -> Option<Sample> {
+        let last = self.last_gps?;
+        let t = self.h.map_or(last.t_ms, |(_, _, t)| t.max(last.t_ms));
+        let (ve, vn) = self.horizontal().unwrap_or((0.0, 0.0));
+        let (alt, vu) = self
+            .predict(t)
+            .or_else(|| finite(last.alt_msl_m).map(|a| (a, 0.0)))?;
+        let dt = (t - last.t_ms) as f64 / 1000.0;
+        let o = Origin {
+            lat_deg: last.lat_deg,
+            lon_deg: last.lon_deg,
+            alt_msl_m: 0.0,
+        };
+        let (lat, lon) = o.lat_lon(ve * dt, vn * dt);
+        Some(Sample {
+            t_ms: t,
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_msl_m: alt,
+            ve_mps: ve,
+            vn_mps: vn,
+            vu_mps: vu,
+            phase,
         })
     }
 

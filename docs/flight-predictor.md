@@ -274,8 +274,12 @@ receiver reports it). A GPS altitude dropout keeps the barometer and the last
 bias (`gps_altitude_dropout` flagged); a rejected or missing barometer leaves
 the filter following GPS. Barometer samples are rejected at Mach ≥ 0.8 (from
 the estimator's own velocity at its altitude), within 3 s after a deployment
-and near apogee on the way up (ejection), and as spikes the filter cannot
-explain; a disagreement beyond the tolerance is flagged (`disagree`), never
+and near apogee on the way up (ejection; never during the burn), and as spikes
+the filter cannot explain (more than 10 m plus 60 m/s times the gap from its
+prediction, so a single noisy sample cannot kick the vertical rate). The Mach and near-apogee gates use the filter's own
+velocity, which only the rejected samples could correct, so either lasting 2 s
+with no current GPS altitude restarts the filter on the barometer instead of
+freezing it (the apogee wait is then not used again). A disagreement beyond the tolerance is flagged (`disagree`), never
 hidden. `altitude(now)` gives `Altitude` (`fused_msl_m`, `vu_mps`,
 `gps_msl_m`, `gps_age_s`, `baro_msl_m`, `baro_age_s`, `bias_m`, `mach`,
 `baro_rejected`, `disagree`, `gps_altitude_dropout`); `sample(phase)` the
@@ -312,6 +316,60 @@ with `t_ms` and position), `apogee_m_agl`, `landing`, `predicted: true`.
 Cost: 0.07 ms per update on the development host in release (the
 `a_path_update_is_cheap` test prints it); a Raspberry Pi 5 is several times
 slower, still far under a telemetry interval.
+
+**The burn and the live apogee.** `update_with(&Sample, Option<&Boost>)` flies
+the rest of the burn first while the motor still burns (`flight::ascend`:
+thrust along the air-relative velocity, 0.02 s steps, the mass the flight
+model's, dry plus the propellant on board), then the coast. The thrust follows
+the exhaust back-pressure with altitude, F(h) = F_pad + (p_pad − p(h)) · A_exit
+(`inflight::with_back_pressure`, through `Motor::thrust_at` and the flight
+model's atmosphere): a physics motor carries its own exit area and the pad
+pressure its curve was computed at; a measured or scaled curve takes the exit
+area from its nozzle exit diameter (the vehicle model's `nozzle_exit_diameter_m`)
+and the pad pressure of the environment flown, so the curve counts as the pad
+thrust (a static fire at another site's pressure is not re-referenced). A motor
+without an exit diameter flies its curve unchanged (`back_pressure: null`; the
+TODO hook is in `with_back_pressure`). The pre-flight flight model applies the
+correction to physics motors only, so for a measured curve the in-flight burn
+is slightly stronger at altitude than the pre-flight plan; the accelerometer's
+thrust factor corrects whatever remains. `Boost`
+(`motor_time_s`, `thrust_factor`, `thrust_sigma`, `thrust_source`) comes from
+`boost::BoostTracker`: liftoff from the accelerometer's axial reading (the axis
+reading the most on the pad, above 1.5 g on two samples in a row), else the
+fused climb rate's 15 m/s crossing less the model's time to reach it; the
+thrust factor is the measured thrust (mass × axial specific force + drag) over
+the model's at the same motor time, averaged over the burn weighted by the
+model's thrust (kept within 0.6–1.4; the first 0.3 s and thrust under a quarter
+of peak left out), and counts as measured after 3 updates (1σ 4 %, else the
+model's 10 %). The motor is the vehicle model's until `set_motor(motor, label)`
+supplies a better one (the station's predicted motor for the loaded fill, or a
+refined motor model).
+
+`apogee(&Sample, Option<&Boost>, &StateSigma, highest_agl)` gives `LiveApogee`:
+`from_t_ms`, `apogee_m_agl`, `band` (the ground band's `ApogeeBand`, "Apogee
+band": each input flown at ±1.645σ, 90 %), `basis` (`boost`, `coast`,
+`measured`), `apogee_t_ms`, `time_to_apogee_s`, `motor`, `boost`,
+`predicted: true`. The band's inputs: the altitude and climb rate now
+(`StateSigma` from the fusion, `StateEstimator::state_sigma`: 4 m / 3 m/s with
+the barometer in use, GPS with the receiver's velocity 8 m (or its vertical
+accuracy) / 2.5 m/s, GPS differenced 10 m / 6 m/s; doubled on a disagreement
+or a GPS altitude dropout), the drag (8 %) and, in the burn, the thrust. No
+apogee is below the highest altitude measured (`StateEstimator::highest_msl_m`);
+once the climb has ended (descending, or a canopy out) the apogee is that
+altitude with the altitude's σ as its band. `StateEstimator::latest` gives the
+state at the fusion's newest sample (a barometer sample after the newest fix
+moves it on), so the path follows every source, not only the fixes.
+
+Replayed on the committed IGT flights (`test-data/igt`, generated mock flights
+with sensor noise; no real flight of this vehicle is recorded yet), at their
+own rates (barometer 50 Hz, GPS 10 Hz, IMU 100 Hz, an update per fix and at
+most every 100 ms): within 8 % one second after burnout, 3 % five seconds
+before apogee, 1 % once measured, the band holding the actual apogee at least
+80 % of the time from burnout; the noisy and off-nominal flights within 2 %
+once measured. Mid-burn the boost flight is within 10 % where a coast from the
+same state is several times further off, and with a motor model 15 % short the
+measured acceleration cuts the mid-burn error by at least 40 %
+(`boost_tests.rs`).
 
 ## After landing (`drift`)
 

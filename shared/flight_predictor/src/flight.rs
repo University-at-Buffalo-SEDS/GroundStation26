@@ -1273,3 +1273,103 @@ pub fn coast_to_apogee(
     }
     (p, v, t)
 }
+
+/// The propellant on board at motor time `tb` (s from ignition), by the flight model's rule
+/// ([`fly_traced`]): the physics motor's own curve, else the impulse fraction burnt with the
+/// residual left at burnout.
+pub fn prop_on_board(cfg: &Config, motor: &Motor, tb: f64) -> f64 {
+    if motor.prop_curve.is_empty() {
+        let resid = motor.prop_kg * cfg.motor.residual_fraction;
+        resid + (motor.prop_kg - resid) * (1.0 - motor.burnt_fraction(tb))
+    } else {
+        motor.prop_left(tb)
+    }
+}
+
+/// A measured in-flight state for [`ascend`]: position (east, north, up from the site, m),
+/// velocity (m/s) and the motor time (s from ignition; past the burn once burnt out).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AscentState {
+    pub pos: V3,
+    pub vel: V3,
+    pub tb: f64,
+}
+
+/// The ascent from a measured state (the in-flight predictor, inflight.rs): the rest of the
+/// burn on `motor` (thrust times `thrust_factor`, along the air-relative velocity, or the rail
+/// direction while slower than 5 m/s), then the coast, until the climb ends or `max_s` passes.
+/// The mass is the flight model's (dry plus the propellant on board, [`prop_on_board`]);
+/// `cd_scale` multiplies the drag (the band's drag input). With the motor burnt out this is
+/// [`coast_to_apogee`] with the burnout mass. Returns the state reached and the time flown.
+#[allow(clippy::too_many_arguments)]
+pub fn ascend(
+    cfg: &Config,
+    env: &Environment,
+    motor: &Motor,
+    thrust_factor: f64,
+    cd_scale: f64,
+    start: AscentState,
+    dt: f64,
+    max_s: f64,
+) -> (AscentState, f64) {
+    let aero = Aero::new(&cfg.vehicle, &cfg.aero, motor.exit_d);
+    let lau = &cfg.launch;
+    let (tilt, az) = (lau.tilt_deg.to_radians(), lau.azimuth_deg.to_radians());
+    let rail_dir = [tilt.sin() * az.sin(), tilt.sin() * az.cos(), tilt.cos()];
+    let burn_s = motor.burn_s();
+    let (mut p, mut v, mut tb, mut t) = (start.pos, start.vel, start.tb, 0.0);
+    while t < max_s {
+        let h = p[2];
+        let (_, p_air, rho, a_snd, mu) =
+            atmosphere(env.site_msl_m + h.max(0.0), env.temp_offset_k, env.p_sl_pa);
+        let thrust = if tb < burn_s {
+            motor.thrust_at(tb, p_air) * thrust_factor
+        } else {
+            0.0
+        };
+        if v[2] <= 0.0 && thrust <= 0.0 {
+            break;
+        }
+        let mass = cfg.vehicle.dry_mass_kg + prop_on_board(cfg, motor, tb.min(burn_s));
+        let g = gravity(env.site_lat_deg, env.site_msl_m + h);
+        let (we, wn) = env.wind.at(h);
+        let vair = [v[0] - we, v[1] - wn, v[2]];
+        let vmag = norm(vair);
+        let cd = cd_scale
+            * aero.cd(
+                vmag / a_snd,
+                rho * vmag.max(0.1) * aero.l / mu,
+                thrust > 0.0,
+            );
+        let k = 0.5 * rho * vmag * aero.aref * cd / mass;
+        let dir = if vmag > 5.0 { unit(vair) } else { rail_dir };
+        let f = thrust / mass;
+        for i in 0..3 {
+            v[i] += (f * dir[i] - k * vair[i] - if i == 2 { g } else { 0.0 }) * dt;
+            p[i] += v[i] * dt;
+        }
+        t += dt;
+        tb += dt;
+    }
+    (AscentState { pos: p, vel: v, tb }, t)
+}
+
+/// The motor time (s from ignition) at which the thrust first lifts the vehicle off the rail
+/// (thrust above the weight along the rail plus its friction), as [`fly_traced`] decides it;
+/// 0 when it never does.
+pub fn liftoff_motor_time(cfg: &Config, env: &Environment, motor: &Motor) -> f64 {
+    let lau = &cfg.launch;
+    let tilt = lau.tilt_deg.to_radians();
+    let g = gravity(env.site_lat_deg, env.site_msl_m);
+    let need = g * (tilt.cos() + lau.rail_friction * tilt.sin());
+    let (_, p_air, ..) = atmosphere(env.site_msl_m, env.temp_offset_k, env.p_sl_pa);
+    let mut tb = 0.0;
+    while tb < motor.burn_s() {
+        let mass = cfg.vehicle.dry_mass_kg + prop_on_board(cfg, motor, tb);
+        if motor.thrust_at(tb, p_air) > mass * need {
+            return tb;
+        }
+        tb += 0.001;
+    }
+    0.0
+}
