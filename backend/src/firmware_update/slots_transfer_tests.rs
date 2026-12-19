@@ -65,7 +65,7 @@ fn bind_mock(server: &Arc<Router>, status: SlotStatus) -> Arc<Mutex<MockSlots>> 
                     let data = &p[5..];
                     let total = m.begin.unwrap().0;
                     let last = offset + data.len() == total;
-                    if offset % 32 != 0 || (!last && data.len() % 32 != 0) {
+                    if !offset.is_multiple_of(32) || (!last && !data.len().is_multiple_of(32)) {
                         m.misaligned = true;
                     }
                     if offset != m.bytes.len() {

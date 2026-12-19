@@ -840,7 +840,7 @@ async fn send_plan(
             return Err("firmware update cancelled".to_string());
         }
         chunks += 1;
-        if chunks % GATE_EVERY_CHUNKS == 0 {
+        if chunks.is_multiple_of(GATE_EVERY_CHUNKS) {
             gate::check(&job.gate).await?;
         }
         let end = (offset + chunk_len).min(firmware.len());

@@ -150,7 +150,7 @@ pub(crate) fn bootloader_blocked(bundle: &Bundle, slots: &SlotStatus) -> Option<
     }
 }
 
-fn target_image<'a>(source: &'a Source, slots: &SlotStatus) -> Result<Image, String> {
+fn target_image(source: &Source, slots: &SlotStatus) -> Result<Image, String> {
     let base = slots.target_slot_base.ok_or(
         "the board's running firmware is an unconfirmed trial, so it has no slot to write; \
          wait until it confirms itself (or roll it back) and try again",

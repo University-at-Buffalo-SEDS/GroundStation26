@@ -116,9 +116,8 @@ async fn authorize_firmware_write(
 }
 
 fn refusal_status(err: &str) -> StatusCode {
-    if err.contains("already active") {
-        StatusCode::CONFLICT
-    } else if err.contains("refused:") || err.contains("stopped before") {
+    if err.contains("already active") || err.contains("refused:") || err.contains("stopped before")
+    {
         StatusCode::CONFLICT
     } else if err.contains("not present") {
         StatusCode::SERVICE_UNAVAILABLE
