@@ -6,9 +6,13 @@
 //! turbocharge, cold flow, an automatic abort being recorded, shutdown), and
 //! besides that any launch clock (T+ included), a Valve Board fill/launch
 //! sequence (also when its last report is no longer current), and every
-//! flight state other than Startup and Idle. The check runs at admission and
-//! again during the transfer; a refusal mid-transfer stops it before FINISH.
-//! It never sends anything.
+//! flight state other than Startup and Idle. The boards' own reports count
+//! too: an FC phase past Idle, AB/VB still latched in Launch, a board that
+//! reports Abort, and a Valve Board that is in the address book but has not
+//! reported its sequence state since the station started. The check runs at
+//! admission, before BEGIN, before every chunk and before FINISH; a refusal
+//! mid-transfer stops it before the next chunk. It only reads; it never sends
+//! anything.
 use crate::state::AppState;
 use crate::types::FlightState;
 use std::sync::Arc;
@@ -16,6 +20,15 @@ use std::sync::atomic::Ordering;
 
 /// Why OTA is refused right now, if it is.
 pub(crate) fn ota_refusal(state: &AppState) -> Option<String> {
+    let valve_board_listed = state.topology_router.get().is_some_and(|router| {
+        router
+            .resolve_hostname(crate::types::Board::ValveBoard.sender_id())
+            .is_some()
+    });
+    ota_refusal_with(state, valve_board_listed)
+}
+
+fn ota_refusal_with(state: &AppState, valve_board_listed: bool) -> Option<String> {
     let flight = state.local_flight_state_snapshot();
     if !matches!(flight, FlightState::Startup | FlightState::Idle) {
         return Some(format!(
@@ -28,11 +41,36 @@ pub(crate) fn ota_refusal(state: &AppState) -> Option<String> {
     if state.launch_sequence_command_pending.load(Ordering::SeqCst) {
         return Some(crate::launch_mode_gate::LAUNCH_PENDING.into());
     }
+    // The boards' own reports (the readers of the HITL reset block).
+    if let Some(fc) = state.fc_phase.snapshot().map(|seen| seen.phase)
+        && !matches!(fc, FlightState::Startup | FlightState::Idle)
+    {
+        return Some(format!(
+            "the FC reports {}; firmware updates run only while it is in Startup or Idle",
+            crate::mission_phase::detailed_label(fc)
+        ));
+    }
+    let latched = crate::board_recovery::latched_launch_boards(state);
+    if !latched.is_empty() {
+        return Some(format!("{} still report Launch", latched.join(" and ")));
+    }
+    if state.board_abort.masks().0 != 0 {
+        return Some(
+            crate::board_abort::blocked_message(state)
+                .unwrap_or_else(|| "a board reports Abort".into()),
+        );
+    }
     match state.operator_queue.fill_launch_activity() {
         Some(true) => return Some("a fill/launch sequence is active".into()),
         None if state.operator_queue.fill_launch_last_reported_active() => {
             return Some(
                 "the fill/launch sequence state is unknown (the last Valve Board report said a sequence was active)"
+                    .into(),
+            );
+        }
+        None if valve_board_listed && !state.operator_queue.fill_launch_ever_reported() => {
+            return Some(
+                "the fill/launch sequence state is unknown (the Valve Board has not reported it since the station started)"
                     .into(),
             );
         }
@@ -50,14 +88,20 @@ pub(crate) fn for_state(state: Arc<AppState>) -> OtaGate {
 
 /// Runs the gate off the async workers (the GSE check may wait briefly).
 pub(crate) async fn check(gate: &OtaGate) -> Result<(), String> {
-    let gate = gate.clone();
-    match tokio::task::spawn_blocking(move || gate()).await {
-        Ok(None) => Ok(()),
-        Ok(Some(reason)) => Err(format!(
+    match refusal(gate).await {
+        None => Ok(()),
+        Some(reason) => Err(format!(
             "stopped before the board committed anything: {reason}"
         )),
-        Err(_) => Err("the OTA safety check failed; stopped".into()),
     }
+}
+
+/// The gate's reason, run off the async workers; a failed check refuses.
+pub(crate) async fn refusal(gate: &OtaGate) -> Option<String> {
+    let gate = gate.clone();
+    tokio::task::spawn_blocking(move || gate())
+        .await
+        .unwrap_or_else(|_| Some("the OTA safety check failed".into()))
 }
 
 #[cfg(test)]
@@ -102,5 +146,64 @@ mod tests {
         assert!(check(&gate).await.is_ok());
         *state.state.lock().unwrap() = FlightState::Armed;
         assert!(check(&gate).await.unwrap_err().contains("Armed"));
+    }
+
+    async fn idle_state() -> Arc<AppState> {
+        let state = crate::state::tests::test_app_state().await;
+        *state.state.lock().unwrap() = FlightState::Idle;
+        assert_eq!(ota_refusal_with(&state, false), None);
+        state
+    }
+
+    #[tokio::test]
+    async fn the_boards_own_reports_refuse_too() {
+        let state = idle_state().await;
+        crate::fc_phase::observe(
+            &state,
+            FlightState::Armed as u8,
+            crate::fc_phase::Source::FcFlightState,
+            1,
+        );
+        assert!(ota_refusal(&state).unwrap().contains("FC reports"));
+        let state = idle_state().await;
+        crate::fc_phase::observe(
+            &state,
+            FlightState::Idle as u8,
+            crate::fc_phase::Source::FcFlightState,
+            1,
+        );
+        assert_eq!(ota_refusal(&state), None);
+
+        let state = idle_state().await;
+        crate::board_recovery::observe_board_state_for_test(
+            &state,
+            crate::types::Board::ValveBoard,
+            FlightState::Launch as u8,
+        );
+        assert!(ota_refusal(&state).unwrap().contains("still report Launch"));
+
+        let state = idle_state().await;
+        state.board_abort.observe_abort(
+            crate::types::Board::ValveBoard,
+            std::time::Instant::now(),
+            1234,
+        );
+        assert_ne!(state.board_abort.masks().0, 0);
+        assert!(ota_refusal(&state).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_listed_valve_board_that_never_reported_is_unknown() {
+        let state = idle_state().await;
+        let reason = ota_refusal_with(&state, true).expect("refused");
+        assert!(reason.contains("has not reported"), "{reason}");
+        state
+            .operator_queue
+            .expire_inactive_fill_launch_report_for_test();
+        assert_eq!(ota_refusal_with(&state, true), None);
+        state
+            .operator_queue
+            .expire_active_fill_launch_report_for_test();
+        assert!(ota_refusal_with(&state, true).unwrap().contains("unknown"));
     }
 }

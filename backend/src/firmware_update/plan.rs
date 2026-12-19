@@ -226,6 +226,12 @@ pub(crate) fn plan(
         UpdateKind::Auto => {
             let skip = match bundle {
                 None => None,
+                // Only a package names its board; a raw bundle's bootloader
+                // goes only when asked for by name.
+                Some(_) if !matches!(source, Source::Package(_)) => Some(
+                    "a raw bundle names no board; ask for the bootloader or full kind explicitly"
+                        .to_string(),
+                ),
                 Some(b) => bootloader_blocked(b, slots).or_else(|| {
                     (slots.bootloader_copies == 0 && !accept_single_copy_risk).then(|| {
                         format!(

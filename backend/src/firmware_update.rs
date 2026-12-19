@@ -35,8 +35,6 @@ const OTA_OP_ABORT: u8 = 0x04;
 const OTA_OP_STATUS: u8 = 0x05;
 /// Slot receivers (32-byte answers) take chunks in multiples of this.
 const SLOTS_CHUNK_ALIGN: usize = 32;
-/// The station re-checks the OTA gate after this many chunks.
-const GATE_EVERY_CHUNKS: usize = 64;
 const OTA_RESPONSE_FLAG: u8 = 0x80;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -517,18 +515,30 @@ pub(crate) async fn probe_receiver(
             board.sender_id()
         ));
     }
-    gate::check(&gate).await?;
+    if let Some(reason) = gate::refusal(&gate).await {
+        return Err(format!("probe refused: {reason}"));
+    }
     let lease = MANAGER.begin_probe()?;
+    let probing = ProbeGuard;
     let task = tokio::spawn(run_owned_transfer(lease, async move {
-        let result = probe_inner(&router, board).await;
-        MANAGER.end_probe();
-        result
+        // Cleared on every exit, a panic included.
+        let _probing = probing;
+        probe_inner(&router, board).await
     }));
     let receiver = task
         .await
-        .map_err(|_| "the receiver probe stopped unexpectedly".to_string())??;
+        .map_err(|_| "probe failed: the receiver probe stopped unexpectedly".to_string())?
+        .map_err(|error| format!("probe failed: {error}"))?;
     remember_receiver(board, &receiver);
     Ok((receiver, now_ms()))
+}
+
+/// Ends a probe's exclusion when dropped.
+struct ProbeGuard;
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        MANAGER.end_probe();
+    }
 }
 
 async fn probe_inner(router: &Arc<Router>, board: Board) -> Result<Receiver, String> {
@@ -827,7 +837,6 @@ async fn send_plan(
     );
 
     let mut offset = 0_usize;
-    let mut chunks = 0_usize;
     while offset < firmware.len() {
         if job.cancel.load(Ordering::Relaxed) {
             MANAGER.update(
@@ -839,10 +848,9 @@ async fn send_plan(
             );
             return Err("firmware update cancelled".to_string());
         }
-        chunks += 1;
-        if chunks.is_multiple_of(GATE_EVERY_CHUNKS) {
-            gate::check(&job.gate).await?;
-        }
+        // Before every chunk: a sequence, launch or phase change stops the
+        // transfer before one more flash write (a held GSE lock refuses too).
+        gate::check(&job.gate).await?;
         let end = (offset + chunk_len).min(firmware.len());
         let mut chunk = Vec::with_capacity(5 + end - offset);
         chunk.push(OTA_OP_CHUNK);
@@ -1133,6 +1141,8 @@ pub fn parse_board_target(raw: &str) -> Option<Board> {
     }
 }
 
+#[cfg(test)]
+mod gate_transfer_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

@@ -125,3 +125,20 @@ pub(crate) fn slots(copies: u8, bootloader_version: u32, target: Option<u32>) ->
         bootloader_on_trial: false,
     }
 }
+
+/// A LaunchCore delta with a valid header and made-up records.
+pub(crate) fn delta(records_len: usize) -> Vec<u8> {
+    const HEADER: usize = 100;
+    let mut d = vec![0_u8; HEADER];
+    put(&mut d, 0, super::package::DELTA_MAGIC);
+    d[4..6].copy_from_slice(&1_u16.to_le_bytes());
+    d[6..8].copy_from_slice(&(HEADER as u16).to_le_bytes());
+    put(&mut d, 8, (HEADER + records_len) as u32);
+    put(&mut d, 12, 2048);
+    put(&mut d, 24, 1);
+    put(&mut d, 28, HEADER as u32);
+    let crc = crc32fast::hash(&d[..96]);
+    put(&mut d, 96, crc);
+    d.extend((0..records_len).map(|i| (i * 7) as u8));
+    d
+}

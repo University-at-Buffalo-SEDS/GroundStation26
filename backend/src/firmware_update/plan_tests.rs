@@ -422,3 +422,40 @@ fn availability_follows_the_boards_answer_and_the_file() {
         ["unavailable"; 3]
     );
 }
+
+#[test]
+fn auto_never_sends_a_bootloader_from_a_file_that_names_no_board() {
+    let board = rx(slots(2, 5, Some(SLOT_A)));
+    let app = super::package::Image::parse(image(SLOT_A, [1, 2, 3], 300)).unwrap();
+    let combined = Bundle::parse(bundle(6, true, 1000))
+        .unwrap()
+        .with_app(Some(&app))
+        .unwrap();
+    let raw = Source::parse(combined.bytes).unwrap();
+    let auto = plan(VB, &raw, UpdateKind::Auto, &board, true).unwrap();
+    assert_eq!(auto.kind, UpdateKind::Firmware);
+    assert!(auto.notes[0].contains("names no board"), "{:?}", auto.notes);
+    // Asked for by name, it goes.
+    assert_eq!(
+        plan(VB, &raw, UpdateKind::Full, &board, false)
+            .unwrap()
+            .kind,
+        UpdateKind::Full
+    );
+    assert_eq!(
+        plan(VB, &raw, UpdateKind::Bootloader, &board, false)
+            .unwrap()
+            .kind,
+        UpdateKind::Bootloader
+    );
+    let bootloader_only = Source::parse(bundle(6, true, 1000)).unwrap();
+    let err = plan(VB, &bootloader_only, UpdateKind::Auto, &board, true).unwrap_err();
+    assert!(err.contains("names no board"), "{err}");
+    // The same bootloader from a package naming this board goes with auto.
+    assert_eq!(
+        plan(VB, &two_copy_package(6), UpdateKind::Auto, &board, false)
+            .unwrap()
+            .kind,
+        UpdateKind::Full
+    );
+}

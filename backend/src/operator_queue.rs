@@ -68,6 +68,10 @@ impl Control {
     }
     /// What the last Valve Board report said, however old: true when it named
     /// an active fill/launch sequence (also after the report went stale).
+    /// Whether the Valve Board has reported its fill/launch state at all.
+    pub(crate) fn fill_launch_ever_reported(&self) -> bool {
+        self.fill_launch_lease.load(Ordering::Acquire) != 0
+    }
     pub(crate) fn fill_launch_last_reported_active(&self) -> bool {
         self.fill_launch_lease.load(Ordering::Acquire) & 1 != 0
     }
@@ -75,6 +79,11 @@ impl Control {
     #[cfg(test)]
     pub(crate) fn expire_active_fill_launch_report_for_test(&self) {
         self.fill_launch_lease.store(1, Ordering::Release);
+    }
+    /// An old report that said no sequence was active (tests).
+    #[cfg(test)]
+    pub(crate) fn expire_inactive_fill_launch_report_for_test(&self) {
+        self.fill_launch_lease.store(2, Ordering::Release);
     }
     pub(crate) fn observe_fill_launch_active(
         &self,

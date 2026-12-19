@@ -332,3 +332,44 @@ pub(super) async fn cancel_firmware_update(
         Err(err) => (StatusCode::CONFLICT, err).into_response(),
     }
 }
+
+#[cfg(test)]
+mod firmware_route_status_tests {
+    use super::*;
+
+    #[test]
+    fn probe_and_update_refusals_map_to_their_status_codes() {
+        for (err, code) in [
+            (
+                "probe refused: a GSE sequence is running",
+                StatusCode::CONFLICT,
+            ),
+            (
+                "probe failed: a board receiver probe is already active",
+                StatusCode::CONFLICT,
+            ),
+            (
+                "probe failed: firmware update 3 for VB is already active",
+                StatusCode::CONFLICT,
+            ),
+            (
+                "probe failed: timed out waiting for OTA response from VB",
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                "Valve Board (VB) is not present in the SEDSnet address book",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                "firmware update refused: the launch clock is running",
+                StatusCode::CONFLICT,
+            ),
+            (
+                "the package is for H7-Prototype, not Valve Board",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(refusal_status(err), code, "{err}");
+        }
+    }
+}

@@ -6,14 +6,15 @@ use super::*;
 use sedsnet::router::P2pStreamEvent;
 
 #[derive(Default)]
-struct MockSlots {
-    status: Option<SlotStatus>,
-    statuses: usize,
-    begin: Option<(usize, u8)>,
-    bytes: Vec<u8>,
-    misaligned: bool,
-    finished: bool,
-    aborted: bool,
+pub(super) struct MockSlots {
+    pub(super) ops: Vec<u8>,
+    pub(super) status: Option<SlotStatus>,
+    pub(super) statuses: usize,
+    pub(super) begin: Option<(usize, u8)>,
+    pub(super) bytes: Vec<u8>,
+    pub(super) misaligned: bool,
+    pub(super) finished: bool,
+    pub(super) aborted: bool,
 }
 
 fn reply(op: u8, status: u8, expected: usize, s: &SlotStatus) -> [u8; 32] {
@@ -47,6 +48,7 @@ fn bind_mock(server: &Arc<Router>, status: SlotStatus) -> Arc<Mutex<MockSlots>> 
             let p = event.payload;
             let mut m = state.lock().unwrap();
             let s = m.status.unwrap();
+            m.ops.push(p[0]);
             let code = match p[0] {
                 OTA_OP_STATUS => {
                     m.statuses += 1;
@@ -93,7 +95,7 @@ fn bind_mock(server: &Arc<Router>, status: SlotStatus) -> Arc<Mutex<MockSlots>> 
     mock
 }
 
-async fn run_job(
+pub(super) async fn run_job(
     status: SlotStatus,
     upload: Vec<u8>,
     kind: UpdateKind,
@@ -121,7 +123,7 @@ async fn run_job(
     (MANAGER.get(id).unwrap(), mock)
 }
 
-fn h7_style_package(bootloader_ram_linked: bool) -> Vec<u8> {
+pub(super) fn h7_style_package(bootloader_ram_linked: bool) -> Vec<u8> {
     package(
         "ValveBoard26",
         &[
@@ -249,34 +251,6 @@ async fn the_ota_gate_refuses_before_and_stops_during_a_transfer() {
     assert_eq!(status.phase, FirmwareUpdatePhase::Refused);
     assert!(status.message.contains("GSE sequence"));
     assert_eq!(mock.lock().unwrap().statuses, 0, "nothing is sent at all");
-
-    // Opens for admission and the start, then a sequence begins mid-transfer.
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = calls.clone();
-    let closing: OtaGate = Arc::new(move || {
-        (counter.fetch_add(1, Ordering::SeqCst) >= 2).then(|| "the launch clock is running".into())
-    });
-    let big = package(
-        "VB",
-        &[("A", image(SLOT_A, [1, 0, 0], 96 * GATE_EVERY_CHUNKS * 2))],
-        None,
-    );
-    let (status, mock) = run_job(
-        slots(2, 5, Some(SLOT_A)),
-        big,
-        UpdateKind::Firmware,
-        false,
-        closing,
-    )
-    .await;
-    assert_eq!(status.phase, FirmwareUpdatePhase::Failed);
-    assert!(
-        status.message.contains("launch clock"),
-        "{}",
-        status.message
-    );
-    let m = mock.lock().unwrap();
-    assert!(m.begin.is_some() && m.aborted && !m.finished);
 }
 
 #[tokio::test]
