@@ -110,6 +110,12 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
   is rejected by the station (`reviewed_by: "station"`). Fires recorded in
   HITL mode on real hardware are test fires (`simulated: false`); only
   simulated firmware or the flight sim make a record simulated.
+  `capture_id` names the recording the fire came from only while that
+  recording is on the station (it downloads from `/api/recordings/{id}/...`);
+  `capture_missing` is `false` then, and `true` with `capture_id: null` when
+  that recording was deleted: the fire stays listed with its own curves
+  (`/api/fire_archive/{id}/thrust`) and figures, and no client offers a
+  download that cannot work. A fire that never had a recording has neither.
 - `POST /api/fire_archive/{id}/review` `{status: "accepted"|"rejected"|
   "pending", reason}`: the accept/reject action. Settings permission (an
   administrator; `fire_review` in `/api/station/settings/access`), no

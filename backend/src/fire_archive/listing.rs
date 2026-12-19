@@ -157,3 +157,35 @@ pub(crate) fn list(data: &Path, include_no_burn: bool) -> Vec<FireRecord> {
     out.sort_by_key(|r| rank(&r.review.status));
     out
 }
+
+/// Whether the recording a fire came from is still on the station (a plain
+/// file at its id's place under the data directory). An id that does not
+/// parse is no recording.
+pub(crate) fn capture_exists(data: &Path, capture_id: &str) -> bool {
+    crate::recording_store::RecordingId::parse(capture_id).is_some_and(|id| {
+        std::fs::symlink_metadata(data.join(id.relative_path()))
+            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    })
+}
+
+/// The records as `GET /api/fire_archive` serves them: a fire whose
+/// recording was deleted (or never kept) keeps its own curves and figures,
+/// but names no recording (`capture_id` null, `capture_missing` true), so no
+/// client offers a download that cannot work. `capture_missing` is false
+/// when the recording is there and absent when the fire never had one.
+pub(crate) fn served(data: &Path, include_no_burn: bool) -> Vec<serde_json::Value> {
+    list(data, include_no_burn)
+        .into_iter()
+        .map(|r| {
+            let missing = r.capture_id.as_deref().map(|c| !capture_exists(data, c));
+            let mut v = serde_json::to_value(&r).unwrap_or_default();
+            if let Some(missing) = missing {
+                if missing {
+                    v["capture_id"] = serde_json::Value::Null;
+                }
+                v["capture_missing"] = serde_json::Value::Bool(missing);
+            }
+            v
+        })
+        .collect()
+}

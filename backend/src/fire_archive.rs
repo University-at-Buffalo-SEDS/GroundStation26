@@ -1189,11 +1189,12 @@ async fn get_list(
     let data = data_dir(&state);
     let fires = tokio::task::spawn_blocking(move || {
         // Each record with its small thrust chart (`recording_preview`, cached).
-        listing::list(&data, include_no_burn)
+        listing::served(&data, include_no_burn)
             .into_iter()
-            .map(|r| {
-                let mut row = serde_json::to_value(&r).unwrap_or_default();
-                row["preview"] = crate::recording_preview::fire(&archive_dir(&data).join(&r.id));
+            .map(|mut row| {
+                if let Some(id) = row["id"].as_str().map(str::to_owned) {
+                    row["preview"] = crate::recording_preview::fire(&archive_dir(&data).join(&id));
+                }
                 row
             })
             .collect::<Vec<serde_json::Value>>()

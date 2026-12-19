@@ -185,3 +185,70 @@ async fn the_route_hides_no_burn_records_unless_asked() {
         ["2031-06-01_010101_hitl", "2031-06-02_010101_hitl"]
     );
 }
+
+/// msg393: a station listed fires whose recordings were gone, so their
+/// download failed. A listed recording must be downloadable: a fire whose
+/// recording is gone stays listed with its own curves but names none.
+#[tokio::test]
+async fn a_fire_whose_recording_is_gone_names_no_recording() {
+    let state = http_state().await;
+    let data = data_dir(&state);
+    let kept = "groundstation_recording_2031-07-01_10-00-00_000.db";
+    let gone = "groundstation_recording_2031-07-02_10-00-00_000.db";
+    std::fs::write(data.join(kept), b"recording").unwrap();
+    for (id, capture) in [
+        ("2031-07-01_100000_hitl", Some(kept)),
+        ("2031-07-02_100000_hitl", Some(gone)),
+        ("2031-07-03_100000_hitl", None),
+    ] {
+        let mut r = record(id, Some(3000.0), "pending");
+        r.capture_id = capture.map(str::to_owned);
+        save_record(&data, &r, Some("t_s,thrust_n\n0,0\n1,3000\n2,0\n")).unwrap();
+    }
+    let (status, list) = call(&state, "GET", "/api/fire_archive", Some("viewer-token"), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let fire = |id: &str| {
+        list["fires"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let with = fire("2031-07-01_100000_hitl");
+    assert_eq!(with["capture_id"], kept);
+    assert_eq!(with["capture_missing"], false);
+    let without = fire("2031-07-02_100000_hitl");
+    assert!(without["capture_id"].is_null(), "{without}");
+    assert_eq!(without["capture_missing"], true);
+    assert_eq!(without["impulse_ns"], 3000.0, "the fire's own figures stay");
+    let never = fire("2031-07-03_100000_hitl");
+    assert!(never["capture_id"].is_null());
+    assert!(never.get("capture_missing").is_none());
+    // Every recording the list still names downloads.
+    for f in list["fires"].as_array().unwrap() {
+        if let Some(c) = f["capture_id"].as_str() {
+            let (status, _) = call(
+                &state,
+                "GET",
+                &format!("/api/recordings/{c}/file"),
+                Some("viewer-token"),
+                "",
+            )
+            .await;
+            assert_ne!(status, StatusCode::NOT_FOUND, "{c}");
+        }
+    }
+    // The fire's own thrust curve still reads.
+    let (status, _) = call(
+        &state,
+        "GET",
+        "/api/fire_archive/2031-07-02_100000_hitl/thrust",
+        Some("viewer-token"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!listing::capture_exists(&data, "../etc/passwd"));
+}
