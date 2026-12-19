@@ -1,24 +1,35 @@
-//! Optional telemetry-return validation for the two DAQ load-cell wire formats.
+//! Optional telemetry-return validation for the three DAQ load-cell wire formats.
 //! The caller requires explicit GS_SIM_VALIDATE_TELEMETRY_RETURN; this module
 //! does not select firmware_sim or change any operational clock policy.
 //! Acquisition, publication, derived rows and cadence thresholds stay unchanged.
 use crate::{telemetry_schema, types::Board};
 use sedsnet::{config::DataType, packet::Packet};
 
+/// `DAQ_KG1000_SELECTED` source tag for P5 (CH4-CH5), the only one the
+/// station's rows accept (`kg1000_selected_rows`).
+const KG1000_SELECTED_P5: f32 = 1.0;
+
 fn loadcell_value(ty: DataType, payload: &[u8]) -> Option<f32> {
-    let length = if ty == telemetry_schema::data_type("KG1000") {
-        4
+    // DAQ_KG1000_SELECTED is the P5 form the DAQ publishes by default:
+    // [source tag, P5 volts, chamber psig, chamber V], load cell at offset 4.
+    let (length, offset) = if ty == telemetry_schema::data_type("KG1000") {
+        (4, 0)
     } else if ty == telemetry_schema::data_type("DAQ_LOADCELL_CHAMBER") {
-        12
+        (12, 0)
+    } else if ty == telemetry_schema::data_type("DAQ_KG1000_SELECTED") {
+        (16, 4)
     } else {
         return None;
     };
     if payload.len() != length {
         return None;
     }
+    if offset == 4 && f32::from_le_bytes(payload[..4].try_into().ok()?) != KG1000_SELECTED_P5 {
+        return None;
+    }
     // Production chamber_pressure_rows preserves a finite load-cell value even
     // when the independent pressure/voltage channels are unavailable.
-    let value = f32::from_le_bytes(payload[..4].try_into().ok()?);
+    let value = f32::from_le_bytes(payload[offset..offset + 4].try_into().ok()?);
     value.is_finite().then_some(value)
 }
 
@@ -67,6 +78,7 @@ mod tests {
         for (name, values) in [
             ("KG1000", vec![-0.125]),
             ("DAQ_LOADCELL_CHAMBER", vec![-0.125, 1000.0, 5.0]),
+            ("DAQ_KG1000_SELECTED", vec![1.0, -0.125, 1000.0, 5.0]),
         ] {
             let p = packet(name, &values, 987_654);
             let id = p.packet_id();
@@ -104,6 +116,40 @@ mod tests {
                 .collect();
             assert_eq!(loadcell_value(combined, &bytes), None);
         }
+    }
+
+    #[test]
+    fn p5_selected_packets_need_the_p5_tag_sixteen_bytes_and_a_finite_loadcell() {
+        let selected = telemetry_schema::data_type("DAQ_KG1000_SELECTED");
+        let bytes = |values: [f32; 4]| -> Vec<u8> {
+            values.into_iter().flat_map(f32::to_le_bytes).collect()
+        };
+        assert_eq!(
+            loadcell_value(selected, &bytes([1.0, 0.75, f32::NAN, f32::NAN])),
+            Some(0.75)
+        );
+        for tag in [0.0, 2.0, f32::NAN] {
+            assert_eq!(
+                loadcell_value(selected, &bytes([tag, 0.75, 0.0, 0.0])),
+                None
+            );
+        }
+        assert_eq!(
+            loadcell_value(selected, &bytes([1.0, f32::NAN, 0.0, 0.0])),
+            None
+        );
+        let mut valid = bytes([1.0, 0.75, 0.0, 0.0]);
+        for length in [0, 4, 12, 15] {
+            assert_eq!(loadcell_value(selected, &valid[..length]), None);
+        }
+        valid.push(0);
+        assert_eq!(loadcell_value(selected, &valid), None);
+        let p = packet("DAQ_KG1000_SELECTED", &[1.0, 2.5, 800.0, 4.0], 40);
+        assert_eq!(
+            captured_loadcell(Some(Board::DaqBoard), &p),
+            Some((2.5, 40))
+        );
+        assert_eq!(captured_loadcell(Some(Board::ValveBoard), &p), None);
     }
 
     #[test]

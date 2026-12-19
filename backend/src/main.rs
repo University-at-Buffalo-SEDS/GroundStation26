@@ -2037,11 +2037,18 @@ async fn main() -> anyhow::Result<()> {
             // Incremental discovery propagates additions in both directions.
             // Do not force a full topology refresh before each command: that
             // would hide discovery regressions and waste bandwidth.
+            // The settle is network time (the router's clock), not host wall
+            // time: the Valve Board refuses an operator Pilot open until it has
+            // heard station heartbeats for 1 s of its own time, and the bay runs
+            // the MCUs several times slower than the host.
             let settle_ms = std::env::var("GS_SIM_VALVE_ROUTE_SETTLE_MS")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(500);
-            tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+            let settle_started = ValidationInstant::now();
+            while validation_elapsed_ms(settle_started) < settle_ms {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
 
             let command_type = telemetry_schema::data_type("VALVE_COMMAND");
             /* Exercise the same runtime-schema path as the UI. log_queue uses

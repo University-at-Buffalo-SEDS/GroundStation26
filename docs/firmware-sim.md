@@ -152,6 +152,14 @@ with `retries: 0`). A round's latency also counts only its own writes (the stati
 type, read right after the round is sent, logged as `round packets=`); a later write of the same type is its own
 delivery, and a round write held behind an earlier one stays pending and still counts.
 
+The Valve round trip (`GS_SIM_VALIDATE_VALVE_ROUNDTRIP=1`) waits `GS_SIM_VALVE_ROUTE_SETTLE_MS` (default 500) of
+network time (`validation_elapsed_ms`) after the Valve discovery route appears, before its first Pilot open. The Valve
+Board refuses an operator Pilot open until it has heard station heartbeats for 1 s of its own time, so the boards set
+3000 (1 s link settle, one 1 Hz heartbeat, margin). Measured in wall time, 1000 ms was only about 80-125 ms of bay time
+and the first Pilot open was refused. The DAQ cadence check (`backend/src/sim_daq_cadence.rs`, only inside
+`GS_SIM_VALIDATE_TELEMETRY_RETURN`) counts `KG1000`, `DAQ_LOADCELL_CHAMBER` and `DAQ_KG1000_SELECTED` (P5 tag 1 only,
+load cell at byte 4), the form the DAQ publishes while P5 is the KG1000 input.
+
 ### Station side
 
 * `backend/src/firmware_sim_mode.rs`: the mode flag (`GS_FIRMWARE_SIM`, fixed at start), availability (not on an

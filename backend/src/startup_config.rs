@@ -569,7 +569,7 @@ impl DaqLoadcellCadence {
         Self::parse(raw.as_deref())
     }
 }
-// Both DAQ wire formats are observed only inside the explicit
+// All three DAQ load-cell wire formats are observed only inside the explicit
 // GS_SIM_VALIDATE_TELEMETRY_RETURN block. Packet source time stays original.
 pub(super) fn validation_loadcell_source_timestamp(
     board: Option<Board>,
