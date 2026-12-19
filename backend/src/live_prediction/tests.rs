@@ -214,3 +214,239 @@ fn gps_nav_velocity_and_accuracies_reach_the_fusion_in_east_north_up() {
     assert_eq!(plain.vel_enu_mps, None);
     assert_eq!(plain.h_acc_m, None);
 }
+
+fn row(data_type: &str, t_ms: i64, values: &[f64]) -> TelemetryRow {
+    TelemetryRow {
+        timestamp_ms: t_ms,
+        data_type: data_type.into(),
+        sender_id: "FC".into(),
+        values: values.iter().map(|v| Some(*v as f32)).collect(),
+        over_range: 0,
+        over_range_low: 0,
+    }
+}
+
+fn igt_csv(name: &str) -> Vec<Vec<f64>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../test-data/igt/nominal_10k/IGT")
+        .join(name);
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').map(|v| v.trim().parse().unwrap()).collect())
+        .collect()
+}
+
+/// The committed nominal flight's first 14 s off the pad, fed as the station
+/// receives it (FC GPS, barometer and accelerometer rows), with a path update
+/// every 100 ms: the live apogee and its band come out, every update is kept
+/// and recorded, and nothing operational moves: no command, no flight state,
+/// no mode, no fill target.
+#[tokio::test]
+async fn in_flight_the_live_apogee_comes_from_every_source_and_changes_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    reset();
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let mut state = crate::recording_export::tests::export_state(&root.0, true).await;
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(16);
+    Arc::get_mut(&mut state).unwrap().cmd_tx = cmd_tx;
+    rt().lock().unwrap().dir = Some(root.0.clone());
+    let flight = state.local_flight_state_snapshot();
+    state.set_local_flight_state(FlightState::Ascent);
+    let mut flight_rx = state.state_tx.subscribe();
+    let mode = crate::runtime_mode::current();
+    let epoch = crate::runtime_mode::epoch();
+    let targets_before = serde_json::to_value(&*state.fill_targets.lock().unwrap()).unwrap();
+    // The data on the station clock, ending now (the flight's 8–22 s).
+    let base = now_ms() - 22_000;
+    let mut rows: Vec<(i64, TelemetryRow)> = Vec::new();
+    for r in igt_csv("GPS0.CSV") {
+        rows.push((r[0] as i64, row("GPS_DATA", base + r[0] as i64, &r[1..4])));
+    }
+    for r in igt_csv("BARO0.CSV") {
+        rows.push((
+            r[0] as i64,
+            row("BAROMETER_DATA", base + r[0] as i64, &r[1..4]),
+        ));
+    }
+    for r in igt_csv("IMU0.CSV") {
+        rows.push((r[0] as i64, row("ACCEL_DATA", base + r[0] as i64, &r[1..4])));
+    }
+    rows.retain(|r| (8_000..22_000).contains(&r.0));
+    rows.sort_by_key(|r| r.0);
+    let mut next = 8_100;
+    let mut seen_boost = false;
+    for (t, r) in &rows {
+        crate::los_predict::observe_row(r);
+        observe_row(r);
+        if *t >= next {
+            path_tick(&state);
+            next = t + 100;
+            seen_boost |= rt()
+                .lock()
+                .unwrap()
+                .path
+                .as_ref()
+                .is_some_and(|p| p["apogee"]["basis"] == "boost");
+        }
+    }
+    path_tick(&state);
+    let v = view(&state);
+    let f = &v["in_flight"];
+    let a = &f["apogee"];
+    assert_eq!(a["predicted"], true, "{f}");
+    assert_eq!(f["stale"], false);
+    assert!(f["age_s"].as_f64().unwrap() < STALE_AFTER_S);
+    assert!(seen_boost, "the burn was flown on the motor");
+    assert_eq!(a["basis"], "coast", "{a}");
+    let (apo, lo, hi) = (
+        a["apogee_m_agl"].as_f64().unwrap(),
+        a["band"]["low_m"].as_f64().unwrap(),
+        a["band"]["high_m"].as_f64().unwrap(),
+    );
+    // Two seconds after burnout, near the flight's 3048 m within its band.
+    assert!(lo < apo && apo < hi, "{a}");
+    assert!((apo - 3047.7).abs() < 0.08 * 3047.7, "{apo}");
+    assert_eq!(f["inputs"]["boost"]["liftoff_source"], "accelerometer");
+    assert!(f["inputs"]["state_sigma"]["alt_m"].as_f64().is_some());
+    // About ten updates a second over the 14 s, each kept.
+    let trace = v["apogee_trace"].as_array().unwrap();
+    assert!(trace.len() > 100, "{}", trace.len());
+    assert!(
+        trace
+            .windows(2)
+            .all(|w| w[0]["seq"].as_u64() < w[1]["seq"].as_u64())
+    );
+    // Every update reaches the history, in batches with the path records.
+    let text = std::fs::read_to_string(history_file(&root.0)).unwrap();
+    let mut recorded: usize = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .map(|r| r["output"]["apogee_trace"].as_array().map_or(0, Vec::len))
+        .sum();
+    // Nothing operational moved: no command, no flight state of its own.
+    assert!(cmd_rx.try_recv().is_err(), "the predictor sent a command");
+    assert!(
+        flight_rx.try_recv().is_err(),
+        "the predictor changed the flight state"
+    );
+    // Out of flight the rest is written.
+    state.set_local_flight_state(FlightState::Landed);
+    flush_apogee(&mut rt().lock().unwrap(), now_ms());
+    let text = std::fs::read_to_string(history_file(&root.0)).unwrap();
+    recorded = recorded.max(
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|r| r["output"]["apogee_trace"].as_array().map_or(0, Vec::len))
+            .sum(),
+    );
+    assert_eq!(recorded, trace.len());
+    assert_eq!(crate::runtime_mode::current(), mode);
+    assert_eq!(crate::runtime_mode::epoch(), epoch);
+    assert_eq!(
+        serde_json::to_value(&*state.fill_targets.lock().unwrap()).unwrap(),
+        targets_before
+    );
+    state.set_local_flight_state(flight);
+    reset();
+}
+
+#[test]
+fn a_prediction_goes_stale_when_no_fresh_data_comes() {
+    let path =
+        json!({"created_ms": 10_000, "from": {"t_ms": 9_900}, "apogee": {"apogee_m_agl": 3000.0}});
+    let fresh = aged(&path, 11_000);
+    assert_eq!(fresh["stale"], false);
+    assert_eq!(fresh["age_s"], 1.0);
+    assert_eq!(fresh["data_age_s"], 1.1);
+    assert_eq!(fresh["stale_after_s"], STALE_AFTER_S);
+    let old = aged(&path, 10_000 + (STALE_AFTER_S * 1000.0) as i64 + 100);
+    assert_eq!(old["stale"], true);
+    // The prediction itself is untouched.
+    assert_eq!(old["apogee"], path["apogee"]);
+}
+
+/// Evidence frames, not a check (`--ignored`, with `GS_LIVE_APOGEE_DUMP` set
+/// to a folder outside the repository): the committed nominal IGT flight
+/// replayed through the station from the pad to after apogee, the status at
+/// moments of the boost and coast, after apogee, and the convergence the
+/// flight review computes from the history it wrote.
+#[tokio::test]
+#[ignore]
+async fn dump_live_apogee_frames() {
+    let Ok(out) = std::env::var("GS_LIVE_APOGEE_DUMP") else {
+        return;
+    };
+    let out = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    reset();
+    let (root, state) = station().await;
+    rt().lock().unwrap().dir = Some(root.0.clone());
+    state.set_local_flight_state(FlightState::Ascent);
+    let base = now_ms() - 60_000;
+    let mut rows: Vec<(i64, TelemetryRow)> = Vec::new();
+    for (file, ty) in [
+        ("GPS0.CSV", "GPS_DATA"),
+        ("BARO0.CSV", "BAROMETER_DATA"),
+        ("IMU0.CSV", "ACCEL_DATA"),
+    ] {
+        for r in igt_csv(file) {
+            rows.push((r[0] as i64, row(ty, base + r[0] as i64, &r[1..4])));
+        }
+    }
+    rows.retain(|r| (8_000..50_000).contains(&r.0));
+    rows.sort_by_key(|r| r.0);
+    let frames = [
+        (11_000, "boost-early"),
+        (14_000, "boost-mid"),
+        (18_500, "boost-late"),
+        (24_000, "coast"),
+        (33_000, "near-apogee"),
+        (44_000, "measured"),
+    ];
+    let mut next = 8_100;
+    let mut k = 0;
+    for (t, r) in &rows {
+        if *t >= 37_779 && state.local_flight_state_snapshot() == FlightState::Ascent {
+            state.set_local_flight_state(FlightState::Descent);
+        }
+        crate::los_predict::observe_row(r);
+        observe_row(r);
+        if *t >= next {
+            path_tick(&state);
+            next = t + 100;
+        }
+        if k < frames.len() && *t >= frames[k].0 {
+            let v = view(&state);
+            std::fs::write(
+                out.join(format!("status-{}.json", frames[k].1)),
+                v.to_string(),
+            )
+            .unwrap();
+            k += 1;
+        }
+    }
+    state.set_local_flight_state(FlightState::Landed);
+    flush_apogee(&mut rt().lock().unwrap(), now_ms());
+    let records: Vec<Value> = std::fs::read_to_string(history_file(&root.0))
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let liftoff = rt().lock().unwrap().boost.liftoff_ms();
+    let c = crate::flight_review::accuracy::convergence(
+        &records,
+        Some(3047.7),
+        "IGT nominal_10k summary",
+        liftoff,
+        "liftoff",
+    );
+    std::fs::write(
+        out.join("convergence.json"),
+        serde_json::to_string(&c).unwrap(),
+    )
+    .unwrap();
+    reset();
+}

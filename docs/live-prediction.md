@@ -29,13 +29,56 @@ carries the nominal `trajectory` (side profile and map) and the 95 %
 |---|---|---|
 | `pre_fill_targets` | Startup .. NitrogenFill; re-run when its inputs change (at most every 30 s) and every 15 min | the planner's target apogee, nominal supercharge (the pressure target), tank temperature, weather, vehicle and the planner's motor (the physics motor with its learned residual when the planner flies it, else the scaling fit) |
 | `post_fill_estimate` | a loaded fill (> 0.2 kg) from NitrogenFill on, before Launch; re-run when the fill moves 0.05 kg or the tank pressure 10 psi (at most every 10 s) | the station's calibrated fill mass (`latest_fill_mass_kg`), the tank pressure telemetry (`OX_TANK_PRESSURE`, else the nominal supercharge), the rest as above |
-| `in_flight` | each rocket GPS fix in flight | the fused state (barometer and GPS) at the newest fix, the horizontal velocity from the fixes 1–4 s apart; the phase from the FC (drogue/main); the weather with the flight-track winds and the gated barometer |
+| `in_flight` | every fresh rocket sample in flight (GPS fix, barometer, accelerometer), at most every 100 ms | the fused state (barometer and GPS) at its newest sample, the horizontal velocity from the fixes 1–4 s apart; in the burn the predicted motor scaled by the measured acceleration; the phase from the FC (drogue/main); the weather with the flight-track winds and the gated barometer. Gives the path ahead and the live apogee with its band ("Live apogee") |
 | `post_landing` | Landed / Recovery, every 5 s | the newest rocket fix, the loss-of-signal staleness threshold, the loss-of-signal predicted landing, the surface wind |
 
-In flight the path predictor is woken per fix and coalesced: a fix arriving
-during a computation leaves one wake-up, so the next run starts from the
-newest fix and nothing queues. A new flight (back to a pre-fill state) clears
-the last path and landing area.
+In flight the path predictor is woken by every rocket GPS fix, barometer and
+accelerometer sample (`FC` or `RF`) and coalesced: a sample arriving during a
+computation, or in the 100 ms gap after it (`MIN_UPDATE_GAP`), leaves one
+wake-up, so the next run starts from the newest data and nothing queues. A new
+flight (back to a pre-fill state) clears the last path, landing area and live
+apogee.
+
+## Live apogee
+
+Each in-flight update also gives the predicted maximum altitude with its 90 %
+band (flight-predictor.md, "The burn and the live apogee"), in
+`in_flight.apogee`: `apogee_m_agl`, `band` (`confidence`, `low_m`, `high_m`,
+`sigma_m`, `contributors`: altitude now, climb rate now, drag, and in the burn
+the thrust), `basis` (`boost` while the motor burns, `coast`, `measured` once
+the climb has ended: the highest altitude reached), `apogee_t_ms`,
+`time_to_apogee_s`, `motor` (the motor the burn flies), `back_pressure` (the
+thrust's exhaust back-pressure correction with altitude in words, e.g. "nozzle
+exit 39 cm² (motor model), pad 91.1 kPa"; null: no exit area known, the curve
+flies unchanged), `boost`, `from_t_ms`.
+It converges to the measured apogee: the climb left shrinks, and no prediction
+is below the highest altitude measured.
+
+- **Sources.** The rocket GPS fixes and the barometer through the fusion (the
+  barometer gated as before); the accelerometer (`ACCEL_DATA` from the FC or
+  RF board, `motor_prediction::ROCKET_ACCEL_TYPES`) for liftoff and the
+  measured thrust; nothing else. No board is asked for anything: only rows the
+  station already receives are read.
+- **The burn.** The motor is the motor prediction's motor for the loaded fill
+  (`motor_prediction::thrust_upload_basis`), else the vehicle model's.
+  `set_refined_motor(motor, label)` is the hook for a refined motor model: the
+  burn flies it from the next update (and from the start of the next flight).
+- **Staleness.** The view adds `age_s` (since the newest prediction, station
+  clock), `data_age_s` (of the data it started from), `stale_after_s` (3 s)
+  and `stale` (older than that: no fresh rocket data, or the predictor
+  stopped). The UI shows a stale prediction as stale.
+- **Recorded.** Every update's compact entry (`seq`, `created_ms`,
+  `from_t_ms`, `apogee_m_agl`, `low_m`, `high_m`, `basis`) is kept in the
+  view's `apogee_trace` (this flight, the newest 1200) and written to the
+  history in batches: each in-flight record (the first update and every 20th)
+  carries `output.apogee` and `output.apogee_trace` (the entries since the last
+  record); out of flight the rest goes in one record with
+  `output.trace_only: true`. The flight review's `apogee_convergence` reads
+  them (docs/apogee-planner.md section 10).
+- **Advisory.** Like the rest of this module: it never changes a mode, an
+  output, a setting, a fill target or a command, and it is no input to launch,
+  ABORT, deployment, valve or link-loss logic (a test replays a flight through
+  it with the command channel and the flight state watched).
 
 ## Provider burn
 
@@ -321,7 +364,10 @@ Each run is a record in `<data>/live_prediction/history.jsonl` (bounded):
 `id`, `stage`, `seq` (in flight), `created_ms`, `flight_id` (the active
 recording file), `model_version`, `model_source`, `predicted`, `label`,
 `inputs` (the predictor's `Inputs`, with `sources` and `weather_detail`; in
-flight `sample`, `altitude`, `rocket_barometer`, `weather`, `weather_detail`),
+flight `sample`, `altitude`, `rocket_barometer`, `weather`, `weather_detail`,
+`state_sigma`, `boost` (the burn tracker: `liftoff_ms`, `liftoff_source`
+(`accelerometer` or `climb_rate`), `accel_samples`, `accel_last_ms`, `axis`,
+`thrust_factor`, `thrust_updates`)),
 `collected` (ground stages: `fill_kg`, `fill_source`, `tank_pressure_psi`,
 `tank_pressure_age_s`, `tank_temp_c`, `tank_temp_source`, `dry_mass_kg`,
 `wet_mass_kg`, `motor_model`, `vehicle`, `model_version`, `model_source`,
@@ -345,7 +391,7 @@ flight may have been dropped (the review then says there is no matching history)
 
 | Route | Who | |
 |---|---|---|
-| `GET /api/live_prediction` | view | status: `label`, `predicted`, `advisory`, `display_unit` (the planner's altitude unit, `ft` or `m`; values stay metres), `layers` (`landing_area`, `predicted_path`), `stage_now`, `flight_state`, `targets` and `estimate` (the newest records), `in_flight` (`seq`, `created_ms`, `compute_us`, `from` (the sample), `prediction` (path and events, flight-predictor.md "In flight"), `actual_apogee_m_agl` (the FC's maximum once observed: the actual wins, the prediction is a comparison), `altitude` (the fusion's `Altitude`: `gps_msl_m`, `baro_msl_m`, `fused_msl_m`, `vu_mps`, `bias_m`, `mach`, `baro_rejected`, `disagree`, `gps_altitude_dropout`, ages), `inputs` (as the in-flight record's)), `landing` (`area`: `source`, `source_label`, `estimate` (`lat_deg`, `lon_deg`, `radius_m`, `moved_m`, `rate_mps`, `last_fix`, `source` with `fix_age_s` or `since_ms`/`elapsed_s`), `polygon`), `overlays`, `history` (summaries, newest first), `motor_prediction` ("Motor prediction" above: `available`, `reason`, `prediction`, `summary`, `run_kind`, `measured`, `overlays`). Also pushed over `/ws` |
+| `GET /api/live_prediction` | view | status: `label`, `predicted`, `advisory`, `display_unit` (the planner's altitude unit, `ft` or `m`; values stay metres), `layers` (`landing_area`, `predicted_path`), `stage_now`, `flight_state`, `targets` and `estimate` (the newest records), `in_flight` (`seq`, `created_ms`, `compute_us`, `from` (the sample), `prediction` (path and events, flight-predictor.md "In flight"), `apogee` ("Live apogee"), `age_s`, `data_age_s`, `stale`, `stale_after_s`, `actual_apogee_m_agl` (the FC's maximum once observed: the actual wins, the prediction is a comparison), `altitude` (the fusion's `Altitude`: `gps_msl_m`, `baro_msl_m`, `fused_msl_m`, `vu_mps`, `bias_m`, `mach`, `baro_rejected`, `disagree`, `gps_altitude_dropout`, ages), `inputs` (as the in-flight record's)), `apogee_trace` (this flight's live apogee per update), `landing` (`area`: `source`, `source_label`, `estimate` (`lat_deg`, `lon_deg`, `radius_m`, `moved_m`, `rate_mps`, `last_fix`, `source` with `fix_age_s` or `since_ms`/`elapsed_s`), `polygon`), `overlays`, `history` (summaries, newest first), `motor_prediction` ("Motor prediction" above: `available`, `reason`, `prediction`, `summary`, `run_kind`, `measured`, `overlays`). Also pushed over `/ws` |
 | `GET /api/live_prediction/history/{id}` | view | one full record |
 | `GET /api/live_prediction/model` | view | the model the station flies now (for `flight-predict --model`) |
 | `GET /api/simulator/settings` | view | the Weather settings list: `version`, `revision`, `section` (`weather`), `settings` (each `id`, `label`, `section`, `group`, `type` (`bool`, `integer`, `select`), `unit`, `min`/`max`/`step` (integers), `options` (selects: `value`, `label`, `disabled_reason` when it may not be picked), `default`, `value`, `configured`, `help`, `edit_permission` (`simulator_settings`), `editable`, `updated_at_ms`, `updated_by`), `manual` (the entry or null: `entered_ms`, `entered_by`, `surface` {`wind_mps`, `wind_from_deg`, `gust_mps`, `temp_c`, `pressure_hpa`, `relative_humidity_pct`}, `levels` [{`h_agl_m`, `speed_mps`, `from_deg`, `temp_c`}]), `manual_limits`, `provider` (`enabled`, `name`, `observation`, `observation_age_s`, `aloft_model_run_ms`, `model_run_init_ms`, `model_run_available_ms`, `next_surface_ms`, `next_aloft_ms`, `last_error`, `last_error_ms`, `requests`), `ground_baro` (`configured`, `latest` or `note`), `precedence` (the rules in words), `can_edit` |
