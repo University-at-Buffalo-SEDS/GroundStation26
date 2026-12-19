@@ -142,6 +142,16 @@ async fn post_run(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
     );
     let st = state.clone();
     let reply = store::meta_of(&doc);
+    let stop_id = id.clone();
+    crate::sim_progress::start(
+        &progress_id(&id),
+        crate::sim_progress::Source::SimRun,
+        req.kind(),
+        doc["name"].as_str().unwrap_or("Simulation"),
+        p.username.clone(),
+        Some(Box::new(move || store::request_stop(&stop_id))),
+    );
+    crate::sim_progress::bump(crate::sim_progress::List::Runs);
     tokio::task::spawn_blocking(move || finish(&st, doc, &req, now));
     (StatusCode::ACCEPTED, Json(reply)).into_response()
 }
@@ -201,20 +211,61 @@ pub(super) fn complete(
     doc
 }
 
+/// The run's entry in the live progress (`sim_progress`).
+pub(crate) fn progress_id(run: &str) -> String {
+    format!("run:{run}")
+}
+
+/// Share of a flight run's progress spent on the landing dispersion: it
+/// runs between "Flying the model" (0.1) and "Modelling the radio link" (0.6).
+const DISPERSION_FROM: f64 = 0.1;
+const DISPERSION_SPAN: f64 = 0.5;
+
 /// Flies the run and saves its outcome (done, stopped or failed).
 fn finish(state: &AppState, doc: Value, req: &SimRequest, now: i64) {
+    use crate::sim_progress as live;
     let dir = store::directory(state);
     let id = doc["id"].as_str().unwrap_or("").to_string();
+    let task = progress_id(&id);
     let settings = store::settings(&dir);
     let by = doc["created_by"].as_str().map(str::to_owned);
-    let progress = |p: f64, stage: &str| store::set_progress(&id, p, stage);
-    let outcome = engine::run(state, req, by, now, &settings, &progress);
+    let progress = |p: f64, stage: &str| {
+        store::set_progress(&id, p, stage);
+        live::progress(&task, live::Step::stage(stage, p));
+    };
+    let hook_id = id.clone();
+    let hook_task = task.clone();
+    let hook: live::DispersionHook = std::sync::Arc::new(move |done, total| {
+        let p = DISPERSION_FROM + DISPERSION_SPAN * done as f64 / total.max(1) as f64;
+        store::set_progress(&hook_id, p, "Landing dispersion");
+        let mut step = live::Step::parts("Landing dispersion", done, total, "flights");
+        step.fraction = Some(p);
+        live::progress(&hook_task, step);
+    });
+    let outcome = live::with_dispersion_hook(hook, || {
+        engine::run(state, req, by, now, &settings, &progress)
+    });
     let doc = complete(doc, outcome, req, store::stop_requested(&id));
     if let Err(e) = store::save(&dir, &doc) {
         log::warn!("{LABEL} run {id} not saved: {e}");
     }
     store::release(&id);
     store::retain(&dir, &settings, now);
+    let error = doc["error"].as_str().map(str::to_owned);
+    match doc["status"].as_str() {
+        Some("done") => live::end(
+            &task,
+            live::TaskState::Finished,
+            None,
+            Some(live::ResultRef {
+                kind: "sim_run",
+                id: id.clone(),
+            }),
+        ),
+        Some("stopped") => live::end(&task, live::TaskState::Cancelled, error, None),
+        _ => live::end(&task, live::TaskState::Failed, error, None),
+    }
+    live::bump(live::List::Runs);
 }
 
 /// A finished run computed in place (the contract fixtures): fixed id and
@@ -288,7 +339,10 @@ async fn patch_run(
     }
     let dir = store::directory(&state);
     match tokio::task::spawn_blocking(move || store::edit(&dir, &id, &change)).await {
-        Ok(Ok(meta)) => Json(meta).into_response(),
+        Ok(Ok(meta)) => {
+            crate::sim_progress::bump(crate::sim_progress::List::Runs);
+            Json(meta).into_response()
+        }
         Ok(Err(e)) => error(e),
         Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "Edit failed.".into())),
     }
@@ -542,7 +596,10 @@ async fn post_import(
     }
     let dir = store::directory(&state);
     match tokio::task::spawn_blocking(move || import_doc(&dir, &body, wall_ms())).await {
-        Ok(Ok(meta)) => (StatusCode::CREATED, Json(meta)).into_response(),
+        Ok(Ok(meta)) => {
+            crate::sim_progress::bump(crate::sim_progress::List::Runs);
+            (StatusCode::CREATED, Json(meta)).into_response()
+        }
         Ok(Err(e)) => error(e),
         Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "Import failed.".into())),
     }

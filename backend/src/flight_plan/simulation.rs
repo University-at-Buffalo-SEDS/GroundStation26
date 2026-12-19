@@ -210,15 +210,28 @@ pub(crate) fn monte_carlo(
         .clamp(1, 8)
         .min(samples.max(1) as usize);
     let mut out = vec![(0.0, 0.0, 0.0); samples as usize];
+    // The Simulator's run shows the flights done (sim_progress); the flights
+    // and their order are the same with or without it.
+    let hook = crate::sim_progress::dispersion_hook();
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let every = u64::from(samples / 50).max(1);
+    let total = u64::from(samples);
     std::thread::scope(|scope| {
         for (k, chunk) in out
             .chunks_mut(samples.div_ceil(threads as u32).max(1) as usize)
             .enumerate()
         {
             let base = k * samples.div_ceil(threads as u32).max(1) as usize;
+            let (hook, done) = (hook.clone(), &done);
             scope.spawn(move || {
                 for (j, slot) in chunk.iter_mut().enumerate() {
                     *slot = sample_flight(cfg, env, m, sig, seed, (base + j) as u32);
+                    if let Some(report) = &hook {
+                        let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if n % every == 0 || n == total {
+                            report(n, total);
+                        }
+                    }
                 }
             });
         }

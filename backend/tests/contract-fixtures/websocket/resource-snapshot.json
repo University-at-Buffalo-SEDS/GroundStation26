@@ -1,6 +1,7 @@
 {
   "data": {
     "paths": [
+      "/api/sim/progress",
       "/api/gse/status",
       "/api/station_mode",
       "/api/station-modes",

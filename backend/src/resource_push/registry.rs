@@ -77,11 +77,22 @@ fn live_prediction(state: Arc<AppState>) -> SampleFuture {
 fn searched_area(state: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::recovery_search::pushed_searched_area(state).await) })
 }
+fn sim_progress(_: Arc<AppState>) -> SampleFuture {
+    Box::pin(async move { Sample::ok(crate::sim_progress::snapshot()) })
+}
 fn los_prediction(state: Arc<AppState>) -> SampleFuture {
     Box::pin(async move { Sample::ok(crate::los_predict::view(&state)) })
 }
 
 pub static RESOURCES: &[Resource] = &[
+    // Simulation progress: a running simulation and the Simulator's list
+    // changes (finished runs, new recordings, refines), without polling.
+    Resource {
+        path: crate::sim_progress::PATH,
+        permission: ViewData,
+        period: ms(250),
+        sampler: Sampler::Shared(sim_progress),
+    },
     // Safety-relevant: GSE valves/phase/interlocks and the operating mode.
     Resource {
         path: "/api/gse/status",

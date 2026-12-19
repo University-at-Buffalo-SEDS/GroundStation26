@@ -623,3 +623,51 @@ Full description: [launch-weather.md](launch-weather.md). Advisory only: it feed
   - `launch_site` `{label, latitude, longitude, altitude_m, configured}` (the configured FC launch site, else its compiled default).
   - `pad` null or `{label, latitude, longitude, altitude_m, accuracy_m}` (the saved pad).
   - `ground_station` and `rocket` null or `{label, latitude, longitude, altitude_m, altitude_reference, reported_altitude_m, accuracy_m, age_ms, time_ms, stale, manual, source}`: `altitude_m` is the ground altitude above mean sea level when the fix gives one (else null; `reported_altitude_m` is the fix's own with its `altitude_reference`), `time_ms` the fix's time in station network time. `rocket` is the latest live GPS fix only, never the manual rocket position. The station position is the live GPS fix, else the saved one (`manual: true`).
+
+## Simulation progress
+
+Every simulation the station computes reports live progress: the Simulator's
+runs (`/api/sim/runs`, with the landing dispersion's flights), FlightForge
+tasks through the station's adapter (Refine) and the planner's Flight setup
+solve. `GET /api/sim/progress` (view data) serves the snapshot, and the
+WebSocket pushes the same route as a pushed status resource
+(`ResourceSnapshot` when a connection opens, then a `Resource` frame when it
+changes, sampled every 250 ms and sent only when it differs; only to
+sessions with view data). A page that reconnects gets the snapshot again with
+the connection. Progress-only changes of one task count at most every 200 ms.
+
+```json
+{"ty": "Resource", "data": {"path": "/api/sim/progress", "status": 200, "body": {
+  "format": "gs26.sim_progress", "seq": 42,
+  "tasks": [{"id": "run:sim-1767225600000-0a1b2c3d", "source": "sim_run", "kind": "flight",
+             "label": "Flight 8.20 kg", "state": "running", "stage": "Landing dispersion",
+             "done": 23, "total": 50, "unit": "flights", "fraction": 0.33,
+             "started_ms": 1767225600000, "updated_ms": 1767225604100, "ended_ms": null,
+             "eta_s": 8.3, "cancellable": true, "error": null, "result": null, "by": "operator"}],
+  "revisions": {"runs": 7, "recordings": 3, "refined": 1, "targets": 0, "flight_setup": 0}}}}
+```
+
+- `source`: `sim_run`, `flightforge` or `planner`. `kind`: `flight`,
+  `ground_test`, `refine`, `manual_refine`, `flight_setup`.
+- `state`: `queued`, `running`, `finished`, `failed`, `cancelled` or
+  `interrupted` (the station or FlightForge restarted during it). `stage` is
+  plain words; `error` is the reason of a failure, cancel or interruption.
+- `done`/`total`/`unit` when the work counts parts (FlightForge's own counts
+  pass through); `fraction` 0-1 when known (it never goes back); `eta_s`
+  the seconds left at `updated_ms`, only once 5 % is done and a second has
+  passed. Times are station (network) time: clients show the elapsed time
+  against their estimate of the station's clock.
+- `result` of a finished task: `{kind: "sim_run" | "refined" | "flight_setup", id}`.
+- Ended tasks stay listed 15 minutes (at most 8), so a reconnecting page
+  still shows how a run ended.
+- `revisions` count changes of the lists the Simulator pages show (runs;
+  recordings: a capture saved, a fire archived, a recording deleted; refined
+  values; planning targets; the Flight setup result). A page re-reads a list
+  when its count moves: no polling, no manual refresh.
+
+`POST /api/sim/progress/{id}/cancel` (send commands, as starting one) stops a
+task that has `cancellable: true` (a Simulator run: as `POST
+/api/sim/runs/{id}/stop`; a FlightForge task: `task.cancel`). 409 with the
+reason when it has ended or cannot be stopped (the planner's solve ends by
+itself in seconds); 404 for an unknown id. Nothing here sends a command or
+changes the station.

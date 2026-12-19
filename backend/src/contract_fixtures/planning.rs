@@ -780,6 +780,67 @@ pub(super) async fn sim_runs(app: &axum::Router, state: &Arc<AppState>, out: &mu
                "storage": {"runs": 2, "pinned": 1, "bytes": 412_345},
                "settings": {"keep_days": 30, "max_runs": 100, "landing_radius_m": 2000.0}, "running": null}),
     );
+    out.add("sim/progress", sim_progress_example());
+}
+
+/// `GET /api/sim/progress` (and its pushed resource) mid-run: a flight run in
+/// its landing dispersion and a refine that failed. The registry is the
+/// process's, so the example is built from its own types.
+fn sim_progress_example() -> Value {
+    use crate::sim_progress::*;
+    let running = Task {
+        id: "run:sim-1767225600000-0a1b2c3d".into(),
+        source: Source::SimRun,
+        kind: "flight".into(),
+        label: "Flight 8.20 kg".into(),
+        state: TaskState::Running,
+        stage: "Landing dispersion".into(),
+        done: Some(23),
+        total: Some(50),
+        unit: Some("flights".into()),
+        fraction: Some(0.33),
+        started_ms: T0,
+        updated_ms: T0 + 4_100,
+        ended_ms: None,
+        eta_s: eta(Some(0.33), 4_100),
+        cancellable: true,
+        error: None,
+        result: None,
+        by: Some("operator".into()),
+    };
+    let failed = Task {
+        id: "ff:t-gs-1767225500000-r".into(),
+        source: Source::Flightforge,
+        kind: "refine".into(),
+        label: "Refine to the 2026-12 flight".into(),
+        state: TaskState::Failed,
+        stage: "Failed".into(),
+        done: Some(4),
+        total: Some(30),
+        unit: Some("steps".into()),
+        fraction: Some(0.13),
+        started_ms: T0 - 100_000,
+        updated_ms: T0 - 90_000,
+        ended_ms: Some(T0 - 90_000),
+        eta_s: None,
+        cancellable: false,
+        error: Some("The recording has no barometer altitude to fit.".into()),
+        result: None,
+        by: Some("operator".into()),
+    };
+    serde_json::to_value(Snapshot {
+        format: FORMAT,
+        seq: 42,
+        tasks: vec![failed, running],
+        revisions: Revisions {
+            runs: 7,
+            recordings: 3,
+            refined: 1,
+            targets: 0,
+            flight_setup: 0,
+        },
+    })
+    .unwrap()
 }
 
 /// The Simulator's ground test on the physics motor.

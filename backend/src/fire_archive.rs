@@ -347,7 +347,10 @@ fn save_record_with_traces(
     write_atomic(
         &folder.join(RECORD_FILE),
         &serde_json::to_vec_pretty(&stored).unwrap_or_default(),
-    )
+    )?;
+    // The Simulator's Compare and Refine lists re-read the fires.
+    crate::sim_progress::bump(crate::sim_progress::List::Recordings);
+    Ok(())
 }
 
 fn read_record(folder: &Path) -> Option<FireRecord> {

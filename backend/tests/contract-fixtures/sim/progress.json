@@ -1,0 +1,53 @@
+{
+  "format": "gs26.sim_progress",
+  "revisions": {
+    "flight_setup": 0,
+    "recordings": 3,
+    "refined": 1,
+    "runs": 7,
+    "targets": 0
+  },
+  "seq": 42,
+  "tasks": [
+    {
+      "by": "operator",
+      "cancellable": false,
+      "done": 4,
+      "ended_ms": 1767225510000,
+      "error": "The recording has no barometer altitude to fit.",
+      "eta_s": null,
+      "fraction": 0.13,
+      "id": "ff:t-gs-1767225500000-r",
+      "kind": "refine",
+      "label": "Refine to the 2026-12 flight",
+      "result": null,
+      "source": "flightforge",
+      "stage": "Failed",
+      "started_ms": 1767225500000,
+      "state": "failed",
+      "total": 30,
+      "unit": "steps",
+      "updated_ms": 1767225510000
+    },
+    {
+      "by": "operator",
+      "cancellable": true,
+      "done": 23,
+      "ended_ms": null,
+      "error": null,
+      "eta_s": 8.3,
+      "fraction": 0.33,
+      "id": "run:sim-1767225600000-0a1b2c3d",
+      "kind": "flight",
+      "label": "Flight 8.20 kg",
+      "result": null,
+      "source": "sim_run",
+      "stage": "Landing dispersion",
+      "started_ms": 1767225600000,
+      "state": "running",
+      "total": 50,
+      "unit": "flights",
+      "updated_ms": 1767225604100
+    }
+  ]
+}

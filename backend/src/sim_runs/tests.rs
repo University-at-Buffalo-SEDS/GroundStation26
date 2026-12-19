@@ -610,3 +610,115 @@ async fn one_run_at_a_time_and_a_stopped_run_keeps_no_results() {
     assert!(doc["result"].is_null());
     assert_eq!(store::running_id(), None, "released");
 }
+
+/// Live progress (msg384): a run reports its stages and the dispersion's
+/// flights in order, ends with what it made, and Cancel stops it through the
+/// progress route.
+#[tokio::test]
+async fn a_run_reports_its_progress_in_order_and_can_be_cancelled() {
+    use crate::sim_progress as live;
+    let _turn = SERIAL.lock().await;
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let state = station(&root.0).await;
+    let _sim = simulated();
+    let app = routes().merge(live::routes()).with_state(state.clone());
+    let runs_before = live::snapshot().revisions.runs;
+    let doc = run(
+        &app,
+        json!({"name": "progress", "fill_kg": 8.2, "motor_model": "scaling",
+               "dispersion_samples": 100, "seed": 5}),
+    )
+    .await;
+    let task = routes::progress_id(doc["id"].as_str().unwrap());
+    // Every published snapshot of this run, in order.
+    let seen: Vec<live::Task> = live::tests::published(&task)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(seen.first().map(|t| t.stage.as_str()), Some("Queued"));
+    let last = live::snapshot()
+        .tasks
+        .into_iter()
+        .find(|t| t.id == task)
+        .expect("the ended run stays listed");
+    assert_eq!(last.state, live::TaskState::Finished);
+    assert_eq!(last.result.as_ref().unwrap().kind, "sim_run");
+    assert_eq!(
+        last.result.as_ref().unwrap().id,
+        doc["id"].as_str().unwrap()
+    );
+    assert_eq!(last.kind, "flight");
+    assert!(!last.cancellable && last.error.is_none());
+    let fractions: Vec<f64> = seen.iter().filter_map(|t| t.fraction).collect();
+    assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{fractions:?}");
+    assert!(
+        live::snapshot().revisions.runs >= runs_before + 2,
+        "started and finished"
+    );
+    // The dispersion's flights, counted: the stage change is always published.
+    let d = seen
+        .iter()
+        .find(|t| t.stage == "Landing dispersion")
+        .expect("the dispersion's progress was published");
+    assert_eq!(d.unit.as_deref(), Some("flights"));
+    assert_eq!(d.total, Some(100));
+    assert!(d.done.unwrap() <= 100);
+    let stages: Vec<&str> = seen.iter().map(|t| t.stage.as_str()).collect();
+    let pos = |s: &str| stages.iter().position(|x| *x == s).unwrap();
+    assert!(pos("Flying the model") < pos("Landing dispersion"));
+    assert!(pos("Landing dispersion") < pos("Modelling the radio link"));
+    assert!(pos("Modelling the radio link") < pos("Finished"));
+
+    // Cancel: a run claimed and in progress stops through the progress route.
+    assert!(store::claim("sim-9-00000000"));
+    live::start(
+        &routes::progress_id("sim-9-00000000"),
+        live::Source::SimRun,
+        "flight",
+        "Long run",
+        None,
+        Some(Box::new(|| store::request_stop("sim-9-00000000"))),
+    );
+    let (status, _) = call(
+        app.clone(),
+        "POST",
+        "/api/sim/progress/run:sim-9-00000000/cancel",
+        Some("viewer"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a viewer cannot stop it");
+    let (status, body) = call(
+        app.clone(),
+        "POST",
+        "/api/sim/progress/run:sim-9-00000000/cancel",
+        Some("operator"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert!(store::stop_requested("sim-9-00000000"));
+    let dir = store::directory(&state);
+    let pending = json!({"format": FORMAT, "version": VERSION, "id": "sim-9-00000000",
+                         "status": "running", "created_ms": 1});
+    store::save(&dir, &pending).unwrap();
+    routes::finish_for_test(&state, pending);
+    let (_, snap) = call(
+        app.clone(),
+        "GET",
+        "/api/sim/progress",
+        Some("viewer"),
+        None,
+    )
+    .await;
+    let row = snap["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "run:sim-9-00000000")
+        .cloned()
+        .unwrap();
+    assert_eq!(row["state"], "cancelled");
+    assert_eq!(row["error"], "Stopped before it finished.");
+    assert_eq!(store::running_id(), None);
+}

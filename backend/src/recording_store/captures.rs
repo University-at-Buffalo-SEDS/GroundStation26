@@ -156,6 +156,8 @@ pub(crate) async fn run_due(state: &AppState, root: &Path) -> Vec<Result<Capture
                     }
                 }
                 state.recording_store.finish(capture.serial);
+                // A new recording: the Simulator's Compare and Refine lists re-read.
+                crate::sim_progress::bump(crate::sim_progress::List::Recordings);
                 if matches!(
                     capture.kind,
                     EventKind::Launch | EventKind::Hitl | EventKind::GroundTest

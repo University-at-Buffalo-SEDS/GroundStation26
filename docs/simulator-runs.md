@@ -158,6 +158,19 @@ export):
     ellipse: centre east/north, semi-axes, bearing, polygon), `landing_circle_m`,
     `trajectory` (`[t, east, north, up]`), `warnings`.
 
+## Progress
+
+A run is listed in the station's simulation progress (backend contract,
+"Simulation progress") as `run:<id>` from the moment it starts: its stages
+("Flying the model", "Landing dispersion" with the flights done of the
+total, "Modelling the radio link", "Saving"), the share done and an estimate
+of the time left, served by `GET /api/sim/progress` and pushed over the
+WebSocket as that route's resource. It ends finished (with the run to open), cancelled
+("Stopped before it finished.") or failed (with the reason). Cancel there is
+the run's Stop. The dispersion reports its flights through a hook of the
+computing thread (`sim_progress::with_dispersion_hook`); the flights and
+their order are the same without it.
+
 ## Routes
 
 | Route | Who |
@@ -170,6 +183,7 @@ export):
 | `DELETE /api/sim/runs/{id}` (`?protected=1`), `POST /api/sim/runs/delete` `{ids, protected}` | the station's delete checks: administrators (`delete_saved_data`), a pinned run needs the `protected` confirmation (409 for one run, `not_deleted` for many), a running run is refused, every request audited. Answers `{deleted: [id]}` / `{deleted, not_deleted, results}` (`results`: the per-run plans of `POST /api/data/delete`) |
 | `POST /api/data/delete` `{items: [{kind: "sim_run", id}]}` (preview: `/api/data/delete/preview`) | the same checks ([backend contract](backend-contract.md#deleting-saved-data)) |
 | `POST /api/sim/runs/{id}/stop` | send commands: a stopped run keeps no results |
+| `GET /api/sim/progress`, `POST /api/sim/progress/{id}/cancel` | view / send commands: the live progress of every simulation (above) |
 | `GET /api/sim/runs/{id}/json`, `/csv`, `/bundle` | view: the whole document, the series as CSV (headed `# SIMULATION: …`), a predicted `.gsreplay` (flight runs) that the replay view opens |
 | `POST /api/sim/runs/import` | send commands: a `/json` export (up to 16 MB) under a new id, `imported: true` |
 | `GET`, `PUT /api/sim/settings` | view / send commands: `{keep_days (0-3650, 0 no age limit), max_runs (1-500), landing_radius_m (50-50000)}`; a change applies the retention at once |

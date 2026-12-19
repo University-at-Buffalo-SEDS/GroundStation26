@@ -426,7 +426,15 @@ pub(crate) fn execute(ctx: &Ctx, items: &[ItemRef], flags: Flags, who: &Who) -> 
                 ));
             } else {
                 match remove(ctx, &plan) {
-                    Ok(()) => plan.status = "deleted",
+                    Ok(()) => {
+                        plan.status = "deleted";
+                        // The Simulator pages re-read the list that changed.
+                        crate::sim_progress::bump(if plan.kind == SIM_RUN {
+                            crate::sim_progress::List::Runs
+                        } else {
+                            crate::sim_progress::List::Recordings
+                        });
+                    }
                     Err(error) => {
                         plan.status = "failed";
                         plan.refusal = Some(format!("Not deleted: {error}"));
