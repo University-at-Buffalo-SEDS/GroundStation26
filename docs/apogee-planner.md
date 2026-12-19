@@ -271,7 +271,9 @@ returns the cache without a request; the `auto` refresh waits 30 min between att
 failed ones included; the in-flight refresh 5 min. Open-Meteo's free tier allows 10 000 requests a day.
 
 **Privacy.** The Open-Meteo request carries only the launch site rounded to 0.01°
-(~1 km), the hourly variables and `forecast_days`. No key, no station name, no user,
+(~1 km), its altitude (`elevation`, so `surface_pressure` is the pressure at the
+site, as FlightForge asks: [launch-weather.md](launch-weather.md)), the hourly
+variables and `forecast_days`. No key, no station name, no user,
 a generic `User-Agent`. The settings page shows the exact URL before it is enabled and
 every snapshot stores the URL it came from. The site comes from the station's launch
 site setting (`LAUNCH_SITE`, falling back to the FC's compiled site).

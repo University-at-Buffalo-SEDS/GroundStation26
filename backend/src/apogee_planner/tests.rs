@@ -347,7 +347,7 @@ fn open_meteo_errors_and_garbage_are_refused() {
 }
 
 #[test]
-fn the_online_request_carries_only_the_rounded_site_and_variables() {
+fn the_online_request_carries_only_the_rounded_site_its_altitude_and_variables() {
     let url = weather::open_meteo_url(weather::Site {
         lat_deg: 43.001234,
         lon_deg: -78.786543,
@@ -355,11 +355,11 @@ fn the_online_request_carries_only_the_rounded_site_and_variables() {
     });
     assert!(
         url.starts_with(
-            "https://api.open-meteo.com/v1/forecast?latitude=43.00&longitude=-78.79&hourly="
+            "https://api.open-meteo.com/v1/forecast?latitude=43.00&longitude=-78.79&elevation=180&hourly="
         ),
         "{url}"
     );
-    assert!(!url.contains("43.0012") && !url.contains("key") && !url.contains("180"));
+    assert!(!url.contains("43.0012") && !url.contains("key"));
 }
 
 #[test]

@@ -411,7 +411,7 @@ pub(crate) fn update_settings(
         inner.settings = settings;
         if enabled_now {
             let text = format!(
-                "Online weather enabled for the apogee planner by {}: forecasts send the launch site rounded to 0.01° to api.open-meteo.com.",
+                "Online weather enabled for the apogee planner by {}: forecasts send the launch site rounded to 0.01° and its altitude to api.open-meteo.com.",
                 actor(principal).unwrap_or_default()
             );
             drop(inner);

@@ -28,10 +28,13 @@ pub(crate) fn open_meteo_url(site: Site) -> String {
             vars.push(format!("{v}_{l}hPa"));
         }
     }
+    // The altitude is sent as FlightForge does (launch_weather/open_meteo.rs):
+    // it decides the surface pressure.
     format!(
-        "{OPEN_METEO_URL}?latitude={:.2}&longitude={:.2}&hourly={}&wind_speed_unit=ms&timezone=GMT&forecast_days=3",
+        "{OPEN_METEO_URL}?latitude={:.2}&longitude={:.2}&elevation={:.0}&hourly={}&wind_speed_unit=ms&timezone=GMT&forecast_days=3",
         rounded(site.lat_deg),
         rounded(site.lon_deg),
+        site.alt_msl_m,
         vars.join(",")
     )
 }
@@ -83,6 +86,7 @@ pub(crate) fn parse_open_meteo(
     let wind = series("wind_speed_10m").ok_or("Forecast has no surface wind.")?;
     let dir = series("wind_direction_10m").unwrap_or(0.0);
     let gust = series("wind_gusts_10m").unwrap_or(wind);
+    // With the site's altitude sent as `elevation`, this is the pressure at the site.
     let pressure = series("surface_pressure").map(|hpa| hpa * 100.0);
     let mut levels = Vec::new();
     for l in PRESSURE_LEVELS {
@@ -169,9 +173,10 @@ pub(crate) const MODEL_META_URL: &str =
 /// The provider's current surface conditions for `site` (rounded to 0.01°).
 pub(crate) fn open_meteo_current_url(site: Site) -> String {
     format!(
-        "{OPEN_METEO_URL}?latitude={:.2}&longitude={:.2}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=ms&timezone=GMT",
+        "{OPEN_METEO_URL}?latitude={:.2}&longitude={:.2}&elevation={:.0}&current=temperature_2m,relative_humidity_2m,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=ms&timezone=GMT",
         rounded(site.lat_deg),
-        rounded(site.lon_deg)
+        rounded(site.lon_deg),
+        site.alt_msl_m
     )
 }
 

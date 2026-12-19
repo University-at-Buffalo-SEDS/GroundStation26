@@ -95,7 +95,7 @@ fetch backs off (doubling from the interval, at most 30 min); the last good
 copies stay on disk (`<data>/apogee_planner/weather_cache.json` for the
 forecast, `<data>/sim_weather/provider_cache.json` for the observation and
 the schedule) and keep flying offline with their age shown. Requests carry
-only the launch site rounded to 0.01° and the generic client name
+only the launch site rounded to 0.01°, its altitude and the generic client name
 `groundstation-weather/1`. Turning the source off stops all fetching (the
 apogee planner's Fetch and its automatic refresh too); until it is set in
 Weather it follows the apogee planner's online weather setting. Nothing waits
