@@ -64,6 +64,9 @@ independently.
 - [Live prediction](live-prediction.md): the station's background predictor, its stages, run history,
   API and map layers (the UI's Simulator page), its weather sources and precedence (Settings › Ground
   Station › Weather, permission `simulator_settings`) and the in-flight barometer/GPS fusion.
+- [Launch weather](launch-weather.md): the weather for a launch date, time and place (Open-Meteo
+  forecast or archive, cached, typed values win) for the apogee planner, Simulator runs and the
+  launch-day predictions; advisory only; `/api/launch_weather`.
 - [Simulator runs](simulator-runs.md): flight and ground-test simulations started from the Simulator
   page on a simulated station (the station's own engines, the radio loss and cut), their results,
   run management and retention; `/api/sim/...`.

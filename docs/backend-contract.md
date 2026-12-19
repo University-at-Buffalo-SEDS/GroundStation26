@@ -605,3 +605,21 @@ Full description: [backend/firmware-update.md](backend/firmware-update.md); rout
   commands and for sequence starts ("`<command>` refused: firmware update `<id>` to the `<board>` is running; ...").
   ABORT, Launch, flight-computer commands and the safe directions always pass; a safe direction to the board or an
   ABORT cancels the update (phase `cancelled`, message with the reason).
+
+## Launch weather
+
+Full description: [launch-weather.md](launch-weather.md). Advisory only: it feeds predictions, never Launch, ABORT, valves or commands.
+
+- `GET /api/launch_weather` (ViewData, `no-store`): `{plan, revision, updated_at_ms, updated_by, weather, label, age_s, places, saved_sites, provider_enabled, rules, limits, advisory, can_edit, edit_permission, now_ms}`.
+  - `plan` is null or `{time, time_zone?, site, overrides}`: `time` RFC 3339 with its offset; `site` either `{saved}` (one of `saved_sites`: `launch_site`, `pad`, `ground_station`, `rocket`) or `{latitude, longitude, altitude_m}`; `overrides` `{temperature_c, pressure_psia, wind_m_s, wind_from_deg, relative_humidity_pct}`, each null or a typed value that wins.
+  - `weather` is null (no plan) or `{plan, launch_time_ms, hour_utc, place, altitude_m, endpoint, service, model, valid_time, model_run_ms, fetched_ms, checked_ms, status, note, request, conditions, wind_profile, wind_profile_note, advisory}`. `endpoint` is `forecast`, `archive` or null (none asked). `status` is one of `fetched`, `cached`, `stale_cache`, `offline`, `failed`, `disabled`, `out_of_range`, `pending`; only the first three carry the service's values, the rest fly the typed values over the standard atmosphere and say why in `note` (plain text, show as sent). `request` is the exact URL sent (coordinates, altitude and hour only).
+  - `conditions` (FlightForge's `conditions` block): `place {latitude, longitude, name?, source, accuracy_m?, time}`, `altitude_m`, `pressure_psia` (always the pressure at the site), `temperature_c`, `wind_m_s`, `wind_from_deg`, `relative_humidity_pct`, `wind_gust_m_s`; each value `{value, source, from?, time, fetched?}`, absent when unknown. `source` names: `typed`, `map`, `device`, `saved_site`, `ground_station`, `rocket`, `launch_site`, `other_station`, `station`, `elevation_service`, `weather_service`, `standard_atmosphere`.
+  - `wind_profile`: levels above the site, ascending, `{height_agl_m, pressure_hpa?, speed_m_s, from_deg, temperature_c?}`; `wind_profile_note` says what it holds and how the wind between and above is found.
+  - `label`: one line naming the source, hour and fetch age. `age_s`: seconds since the fetch.
+  - `rules`: `{service, forecast_url, archive_url, archive_after_days, forecast_days_ahead, forecast_cache_s, position_rounding_deg, pressure_levels_hpa, sent}`. `limits`: `[min, max]` of each typed value and of `altitude_m`.
+  - `can_edit` true with `simulator_settings` (or command permission); viewers get the same view read-only.
+- `PUT /api/launch_weather` (`simulator_settings`): `{expected_revision, plan}` (`plan` null clears it). Resolves the plan at once (cache, else the service when the weather provider source is on) and answers the view. 400 with `{error}` for an invalid plan (no offset, unknown saved place, place without altitude, value out of range), 409 with `{error, current}` for a stale revision, 403 without the permission.
+- `GET /api/launch_weather/places` (ViewData, `no-store`), also read by FlightForge's GS client: `{now_ms, launch_site, pad, ground_station, rocket}`.
+  - `launch_site` `{label, latitude, longitude, altitude_m, configured}` (the configured FC launch site, else its compiled default).
+  - `pad` null or `{label, latitude, longitude, altitude_m, accuracy_m}` (the saved pad).
+  - `ground_station` and `rocket` null or `{label, latitude, longitude, altitude_m, altitude_reference, reported_altitude_m, accuracy_m, age_ms, time_ms, stale, manual, source}`: `altitude_m` is the ground altitude above mean sea level when the fix gives one (else null; `reported_altitude_m` is the fix's own with its `altitude_reference`), `time_ms` the fix's time in station network time. `rocket` is the latest live GPS fix only, never the manual rocket position. The station position is the live GPS fix, else the saved one (`manual: true`).

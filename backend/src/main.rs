@@ -118,6 +118,7 @@ mod launch_clock_sync;
 mod launch_history;
 mod launch_mode_gate;
 mod launch_site;
+mod launch_weather;
 mod layout;
 mod link_health;
 mod live_prediction;

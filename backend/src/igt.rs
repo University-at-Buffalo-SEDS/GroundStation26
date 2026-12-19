@@ -394,6 +394,8 @@ pub struct Tracker {
     pub(crate) apogee_planner: crate::apogee_planner::Runtime,
     /// The simulator's weather sources and the provider's refresh (docs/live-prediction.md).
     pub(crate) sim_weather: crate::sim_weather::Runtime,
+    /// The launch plan's weather (docs/launch-weather.md).
+    pub(crate) launch_weather: crate::launch_weather::Runtime,
     /// The thrust source's upload and live stream (section 13).
     pub(crate) thrust_stream: thrust_stream::Runtime,
 }
@@ -406,6 +408,7 @@ impl Default for Tracker {
             launch_site: Default::default(),
             apogee_planner: Default::default(),
             sim_weather: Default::default(),
+            launch_weather: Default::default(),
             thrust_stream: Default::default(),
         }
     }

@@ -1,0 +1,45 @@
+{
+  "ground_station": {
+    "accuracy_m": 2.5,
+    "age_ms": 900,
+    "altitude_m": 887.4,
+    "altitude_reference": "mean_sea_level",
+    "label": "Ground station",
+    "latitude": 31.7549,
+    "longitude": -102.0418,
+    "manual": false,
+    "reported_altitude_m": 887.4,
+    "source": "GroundStation",
+    "stale": false,
+    "time_ms": 1767225599100
+  },
+  "launch_site": {
+    "altitude_m": 890.016,
+    "configured": false,
+    "label": "FC launch site",
+    "latitude": 31.758,
+    "longitude": -102.046
+  },
+  "now_ms": 1767225600000,
+  "pad": {
+    "accuracy_m": 3.0,
+    "altitude_m": 890.0,
+    "label": "Pad",
+    "latitude": 31.7581,
+    "longitude": -102.0462
+  },
+  "rocket": {
+    "accuracy_m": 2.5,
+    "age_ms": 4200,
+    "altitude_m": 891.2,
+    "altitude_reference": "mean_sea_level",
+    "label": "Rocket (latest GPS fix)",
+    "latitude": 31.7583,
+    "longitude": -102.0459,
+    "manual": false,
+    "reported_altitude_m": 891.2,
+    "source": "FC",
+    "stale": false,
+    "time_ms": 1767225595800
+  }
+}

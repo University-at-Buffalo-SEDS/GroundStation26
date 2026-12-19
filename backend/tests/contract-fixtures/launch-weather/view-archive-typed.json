@@ -1,0 +1,230 @@
+{
+  "advisory": "Advisory: predictions only. It never feeds Launch, ABORT, deployment, valves or any command.",
+  "age_s": 1,
+  "can_edit": true,
+  "edit_permission": "simulator_settings",
+  "label": "fixture-label",
+  "limits": {
+    "altitude_m": [
+      -500.0,
+      9000.0
+    ],
+    "pressure_psia": [
+      5.0,
+      16.0
+    ],
+    "relative_humidity_pct": [
+      0.0,
+      100.0
+    ],
+    "temperature_c": [
+      -60.0,
+      60.0
+    ],
+    "wind_from_deg": [
+      0.0,
+      360.0
+    ],
+    "wind_m_s": [
+      0.0,
+      60.0
+    ]
+  },
+  "now_ms": 1,
+  "places": {
+    "ground_station": {
+      "accuracy_m": 2.5,
+      "age_ms": 900,
+      "altitude_m": 887.4,
+      "altitude_reference": "mean_sea_level",
+      "label": "fixture-label",
+      "latitude": 31.7549,
+      "longitude": -102.0418,
+      "manual": false,
+      "reported_altitude_m": 887.4,
+      "source": "GroundStation",
+      "stale": false,
+      "time_ms": 1767225599100
+    },
+    "launch_site": {
+      "altitude_m": 890.016,
+      "configured": false,
+      "label": "fixture-label",
+      "latitude": 31.758,
+      "longitude": -102.046
+    },
+    "now_ms": 1,
+    "pad": {
+      "accuracy_m": 3.0,
+      "altitude_m": 890.0,
+      "label": "fixture-label",
+      "latitude": 31.7581,
+      "longitude": -102.0462
+    },
+    "rocket": {
+      "accuracy_m": 2.5,
+      "age_ms": 4200,
+      "altitude_m": 891.2,
+      "altitude_reference": "mean_sea_level",
+      "label": "fixture-label",
+      "latitude": 31.7583,
+      "longitude": -102.0459,
+      "manual": false,
+      "reported_altitude_m": 891.2,
+      "source": "FC",
+      "stale": false,
+      "time_ms": 1767225595800
+    }
+  },
+  "plan": {
+    "overrides": {
+      "pressure_psia": null,
+      "relative_humidity_pct": null,
+      "temperature_c": null,
+      "wind_from_deg": null,
+      "wind_m_s": 6.5
+    },
+    "site": {
+      "altitude_m": 890.0,
+      "latitude": 31.758,
+      "longitude": -102.046
+    },
+    "time": "2026-08-15T10:00:00-05:00",
+    "time_zone": "America/Chicago"
+  },
+  "provider_enabled": false,
+  "revision": 1,
+  "rules": {
+    "archive_after_days": 90,
+    "archive_url": "https://archive-api.open-meteo.com/v1/archive",
+    "forecast_cache_s": 1800,
+    "forecast_days_ahead": 16,
+    "forecast_url": "https://api.open-meteo.com/v1/forecast",
+    "position_rounding_deg": 0.01,
+    "pressure_levels_hpa": [
+      1000,
+      975,
+      950,
+      925,
+      900,
+      850,
+      800,
+      700,
+      600,
+      500
+    ],
+    "sent": "Only the position rounded to 0.01°, the altitude and the hour (or day) are sent.",
+    "service": "Open-Meteo.com"
+  },
+  "saved_sites": [
+    "launch_site",
+    "pad",
+    "ground_station",
+    "rocket"
+  ],
+  "updated_at_ms": 1,
+  "updated_by": "operator",
+  "weather": {
+    "advisory": "Advisory: predictions only. It never feeds Launch, ABORT, deployment, valves or any command.",
+    "altitude_m": {
+      "source": "typed",
+      "time": "2026-08-15T15:00:00Z",
+      "value": 890.0
+    },
+    "checked_ms": 1,
+    "conditions": {
+      "altitude_m": {
+        "source": "typed",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 890.0
+      },
+      "place": {
+        "latitude": 31.758,
+        "longitude": -102.046,
+        "source": "typed",
+        "time": "2026-08-15T15:00:00Z"
+      },
+      "pressure_psia": {
+        "fetched": "2026-12-01T12:00:00Z",
+        "from": "Open-Meteo.com",
+        "source": "weather_service",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 13.16652639099536
+      },
+      "relative_humidity_pct": {
+        "fetched": "2026-12-01T12:00:00Z",
+        "from": "Open-Meteo.com",
+        "source": "weather_service",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 45.0
+      },
+      "temperature_c": {
+        "fetched": "2026-12-01T12:00:00Z",
+        "from": "Open-Meteo.com",
+        "source": "weather_service",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 31.7
+      },
+      "wind_from_deg": {
+        "fetched": "2026-12-01T12:00:00Z",
+        "from": "Open-Meteo.com",
+        "source": "weather_service",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 195.0
+      },
+      "wind_gust_m_s": {
+        "fetched": "2026-12-01T12:00:00Z",
+        "from": "Open-Meteo.com",
+        "source": "weather_service",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 6.28
+      },
+      "wind_m_s": {
+        "source": "typed",
+        "time": "2026-08-15T15:00:00Z",
+        "value": 6.5
+      }
+    },
+    "endpoint": "archive",
+    "fetched_ms": 1796126400000,
+    "hour_utc": "2026-08-15T15:00",
+    "launch_time_ms": 1786806000000,
+    "model": "Open-Meteo historical weather (reanalysis)",
+    "model_run_ms": null,
+    "note": null,
+    "place": {
+      "latitude": 31.758,
+      "longitude": -102.046,
+      "source": "typed",
+      "time": "2026-08-15T15:00:00Z"
+    },
+    "plan": {
+      "overrides": {
+        "pressure_psia": null,
+        "relative_humidity_pct": null,
+        "temperature_c": null,
+        "wind_from_deg": null,
+        "wind_m_s": 6.5
+      },
+      "site": {
+        "altitude_m": 890.0,
+        "latitude": 31.758,
+        "longitude": -102.046
+      },
+      "time": "2026-08-15T10:00:00-05:00",
+      "time_zone": "America/Chicago"
+    },
+    "request": "https://archive-api.open-meteo.com/v1/archive?latitude=31.76&longitude=-102.05&elevation=890&hourly=temperature_2m,surface_pressure,pressure_msl,wind_speed_10m,wind_direction_10m,relative_humidity_2m,wind_gusts_10m,wind_speed_100m,wind_direction_100m&wind_speed_unit=ms&timezone=GMT&start_date=2026-08-15&end_date=2026-08-15",
+    "service": "Open-Meteo.com",
+    "status": "cached",
+    "valid_time": "2026-08-15T15:00:00Z",
+    "wind_profile": [
+      {
+        "from_deg": 205.0,
+        "height_agl_m": 100.0,
+        "speed_m_s": 5.78
+      }
+    ],
+    "wind_profile_note": "The archive has winds at 10 m and 100 m only: above 100 m the wind is extrapolated with height."
+  }
+}

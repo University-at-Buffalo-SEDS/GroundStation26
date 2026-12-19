@@ -936,6 +936,7 @@ async fn contract_fixtures_match_the_backend() {
     replay_export(&app, &mut out).await;
     replay_bundle(&root.0, &state, &app, &mut out).await;
     flight_plans(&state, &app, &mut out).await;
+    launch_weather(&state, &app, &mut out).await;
     fire_archive(&state, &app, &mut out).await;
     recovery_search(&app, &mut out).await;
     terrain_and_phases(&app, &mut out).await;

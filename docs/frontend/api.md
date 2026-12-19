@@ -1183,6 +1183,13 @@ words; the list also holds the Simulator's `run_kind` (`auto`/`flight`/`test_fir
 `docs/live-prediction.md` ("Weather sources", "Run kind", "API"); contract fixtures `simulator/settings-viewer`
 and `simulator/settings-operator`. The session's `can_edit_simulator_settings` says whether the account may edit.
 
+`GET /api/launch_weather` (ViewData), `PUT /api/launch_weather` (`simulator_settings`) and
+`GET /api/launch_weather/places` (ViewData): the launch plan (date and time with offset, a saved place or typed
+coordinates, typed values) and the weather the station fetched for it (Open-Meteo forecast or archive), every value
+with its source, the wind profile, the status and a plain note when it is not the service's; the places the plan
+and FlightForge can use (FC launch site, pad, station position, rocket's latest GPS fix). Advisory only. Fields:
+`docs/backend-contract.md` ("Launch weather"), `docs/launch-weather.md`; contract fixtures `launch-weather/*`.
+
 ### Station parameters API
 
 `GET /api/station/parameters` (ViewData) returns the generic list of equipment values set ahead of time
