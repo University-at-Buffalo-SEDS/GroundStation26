@@ -209,11 +209,19 @@ pub async fn list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
             Err(response) => return response,
         };
     let root = recording_export::directory(&state);
-    super::json(Flights {
+    let list = Flights {
         flights: flights(&root).await,
         can_broadcast: principal.can_manage_stream(),
-    })
-    .into_response()
+    };
+    // Each flight's small altitude chart (`recording_preview`, cached).
+    let mut body = serde_json::to_value(&list).unwrap_or_default();
+    if let Some(rows) = body["flights"].as_array_mut() {
+        for (row, f) in rows.iter_mut().zip(&list.flights) {
+            row["preview"] =
+                crate::recording_preview::flight(&root, &f.capture_id, &f.replay_id).await;
+        }
+    }
+    super::json(body).into_response()
 }
 
 #[cfg(test)]

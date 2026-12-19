@@ -74,6 +74,8 @@ put the replay on the audience programme (`backend/recorded-flight-programme.md`
 The same `data_source` is in `…/replay/flight`, `…/replay/context` and the
 programme's recorded-flight scene state, so every view names the data it
 shows. Code: `backend/src/recording_replay/data_source.rs`.
+Each flight also carries `preview` `{x_s, y, kind: "altitude_m"}`, a cached
+small altitude chart for its card ([backend contract](backend-contract.md#list-previews-of-saved-fires-and-flights)).
 
 The audience 3D scene draws the vehicle from its configured data types (the
 radio telemetry's `GPS_DATA`, `FLIGHT_STATE`, attitude); the card's rows

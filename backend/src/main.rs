@@ -158,6 +158,7 @@ mod recording_bundle_settings;
 mod recording_export;
 mod recording_firmware;
 mod recording_import;
+mod recording_preview;
 mod recording_range;
 mod recording_report;
 mod recording_sd;

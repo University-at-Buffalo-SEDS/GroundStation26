@@ -174,6 +174,9 @@ pub(crate) async fn run_due(state: &AppState, root: &Path) -> Vec<Result<Capture
                     // too): the burn report's final version needs the DAQ file.
                     crate::sd_download::schedule_launch_fetch();
                     crate::burn_report::capture_saved(&capture, &saved.folder);
+                    if capture.kind != EventKind::GroundTest {
+                        crate::recording_preview::flight_saved(root);
+                    }
                 }
                 if capture.kind == EventKind::FillDumpTest {
                     // The DAQ part is cut from the DAQ's ordinary session file

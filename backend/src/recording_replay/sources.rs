@@ -135,6 +135,16 @@ pub(crate) async fn open(state: &AppState, id: &str) -> Result<SqlitePool, Statu
     }
 }
 
+/// Opens `id` like [`open`] but never through the shared cache: background
+/// work (the list previews, `recording_preview`) must not evict a replay
+/// someone is watching. The caller closes the pool.
+pub(crate) async fn open_uncached(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
+    match Source::parse(id).ok_or(StatusCode::BAD_REQUEST)? {
+        Source::File(id) => open_file(root, &id).await,
+        other => build(root, &other).await,
+    }
+}
+
 pub(super) async fn open_recorded_file(root: &Path, id: &str) -> Result<SqlitePool, StatusCode> {
     let path = crate::recording_export::recording_path(root, id).await?;
     SqlitePoolOptions::new()

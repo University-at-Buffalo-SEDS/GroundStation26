@@ -119,6 +119,31 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
   time text (`apply_preview.basis` no longer holds the plan's time; use
   `apply_preview.computed_ms`).
 
+## List previews of saved fires and flights
+
+Each row of `GET /api/fire_archive` and `GET /api/recordings/flights` carries
+`preview`, a small chart to draw on the row's card (the app, FlightForge's
+station integration) without downloading the record. Code:
+`backend/src/recording_preview.rs`.
+
+- Shape: `preview: {x_s: [...], y: [...], kind}`, the two arrays the same
+  length, at most 100 points, in time order. `kind` is `"thrust_n"` (a fire:
+  thrust in N against seconds from ignition, from the record's thrust curve,
+  the burn report's) or `"altitude_m"` (a flight: altitude in m against
+  seconds from the flight review's curve zero, T-0, liftoff or Launch
+  acceptance, from the flight's best data, `replay_id`). `x_s` to 0.01 s, `y`
+  to 0.1. `preview` is null when the record has no such data.
+- The downsampling keeps each bucket's minimum and maximum, so the peak
+  thrust and the apogee survive.
+- Computed once (when the fire's curve or the flight's capture is saved, else
+  on the record's first list) and kept beside the record in `preview.json`
+  (the fire's archive folder, the capture's folder). The file names the data
+  it was made from, so a list reads only it; a record whose data changed (a
+  board SD file merged in, a curve rewritten) gets a fresh preview on its next
+  list. The first list after an upgrade reads each older flight's capture
+  once. Read only otherwise.
+- Fixtures: `fire-archive/list` and `replay-flights/list`.
+
 ## Deleting saved data
 
 Event captures and legacy recordings (with everything stored beside them),

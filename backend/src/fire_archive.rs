@@ -322,6 +322,7 @@ fn save_record_with_traces(
     std::fs::create_dir_all(&folder)?;
     if let Some(curve) = curve {
         write_atomic(&folder.join(CURVE_FILE), curve.as_bytes())?;
+        crate::recording_preview::fire_saved(&folder);
     }
     if let Some(tank) = tank {
         write_atomic(&folder.join(TANK_FILE), tank.as_bytes())?;
@@ -1157,9 +1158,19 @@ async fn get_list(
         .as_deref()
         .is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     let data = data_dir(&state);
-    let fires = tokio::task::spawn_blocking(move || listing::list(&data, include_no_burn))
-        .await
-        .unwrap_or_default();
+    let fires = tokio::task::spawn_blocking(move || {
+        // Each record with its small thrust chart (`recording_preview`, cached).
+        listing::list(&data, include_no_burn)
+            .into_iter()
+            .map(|r| {
+                let mut row = serde_json::to_value(&r).unwrap_or_default();
+                row["preview"] = crate::recording_preview::fire(&archive_dir(&data).join(&r.id));
+                row
+            })
+            .collect::<Vec<serde_json::Value>>()
+    })
+    .await
+    .unwrap_or_default();
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!({ "fires": fires })),
