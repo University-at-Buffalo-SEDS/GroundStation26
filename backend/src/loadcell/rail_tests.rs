@@ -11,7 +11,7 @@ fn kg1000_update(
     zero_raw: Option<f32>,
     captures: &[f32],
 ) -> CalibrationUpdate {
-    let mut calibration = LoadcellCalibrationFile::default();
+    let mut calibration = LoadcellCalibrationFile::amp_inputs_for_test();
     calibration.extra_channels.insert(
         "ch1".into(),
         GenericCalibrationChannel {
@@ -44,7 +44,11 @@ fn kg1000_update(
             })
             .collect(),
     );
-    CalibrationUpdate::based_on(&LoadcellCalibrationFile::default(), "ch1", calibration)
+    CalibrationUpdate::based_on(
+        &LoadcellCalibrationFile::amp_inputs_for_test(),
+        "ch1",
+        calibration,
+    )
 }
 
 #[test]
@@ -94,7 +98,7 @@ fn rails_match_the_former_raw_limits_through_k() {
 #[test]
 fn save_rejects_points_or_zero_captured_at_a_rail() {
     let _sim = crate::flight_sim::test_support::thread_sim(false);
-    let current = LoadcellCalibrationFile::default();
+    let current = LoadcellCalibrationFile::amp_inputs_for_test();
     let err = merge_channel_update(
         &current,
         &kg1000_update(&[(100.0, CLIP_V)], Some(ZERO_V), &[]),
@@ -119,7 +123,7 @@ fn save_rejects_points_or_zero_captured_at_a_rail() {
     .unwrap();
     assert_eq!(ok.extra_channels["ch1"].points.len(), 1);
     // The P6 differential KG50 scale is not mistaken for a clip.
-    let mut p6 = LoadcellCalibrationFile::default();
+    let mut p6 = LoadcellCalibrationFile::amp_inputs_for_test();
     switch_kg50_input(&mut p6, Kg50Input::P6Differential);
     let mut update = p6.clone();
     update.extra_channels.insert(
@@ -139,7 +143,7 @@ fn save_rejects_points_or_zero_captured_at_a_rail() {
 
 #[test]
 fn save_refuses_a_legacy_raw_scale_calibration() {
-    let current = LoadcellCalibrationFile::default();
+    let current = LoadcellCalibrationFile::amp_inputs_for_test();
     let mut update = kg1000_update(&[(100.0, LOAD_V)], Some(ZERO_V), &[]);
     update.calibration.version = 1;
     let err = merge_channel_update(&current, &update)
@@ -154,7 +158,7 @@ fn save_refuses_a_legacy_raw_scale_calibration() {
 
 #[test]
 fn save_drops_temperature_captures_without_a_matching_point() {
-    let current = LoadcellCalibrationFile::default();
+    let current = LoadcellCalibrationFile::amp_inputs_for_test();
     let saved = merge_channel_update(
         &current,
         &kg1000_update(&[(100.0, LOAD_V)], Some(ZERO_V), &[0.0, 50.0, 100.0]),
@@ -181,7 +185,7 @@ fn history_replay_withholds_weight_for_railed_volts_and_keeps_volts() {
             m: Some(9481.619 / K),
             b: Some(-114.0),
         },
-        ..LoadcellCalibrationFile::default()
+        ..LoadcellCalibrationFile::amp_inputs_for_test()
     };
     let mut replay =
         HistoryCalibration::new(cfg, &FillTargetsConfig::default(), FlightState::Startup);
@@ -216,7 +220,7 @@ fn rails_apply_to_daq_volts_but_not_to_the_station_simulator_kg() {
     // rail as volts: it saves under the simulator.
     let update = kg1000_update(&[(5.0, 5.0), (10.0, 10.0)], Some(0.0), &[]);
     assert!(
-        merge_channel_update(&LoadcellCalibrationFile::default(), &update).is_ok(),
+        merge_channel_update(&LoadcellCalibrationFile::amp_inputs_for_test(), &update).is_ok(),
         "kg points are not volts at a rail"
     );
 }

@@ -47,9 +47,14 @@ async fn calibration_request(
     };
     match kind {
         0 => {
-            let mut calibration = loadcell::LoadcellCalibrationFile::default();
-            calibration.ch1.m = Some(2.0);
             let base = state.loadcell_calibration.lock().unwrap().clone();
+            // An editor save made under the station's current inputs.
+            let mut calibration = loadcell::LoadcellCalibrationFile {
+                kg50_input: base.kg50_input,
+                kg1000_input: base.kg1000_input,
+                ..Default::default()
+            };
+            calibration.ch1.m = Some(2.0);
             set_loadcell_calibration(
                 State(state),
                 headers,
@@ -134,6 +139,9 @@ async fn kg50_input_selection_persists_and_is_compared_with_the_board_report() {
     use crate::kg50_input_sync::SyncState;
     use loadcell::Kg50Input;
     let (_root, state, headers, router, _) = fixture().await;
+    // Starts on the amplified inputs (AMP2/AMP1), so P6 is a change.
+    *state.loadcell_calibration.lock().unwrap() =
+        loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     let ty = crate::telemetry_schema::data_type("DAQ_KG50_INPUT");
     router
         .enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_WRITE)
@@ -192,6 +200,9 @@ async fn mcp_reference_setting_converts_and_resends_the_calibration() {
         return;
     }
     let (_root, state, headers, router, _) = fixture().await;
+    // Starts on the amplified inputs (AMP2/AMP1), so P6 is a change.
+    *state.loadcell_calibration.lock().unwrap() =
+        loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     for name in [
         "DAQ_MCP_REFERENCE",
         "DAQ_LOADCELL_CALIBRATION",
@@ -301,6 +312,9 @@ async fn calibration_writes_are_revisioned_and_keep_the_reference_they_were_take
         return;
     }
     let (_root, state, headers, _router, _) = fixture().await;
+    // Starts on the amplified inputs (AMP2/AMP1), so P6 is a change.
+    *state.loadcell_calibration.lock().unwrap() =
+        loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     let current = || state.loadcell_calibration.lock().unwrap().clone();
     async fn text(response: Response) -> (StatusCode, String) {
         let status = response.status();

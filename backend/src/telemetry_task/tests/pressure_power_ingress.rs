@@ -177,6 +177,9 @@ async fn chamber_testfire_csv_joins_actual_recorded_rows_without_duplicates_or_o
 async fn chamber_packet_keeps_loadcell_calibration_and_persists_pressure_with_both_clocks() {
     let (db_tx, mut db_rx) = mpsc::channel(16);
     let state = test_app_state(db_tx.clone()).await;
+    // DAQ_LOADCELL_CHAMBER carries KG1000 only while AMP1 is selected.
+    *state.loadcell_calibration.lock().unwrap() =
+        crate::loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     let pkt = Packet::new(
         crate::telemetry_schema::data_type("DAQ_LOADCELL_CHAMBER"),
         &[crate::telemetry_schema::endpoint("GROUND_STATION")],

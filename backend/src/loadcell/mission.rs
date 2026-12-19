@@ -21,7 +21,15 @@ struct Kg50 {
 }
 fn read_channel(cfg: &LoadcellCalibrationFile, channel: &str, sensor: &str) -> Channel {
     Channel {
-        calibration: cfg.extra_channels.get(channel).cloned().unwrap_or_default(),
+        // An input with no calibration yet (P6 before its first fit) reads as
+        // an empty channel under the station's reference, the form it takes
+        // once installed, so the document stays canonical.
+        calibration: cfg.extra_channels.get(channel).cloned().unwrap_or_else(|| {
+            GenericCalibrationChannel {
+                fitted_mcp_vref_v: matches!(channel, "ch1" | "kg50").then_some(cfg.mcp_vref_v),
+                ..Default::default()
+            }
+        }),
         thermal: cfg.thermal.get(sensor).cloned(),
         noise: cfg.noise.get(sensor).cloned(),
         captures: cfg
@@ -228,7 +236,7 @@ mod tests {
     use super::*;
     #[test]
     fn independent_channels_merge_and_explicit_reset_cannot_resurrect_legacy_fit() {
-        let mut a = LoadcellCalibrationFile::default();
+        let mut a = LoadcellCalibrationFile::amp_inputs_for_test();
         normalize_calibration(&mut a);
         a.extra_channels.entry("ch1".into()).or_default().linear.m = Some(11.);
         sync_extra_channels_into_legacy(&mut a);
@@ -264,7 +272,7 @@ mod tests {
     }
     #[test]
     fn physical_input_and_both_profiles_travel_as_one_document() {
-        let mut a = LoadcellCalibrationFile::default();
+        let mut a = LoadcellCalibrationFile::amp_inputs_for_test();
         normalize_calibration(&mut a);
         a.extra_channels.get_mut("kg50").unwrap().linear.m = Some(10.);
         let old = snapshot(&a).unwrap();
@@ -286,7 +294,7 @@ mod tests {
     }
     #[test]
     fn stale_compare_unknown_fields_and_malformed_values_are_rejected_without_mutation() {
-        let a = LoadcellCalibrationFile::default();
+        let a = LoadcellCalibrationFile::amp_inputs_for_test();
         let docs = snapshot(&a).unwrap();
         let mut edit = docs["calibration/ch1"].clone();
         edit["calibration"]["linear"]["m"] = serde_json::json!(7.);
@@ -316,7 +324,7 @@ mod persistence_tests {
     }
     #[test]
     fn failed_durable_save_cannot_change_live_calibration() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         let before = serde_json::to_value(&cfg).unwrap();
         let incoming = pending(&cfg);
         assert!(apply_and_save(&mut cfg, &incoming, |_| Err("disk unavailable".into())).is_err());
@@ -324,7 +332,7 @@ mod persistence_tests {
     }
     #[test]
     fn stale_compare_is_rejected_before_persistence_and_success_changes_only_one_document() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         let incoming = pending(&cfg);
         cfg.full_mass_kg = Some(11.0);
         assert!(apply_and_save(&mut cfg, &incoming, |_| panic!("stale value persisted")).is_err());
@@ -346,7 +354,7 @@ mod persistence_tests {
     }
     #[test]
     fn a_peer_calibration_under_another_mcp_reference_is_rejected() {
-        let mut local = LoadcellCalibrationFile::default();
+        let mut local = LoadcellCalibrationFile::amp_inputs_for_test();
         normalize_calibration(&mut local);
         let mut peer = local.clone();
         peer.extra_channels.get_mut("ch1").unwrap().linear.m = Some(321.0);

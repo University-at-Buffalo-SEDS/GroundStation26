@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod fit;
+mod input_defaults;
 mod input_settings;
 mod migration;
 mod point_reference;
@@ -15,6 +16,7 @@ mod selected_input;
 mod thermal;
 mod update;
 pub use fit::*;
+pub use input_defaults::*;
 pub use input_settings::*;
 pub use migration::*;
 pub use point_reference::*;
@@ -174,11 +176,14 @@ pub struct GenericCalibrationChannel {
     pub zero_changed_ms: Option<i64>,
 }
 
+/// The DAQ's 50 kg input, sent as DAQ_KG50_INPUT. P6 is the default, as in
+/// the DAQ firmware (`DAQ_KG50_INPUT_DEFAULT`). A calibration file without the
+/// field predates that and reads as AMP2 (`input_defaults`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kg50Input {
-    #[default]
     Amp2,
+    #[default]
     P6Differential,
 }
 impl Kg50Input {
@@ -197,12 +202,14 @@ impl Kg50Input {
 /// The DAQ's 1000 kg (thrust) input, sent as DAQ_KG1000_INPUT. AMP1 reads
 /// CH0 through the amplifier; P5 reads connector P5 pins 3/4 as the MCP3564R
 /// differential channel CH4-CH5 at gain 4. Each input keeps its own
-/// calibration (`kg1000_profiles`).
+/// calibration (`kg1000_profiles`). P5 is the default, as in the DAQ firmware
+/// (`DAQ_KG1000_INPUT_DEFAULT`; AMP1 is defective). A calibration file without
+/// the field predates that and reads as AMP1 (`input_defaults`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kg1000Input {
-    #[default]
     Amp1,
+    #[default]
     P5Differential,
 }
 impl Kg1000Input {
@@ -246,7 +253,8 @@ impl std::fmt::Debug for LocalSourceArchive {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadcellCalibrationFile {
-    #[serde(default)]
+    /// Missing in a file: AMP2, the default when the file was written.
+    #[serde(default = "input_defaults::legacy_kg50_input")]
     pub kg50_input: Kg50Input,
     /// Revision of `kg50_input`; never moves backwards. See `kg50_input_packet`.
     #[serde(default)]
@@ -255,7 +263,8 @@ pub struct LoadcellCalibrationFile {
     pub kg50_input_profiles: BTreeMap<String, Kg50InputProfile>,
     /// The 1000 kg input the DAQ scans. The active KG1000 calibration (`ch1`)
     /// belongs to it; the other input's calibration waits in `kg1000_profiles`.
-    #[serde(default)]
+    /// Missing in a file: AMP1, the default when the file was written.
+    #[serde(default = "input_defaults::legacy_kg1000_input")]
     pub kg1000_input: Kg1000Input,
     /// Revision of `kg1000_input`; never moves backwards (as `kg50_input_stamp_ms`).
     #[serde(default)]
@@ -328,11 +337,26 @@ pub struct LoadcellCalibrationFile {
     /// `check_base`). A file saved before revisions existed loads as 0.
     #[serde(default)]
     pub revision: u64,
+    /// Which input defaults this file was written under
+    /// (`input_defaults::INPUT_DEFAULTS_REVISION`). 0, or missing: before the
+    /// P6/P5 defaults; loading moves an untouched file to them once.
+    #[serde(default)]
+    pub input_defaults_revision: u32,
 }
 
 impl LoadcellCalibrationFile {
     pub(crate) fn has_local_kg1000_archive(&self) -> bool {
         self.kg1000_input_profiles.is_some()
+    }
+    /// A new file on the amplified inputs (KG50 on AMP2, KG1000 on AMP1),
+    /// the defaults before P6/P5: for tests of those inputs.
+    #[cfg(test)]
+    pub(crate) fn amp_inputs_for_test() -> Self {
+        Self {
+            kg50_input: Kg50Input::Amp2,
+            kg1000_input: Kg1000Input::Amp1,
+            ..Self::default()
+        }
     }
 }
 
@@ -378,6 +402,7 @@ impl Default for LoadcellCalibrationFile {
             mcp_vref_note: String::new(),
             mcp_vref_changed_ms: 0,
             revision: 0,
+            input_defaults_revision: INPUT_DEFAULTS_REVISION,
         }
     }
 }
@@ -429,7 +454,7 @@ mod thermal_tests {
     use super::*;
     #[test]
     fn inconclusive_points_preserve_existing_correction_and_small_span_can_fit() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         cfg.thermal.insert(
             "KG1000".into(),
             ThermalCalibration {
@@ -457,7 +482,7 @@ mod thermal_tests {
     }
     #[test]
     fn fit_corrects_both_directions_and_requires_temperature() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         assert_eq!(
             temperature_corrected_raw(&cfg, "KG1000", 12.0, None),
             Some(12.0)
@@ -538,7 +563,7 @@ mod temperature_capture_tests {
     }
     #[test]
     fn calibration_keeps_temperature_and_legacy_json_loads() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         record_capture_temperature(&mut cfg, "ch1", 0., 0.01, Some(24.));
         record_capture_temperature(&mut cfg, "ch1", 10., 0.04, Some(25.));
         let saved: LoadcellCalibrationFile =
@@ -566,7 +591,7 @@ mod kg50_input_tests {
     use super::*;
     #[test]
     fn source_switch_preserves_calibration_and_requires_new_p6_fit() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         normalize_calibration(&mut cfg);
         cfg.extra_channels.get_mut("kg50").unwrap().linear.m = Some(123.0);
         switch_kg50_input(&mut cfg, Kg50Input::P6Differential);
@@ -661,7 +686,7 @@ mod history_calibration_tests {
                 m: Some(128.),
                 b: Some(2.),
             },
-            ..LoadcellCalibrationFile::default()
+            ..LoadcellCalibrationFile::amp_inputs_for_test()
         };
         // Volts stay inside the DAQ ADC range (exact binary fractions).
         cfg.thermal.insert(
@@ -704,7 +729,7 @@ mod history_calibration_tests {
                 m: Some(192.),
                 b: Some(1.),
             },
-            ..LoadcellCalibrationFile::default()
+            ..LoadcellCalibrationFile::amp_inputs_for_test()
         };
         let mut replay =
             HistoryCalibration::new(cfg, &FillTargetsConfig::default(), FlightState::Startup);

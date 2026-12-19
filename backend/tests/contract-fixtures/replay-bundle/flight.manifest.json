@@ -128,18 +128,18 @@
       "sha256": "895cf7b7a317d99f8578150007eff67bfcd5b1d384e619a254c11e17c8b46930"
     },
     {
-      "bytes": 1239,
+      "bytes": 1190,
       "media_type": "application/json",
       "path": "config/calibration.json",
       "route": "/api/calibration",
-      "sha256": "258f4ec00bf819adcea12fe5f940c6c00c84f1b9e167478274c686471463dc2b"
+      "sha256": "59f6d9441875ab57470a8de4fbc546dd8a0cf1ba849702d53896f7b2e912561d"
     },
     {
-      "bytes": 2155,
+      "bytes": 2212,
       "media_type": "application/json",
       "path": "config/calibration_config.json",
       "route": "/api/calibration_config",
-      "sha256": "005f2a645b466e3b7917b27bb4f0ab28cb61e835ddfa54f1625d894bbbafcb55"
+      "sha256": "938432b1ae7a582ac81d276bce229f7a069b07346c58db3eae443e065bfeeba9"
     },
     {
       "bytes": 49748,
@@ -191,18 +191,18 @@
       "sha256": "26b3426b2593763c96d0890b4a77a0bbf66d13fc512b0c6b138a23c290f30a2a"
     },
     {
-      "bytes": 80,
+      "bytes": 91,
       "media_type": "application/json",
       "path": "config/station/kg50_input.json",
       "route": "/api/calibration/kg50_input",
-      "sha256": "8ef1555c279c8b5a921d958163bd09578494781166469212646ac984df3d9844"
+      "sha256": "ae880106895c1b96ea094e62897140117692c0cbc70cb6908eb2eb68416edcdb"
     },
     {
-      "bytes": 80,
+      "bytes": 91,
       "media_type": "application/json",
       "path": "config/station/kg1000_input.json",
       "route": "/api/calibration/kg1000_input",
-      "sha256": "442c36da2bb65cf4ba3647dd6290c8da016b562281c256ebeccf4970bbf07890"
+      "sha256": "a57264b78ed1b92761bf822fda917b3811aefa7e6e0221ec91f12aa270c4bac8"
     },
     {
       "bytes": 528,
@@ -226,11 +226,11 @@
       "sha256": "06f26cea6a81192cd4600c5c5da9680247365948efbb551515bf96d52196b423"
     },
     {
-      "bytes": 2782,
+      "bytes": 3474,
       "media_type": "application/json",
       "path": "config/station/station_parameters.json",
       "route": "/api/station/parameters",
-      "sha256": "adc3e6c6939f39135482711ecc92a687717d88bed0fbc3cb8aa2fe45e3bfad49"
+      "sha256": "eaf2c67c3841ade42ab946804aae9a2e3582d810446c1ad9692bb8c2370ddf77"
     },
     {
       "bytes": 2268,

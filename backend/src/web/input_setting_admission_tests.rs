@@ -12,7 +12,7 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, which: usize) -> (St
             State(state.clone()),
             headers.clone(),
             Json(Kg50InputRequest {
-                input: loadcell::Kg50Input::P6Differential,
+                input: loadcell::Kg50Input::Amp2,
             }),
         )
         .await
@@ -21,7 +21,7 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, which: usize) -> (St
             State(state.clone()),
             headers.clone(),
             Json(Kg1000InputRequest {
-                input: loadcell::Kg1000Input::P5Differential,
+                input: loadcell::Kg1000Input::Amp1,
             }),
         )
         .await
@@ -44,8 +44,9 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, which: usize) -> (St
 fn changed(state: &AppState, which: usize) -> bool {
     let cfg = state.loadcell_calibration.lock().unwrap();
     match which {
-        0 => cfg.kg50_input == loadcell::Kg50Input::P6Differential,
-        1 => cfg.kg1000_input == loadcell::Kg1000Input::P5Differential,
+        // Away from the P6/P5 defaults a new station starts on.
+        0 => cfg.kg50_input == loadcell::Kg50Input::Amp2,
+        1 => cfg.kg1000_input == loadcell::Kg1000Input::Amp1,
         _ => !cfg.chamber_pt_installed,
     }
 }

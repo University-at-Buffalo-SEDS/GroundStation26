@@ -356,6 +356,9 @@ async fn launch_zero_capture_is_nonblocking_and_retains_tare_without_automatic_a
 async fn kg50_packet_records_raw_and_calibrated_and_updates_fill_mass() {
     let (db_tx, mut db_rx) = mpsc::channel(8);
     let state = test_app_state(db_tx.clone()).await;
+    // AMP2/AMP1 volts: the amplified inputs.
+    *state.loadcell_calibration.lock().unwrap() =
+        loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     let db_overflow = test_db_overflow();
     *state.latest_fill_mass_kg.lock().unwrap() = Some(123.0);
     state
@@ -444,6 +447,9 @@ async fn kg50_packet_records_raw_and_calibrated_and_updates_fill_mass() {
 async fn over_range_markers_reach_live_rows_derived_rows_recording_and_replay() {
     let (db_tx, mut db_rx) = mpsc::channel(64);
     let state = test_app_state(db_tx.clone()).await;
+    // AMP2/AMP1 volts: the amplified inputs.
+    *state.loadcell_calibration.lock().unwrap() =
+        loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     let db_overflow = test_db_overflow();
     {
         let mut cfg = state.loadcell_calibration.lock().unwrap();
@@ -745,6 +751,9 @@ async fn daq_kg1000_rails_hold_at_the_2_2_v_reference() {
     let _sim = crate::flight_sim::test_support::thread_sim(false);
     let (db_tx, _db_rx) = mpsc::channel(8);
     let state = test_app_state(db_tx).await;
+    // AMP2/AMP1 volts: the amplified inputs.
+    *state.loadcell_calibration.lock().unwrap() =
+        loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     {
         let mut cfg = state.loadcell_calibration.lock().unwrap();
         // The board's internal reference measures about 2.2 V until its repair.

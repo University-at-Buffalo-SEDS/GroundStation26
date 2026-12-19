@@ -211,7 +211,7 @@ mod tests {
     }
 
     fn fitted_file() -> LoadcellCalibrationFile {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         normalize_calibration(&mut cfg);
         let ch1 = cfg.extra_channels.get_mut("ch1").unwrap();
         ch1.linear = ChannelLinear {
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn rail_limits_follow_the_reference() {
-        let mut cfg = LoadcellCalibrationFile::default();
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         assert_eq!(loadcell_rail_limits_for(&cfg, "KG50"), Some((-2.4, 2.4)));
         cfg.mcp_vref_v = 2.2;
         assert_eq!(loadcell_rail_limits_for(&cfg, "KG1000").unwrap().1, 2.2);

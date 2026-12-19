@@ -516,6 +516,10 @@ pub(super) fn from_old_format(old: OldCalibrationFile) -> LoadcellCalibrationFil
     let mut cfg = LoadcellCalibrationFile {
         version: default_calibration_version(),
         full_mass_kg: Some(old.full_mass_kg.max(0.001)),
+        // Written under the AMP2/AMP1 defaults; `migrate_input_defaults` decides.
+        kg50_input: Kg50Input::Amp2,
+        kg1000_input: Kg1000Input::Amp1,
+        input_defaults_revision: 0,
         ..LoadcellCalibrationFile::default()
     };
     for s in old.sensors {
@@ -561,6 +565,7 @@ pub(super) fn load_or_default_at(
     }
     migrate_calibration(&mut cfg);
     normalize_calibration(&mut cfg);
+    migrate_input_defaults(&mut cfg);
     if cfg.kg50_input_stamp_ms == 0 {
         cfg.kg50_input_stamp_ms = crate::telemetry_task::get_current_timestamp_ms();
     }

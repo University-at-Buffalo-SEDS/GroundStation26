@@ -2,7 +2,7 @@
 use super::*;
 
 fn amp1_calibrated() -> LoadcellCalibrationFile {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     let ch1 = cfg.extra_channels.entry("ch1".into()).or_default();
     ch1.linear = ChannelLinear {
         m: Some(2000.0),

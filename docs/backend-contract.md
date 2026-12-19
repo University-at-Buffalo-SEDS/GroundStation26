@@ -209,9 +209,37 @@ reason. Code: `backend/src/data_delete.rs`.
 The DAQ's 1000 kg (thrust) input is a station setting, `kg1000_input`, in
 the generic settings catalog next to `kg50_input` (label "1000 kg input",
 section `loadcells`, permission `calibration_edit`). Values: `amp1` (CH0
-through AMP1, the default) and `p5_differential` (connector P5 pins 3/4,
-MCP3564R differential CH4-CH5 at gain 4). The app's control comes from
+through AMP1) and `p5_differential` (connector P5 pins 3/4, MCP3564R
+differential CH4-CH5 at gain 4, the default). The app's control comes from
 `GET /api/calibration/inputs` ("Load-cell input settings").
+
+### Default inputs
+
+A new calibration file selects the inputs the DAQ firmware uses on its own:
+`kg50_input` `p6_differential` (`DAQ_KG50_INPUT_DEFAULT`) and `kg1000_input`
+`p5_differential` (`DAQ_KG1000_INPUT_DEFAULT`; AMP1 is defective). Files
+written before that were on `amp2` / `amp1` by default; a file without
+either field still reads as `amp2` / `amp1`. The file's
+`input_defaults_revision` (1 now; 0 or missing before) says which defaults
+it was written under. Loading a revision-0 file moves a cell to its new
+default once, only when the file shows nobody chose or used the old input
+(`loadcell/input_defaults.rs`):
+
+- it is still on `amp2` / `amp1`;
+- it was never switched: no saved profile of the other input in
+  `kg50_input_profiles` / `kg1000_profiles` (every switch saves one); for
+  the 1000 kg cell also `kg1000_input_stamp_ms` 0 (the selection route
+  stamps it) and no archived input profiles. The 50 kg stamp is filled in
+  at every load, so it tells nothing;
+- it holds no calibration on that input: no points, zero, thermal, noise or
+  capture records, only the identity fit of a new file.
+
+A cell calibrated on its old default input keeps that input and its
+calibration (an AMP2/AMP1 calibration never applies to P6/P5); select the
+new input in Settings to move it. A moved 50 kg selection gets a new
+`kg50_input_stamp_ms`, so the DAQ's cached AMP2 value from this station
+cannot outrank it. The file is then saved at revision 1 and never examined
+again, so a later selection of `amp2` or `amp1` is kept.
 
 - `GET /api/calibration/kg1000_input` returns
   `{selected, board_input, board_age_ms, state}` exactly as

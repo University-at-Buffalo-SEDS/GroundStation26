@@ -4,7 +4,7 @@ fn json(cfg: &LoadcellCalibrationFile) -> serde_json::Value {
 }
 #[test]
 fn stale_save_and_reset_preserve_the_other_loadcell_in_both_directions() {
-    let mut current = LoadcellCalibrationFile::default();
+    let mut current = LoadcellCalibrationFile::amp_inputs_for_test();
     normalize_calibration(&mut current);
     current.extra_channels.get_mut("ch1").unwrap().linear.m = Some(1234.0);
     current.extra_channels.get_mut("ch1").unwrap().zero_raw = Some(0.03);
@@ -24,7 +24,7 @@ fn stale_save_and_reset_preserve_the_other_loadcell_in_both_directions() {
     // Also stamps each load cell with its MCP3564R reference.
     normalize_calibration(&mut current);
     let original = json(&current);
-    let mut stale = LoadcellCalibrationFile::default();
+    let mut stale = LoadcellCalibrationFile::amp_inputs_for_test();
     normalize_calibration(&mut stale);
     stale.extra_channels.get_mut("kg50").unwrap().linear.m = Some(5678.0);
     let saved = merge_channel_update(
@@ -44,7 +44,11 @@ fn stale_save_and_reset_preserve_the_other_loadcell_in_both_directions() {
     assert_eq!(saved.extra_channels["kg50"].linear.m, Some(5678.0));
     let reset = merge_channel_update(
         &saved,
-        &CalibrationUpdate::based_on(&saved, "ch1", LoadcellCalibrationFile::default()),
+        &CalibrationUpdate::based_on(
+            &saved,
+            "ch1",
+            LoadcellCalibrationFile::amp_inputs_for_test(),
+        ),
     )
     .unwrap();
     assert_eq!(
@@ -65,7 +69,7 @@ fn saving_backs_up_the_previous_file_and_unchanged_saves_do_not_add_backups() {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("calibration.json");
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     save_at(&cfg, &path).unwrap();
     let previous = std::fs::read(&path).unwrap();
     cfg.ch1.m = Some(100.0);
@@ -90,12 +94,14 @@ fn saving_backs_up_the_previous_file_and_unchanged_saves_do_not_add_backups() {
 #[test]
 fn unscoped_save_is_rejected_and_source_guard_applies_only_to_kg50() {
     assert!(
-        serde_json::from_value::<CalibrationUpdate>(json(&LoadcellCalibrationFile::default()))
-            .is_err()
+        serde_json::from_value::<CalibrationUpdate>(json(
+            &LoadcellCalibrationFile::amp_inputs_for_test()
+        ))
+        .is_err()
     );
-    let mut current = LoadcellCalibrationFile::default();
+    let mut current = LoadcellCalibrationFile::amp_inputs_for_test();
     switch_kg50_input(&mut current, Kg50Input::P6Differential);
-    let stale = LoadcellCalibrationFile::default();
+    let stale = LoadcellCalibrationFile::amp_inputs_for_test();
     assert!(
         merge_channel_update(
             &current,
@@ -121,7 +127,7 @@ fn kg1000_archive_survives_startup_rewrite_without_applying_stored_profiles() {
         std::env::temp_dir().join(format!("gs-archived-input-{}", rand::random::<u128>()));
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("synthetic.json");
-    let mut original = json(&LoadcellCalibrationFile::default());
+    let mut original = json(&LoadcellCalibrationFile::amp_inputs_for_test());
     original["version"] = 1.into();
     let archives = serde_json::json!({
         "amp1": {"source_note": "first archived fixture", "channel": {"linear": {"m": 42}}},
@@ -174,7 +180,7 @@ fn kg1000_archive_survives_startup_rewrite_without_applying_stored_profiles() {
 
 #[test]
 fn kg1000_archive_remains_owned_by_the_station_during_an_unrelated_edit() {
-    let mut source = json(&LoadcellCalibrationFile::default());
+    let mut source = json(&LoadcellCalibrationFile::amp_inputs_for_test());
     let archives = serde_json::json!({"p5_differential":{"opaque":{"source_id":"fixture-only"}}});
     source["kg1000_input_profiles"] = archives.clone();
     let current: LoadcellCalibrationFile = serde_json::from_value(source.clone()).unwrap();

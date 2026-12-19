@@ -19,7 +19,7 @@ fn close(a: f64, b: f64, tolerance: f64) -> bool {
 
 #[test]
 fn amp1_keeps_the_capture_limits_the_app_used_to_hard_code() {
-    let cfg = LoadcellCalibrationFile::default();
+    let cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     let (input, unit, limits) = served(&cfg, "KG1000");
     assert_eq!(
         (input.id.as_str(), input.connector.as_str(), unit),
@@ -44,7 +44,7 @@ fn amp1_keeps_the_capture_limits_the_app_used_to_hard_code() {
 
 #[test]
 fn p5_has_no_amplifier_floor_and_rails_inside_a_quarter_of_the_reference() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     switch_kg1000_input(&mut cfg, Kg1000Input::P5Differential);
     let (input, unit, limits) = served(&cfg, "KG1000");
     assert_eq!(input.id, "p5_differential");
@@ -71,7 +71,7 @@ fn p5_has_no_amplifier_floor_and_rails_inside_a_quarter_of_the_reference() {
 
 #[test]
 fn an_amp1_calibration_is_never_reported_as_calibrating_p5() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     let ch1 = cfg.extra_channels.entry("ch1".into()).or_default();
     ch1.linear = ChannelLinear {
         m: Some(2000.0),
@@ -87,7 +87,7 @@ fn an_amp1_calibration_is_never_reported_as_calibrating_p5() {
 
 #[test]
 fn kg50_inputs_keep_their_limits() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     let (input, unit, amp2) = served(&cfg, "KG50");
     assert_eq!((input.id.as_str(), unit), ("amp2", "V"));
     assert_eq!(
@@ -108,15 +108,19 @@ fn kg50_inputs_keep_their_limits() {
 
 #[test]
 fn readings_in_kg_from_the_station_flight_model_get_no_rails() {
-    let (_, _, limits) =
-        selected_input_for(&LoadcellCalibrationFile::default(), "KG1000", false).unwrap();
+    let (_, _, limits) = selected_input_for(
+        &LoadcellCalibrationFile::amp_inputs_for_test(),
+        "KG1000",
+        false,
+    )
+    .unwrap();
     assert_eq!((limits.rail_low, limits.rail_high), (None, None));
     assert!(limits.refuse_unsteady);
 }
 
 #[test]
 fn the_served_layout_describes_the_selected_inputs_and_keeps_configured_limits() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     switch_kg1000_input(&mut cfg, Kg1000Input::P5Differential);
     let mut layout = built_in_calibration_tab_layout();
     let configured = CaptureLimits {

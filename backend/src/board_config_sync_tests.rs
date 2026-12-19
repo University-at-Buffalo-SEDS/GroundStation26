@@ -369,6 +369,8 @@ async fn keeping_the_actuators_drive_adopts_it_without_a_set() {
 
 fn non_default_calibration(state: &AppState) -> u32 {
     let mut calibration = state.loadcell_calibration.lock().unwrap();
+    // The DAQ's on-board coefficients are AMP1's: change them.
+    *calibration = crate::loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     calibration.ch1.m = Some(2.5 + f32::from(rand::random::<u8>()) / 1e3);
     crate::network_variables::daq_calibration_identity(&calibration).unwrap()
 }
@@ -460,7 +462,7 @@ async fn a_daq_calibration_from_another_writer_is_a_conflict() {
 
 #[test]
 fn the_daq_identity_continues_over_the_reference_float() {
-    let mut cfg = crate::loadcell::LoadcellCalibrationFile::default();
+    let mut cfg = crate::loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     crate::loadcell::normalize_calibration(&mut cfg);
     cfg.ch1.m = Some(1234.5);
     cfg.extra_channels.get_mut("ch1").unwrap().linear.m = Some(1234.5);

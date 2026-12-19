@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn kg50_calibration_is_independent_and_matches_daq_polynomial_with_tare() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     assert_eq!(calibrated_weight_kg(&cfg, "KG50", 2.0), Some(2.0));
     cfg.extra_channels.insert(
         "kg50".into(),
@@ -48,7 +48,7 @@ fn kg50_calibration_is_independent_and_matches_daq_polynomial_with_tare() {
 
 #[test]
 fn captured_zero_shifts_linear_output_without_refit() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     cfg.extra_channels.insert(
         "ch1".to_string(),
         GenericCalibrationChannel {
@@ -80,7 +80,7 @@ fn reversed_load_readings_are_not_clipped_at_132_kg() {
             m: Some(9977.795),
             b: Some(-147.32314),
         },
-        ..LoadcellCalibrationFile::default()
+        ..LoadcellCalibrationFile::amp_inputs_for_test()
     };
     let floor = calibrated_weight_kg(&cfg, "KG1000", 0.0014401439).unwrap();
     assert!((floor + 132.95367).abs() < 0.001);
@@ -91,7 +91,7 @@ fn reversed_load_readings_are_not_clipped_at_132_kg() {
 
 #[test]
 fn captured_zero_shifts_polynomial_output_without_refit() {
-    let mut cfg = LoadcellCalibrationFile::default();
+    let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
     cfg.extra_channels.insert(
         "ch1".to_string(),
         GenericCalibrationChannel {

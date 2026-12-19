@@ -786,6 +786,13 @@ calibrated, `ch1` is empty and KG1000 needs calibration.
 draws one control per setting from it (docs/backend-contract.md, "Load-cell
 input settings").
 
+New calibration files default to `kg50_input` `p6_differential` and
+`kg1000_input` `p5_differential`, as the DAQ firmware does;
+`input_defaults_revision` (integer) says which defaults a file was written
+under. An older file still on untouched AMP2/AMP1 defaults is moved once at
+load; one with a calibration or an explicit selection keeps it
+(docs/backend-contract.md, "Default inputs").
+
 `GET /api/calibration` includes `kg1000_input` and `kg1000_profile_status`.
 `confirmed_input` is the selected input once the DAQ's reports agree with
 it, else null; `needs_calibration` says the selected input has no
