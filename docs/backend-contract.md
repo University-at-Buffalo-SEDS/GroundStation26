@@ -72,6 +72,14 @@ Full description: [motor-provider.md](motor-provider.md).
 - Live prediction: the motor prediction block adds `provider_burn`
   `{key, predicted, reason, computed_ms, computing}` and `motor_setup`.
 - Captures: `details.motor_setup` holds the setup at the capture's start.
+- Captures: `details.daq_launch_file` is the automatic DAQ launch-file
+  fetch's verdict, `{state, message, checked_at_ms, listed}`; `state` is
+  `attached`, `still_open`, `not_attached` or `none_matching`, `message` is
+  plain text to show as is, `listed` the `/LAUNCH` names the DAQ listed
+  ([daq-sd-and-flight-ota.md](daq-sd-and-flight-ota.md)).
+- `GET /api/sd_download` adds `launch_fetch`: `{state, message,
+  updated_at_ms}` of the automatic fetch (`waiting`, `listing`, `fetching`,
+  `done`, `failed`), or null before the first one.
 
 ## Fire archive and the planner's fires
 

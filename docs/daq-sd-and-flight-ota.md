@@ -39,3 +39,31 @@ launch-clock journal must restore the literal pair and stamp before the initial
 network-variable seed. Conflicting existing revisions fail closed rather than
 being overwritten or relabelled with a new timestamp. No new SDK/application
 type IDs or DAQ clock payload schema are introduced.
+
+## Which launch file the station fetches
+
+DAQ firmware names each launch file after the network UTC when it opened it,
+at Launch acceptance: `/LAUNCH/DAQ_LAUNCH_<ms>_<n>.CSV`. Every Launch makes a
+new file, a refused or aborted one too. After a launch, HITL or ground-test
+capture is saved, the station lists `/LAUNCH` (all entries, see "Complete
+listings" in [backend/sd-network-download.md](backend/sd-network-download.md))
+and downloads only the closed files whose name time lies between 60 s before
+the capture's start and 5 s after its end. Captures of the last 24 h that have
+no DAQ launch file yet are matched; a file with another name pattern is not
+fetched automatically. A downloaded file attaches to its capture only if its
+network-UTC rows overlap the capture window, and each attachment queues the
+burn report recompute.
+
+Each owed capture gets a verdict in its manifest, `details.daq_launch_file`:
+`{state, message, checked_at_ms, listed}` with state `attached`,
+`still_open` (the file is still being written), `not_attached` (fetched, but
+its rows do not cover the window or the download did not finish) or
+`none_matching` ("No DAQ launch file for this launch", naming the files the card
+lists). While a capture is still owed, the station lists the card again every
+60 s, at most 5 rounds within an hour. `GET /api/sd_download` shows the last
+state as `launch_fetch`.
+
+At the 2026-12-13 16:22 fire the DAQ (d4ac670) listed only the first file of
+each folder, so the station saw only the refused 13:53 launch's file and
+fetched it; the 16:22 file had to be uploaded by hand. The listing and the
+time match above prevent both.

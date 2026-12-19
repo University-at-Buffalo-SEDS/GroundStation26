@@ -492,7 +492,9 @@ Every attachment, FC or DAQ, queues `burn_report::request_recompute`. The burn r
 
 - **DAQ by network.** `sd_download::fetch_launch_files`, after a `launch` capture is saved:
   - Waits until downloads are allowed (Idle, Landed or Recovery, no sequence, no other transfer), giving up after 1 h.
-  - Lists `/LAUNCH` over SEDSnet port 4511 (`SD_FILE_STREAM_PORT`).
+  - Lists `/LAUNCH` over SEDSnet port 4511 (`SD_FILE_STREAM_PORT`), open files included.
+  - Downloads only the closed files whose name time (`DAQ_LAUNCH_<network ms>_<n>.CSV`, the moment the DAQ opened it at Launch acceptance) lies between 60 s before a launch, HITL or ground-test capture's start and 5 s after its end, for captures of the last 24 h that have no DAQ launch file yet (`sd_download/launch_match.rs`). An earlier attempt's file is not fetched for a later launch.
+  - Records each such capture's verdict in its manifest, `details.daq_launch_file` (`attached`, `still_open`, `not_attached`, `none_matching`, with a plain message), and lists the card again every 60 s while a capture is still owed (at most 5 rounds).
   - Downloads with the SD transfer protocol v2 ([`docs/backend/sd-transfer.md`](backend/sd-transfer.md)): streamed 16 KiB blocks in SDX, 1 KiB DATA messages, window 16, at most 16 KiB/s of DATA (`GS_SD_DOWNLOAD_MAX_BYTES_PER_SEC`; DATA bytes since v2, about 5x as many CSV bytes), to `data/sd-downloads/DAQ/LAUNCH/`. Each block's length and CRC-32 are checked, and the finished copy's SHA-256 is compared with the board's (HASH).
   - A finished file is offered, and `rescan_downloads` re-offers earlier downloads when a capture is saved.
 - **FC by network.** The FC is collected automatically after landing (§3.4a), into `data/sd-downloads/FC/ROOT/`. `rescan_downloads` also re-offers FC launch files found there when a capture is saved.

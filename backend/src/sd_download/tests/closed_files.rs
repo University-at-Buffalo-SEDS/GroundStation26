@@ -15,15 +15,19 @@ async fn background_directory_read_leaves_other_folders_and_full_listing_alone()
     let (running, task) = pump(gs.clone(), daq);
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
 
-    let first = daq_attempt_files(manager, gs.clone(), open_gate())
+    let first = daq_launch_entries(manager, gs.clone(), open_gate())
         .await
         .unwrap();
     assert_eq!(
         first
             .iter()
-            .map(|file| file.name.as_str())
+            .map(|file| (file.name.as_str(), file.open))
             .collect::<Vec<_>>(),
-        ["first.csv", "second.csv"]
+        [
+            ("first.csv", false),
+            ("second.csv", false),
+            ("in-progress.csv", true)
+        ]
     );
     // The end is asked once more after a cursor restart in folder 1 (DAQ
     // firmware that ends every folder after its first file, see list_dir);
@@ -43,8 +47,8 @@ async fn background_directory_read_leaves_other_folders_and_full_listing_alone()
         .unwrap()
         .push((0, "third.csv".into(), vec![6], false));
     card.list_requests.lock().unwrap().clear();
-    let next = daq_attempt_files(manager, gs, open_gate()).await.unwrap();
-    assert_eq!(next.len(), 3);
+    let next = daq_launch_entries(manager, gs, open_gate()).await.unwrap();
+    assert_eq!(next.len(), 4);
     {
         let listings = manager.listings.lock().unwrap();
         let saved = &listings["DAQ"];

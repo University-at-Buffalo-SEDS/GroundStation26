@@ -658,23 +658,42 @@ pub(crate) fn folders_with(root: &Path, board: &str, file: &str) -> Vec<PathBuf>
         .collect()
 }
 
+/// Capture folders board SD files attach to: launch, HITL, ground-test and
+/// fill and dump test captures.
 fn launch_folders(root: &Path) -> Vec<PathBuf> {
-    [
-        EventKind::Launch,
-        EventKind::Hitl,
-        EventKind::GroundTest,
-        EventKind::FillDumpTest,
-    ]
-    .into_iter()
-    .flat_map(|kind| {
-        std::fs::read_dir(events_dir(root).join(kind.id()))
-            .into_iter()
-            .flatten()
-            .flatten()
-    })
-    .map(|e| e.path())
-    .filter(|p| p.join(MANIFEST_FILE).exists())
-    .collect()
+    kind_folders(
+        root,
+        &[
+            EventKind::Launch,
+            EventKind::Hitl,
+            EventKind::GroundTest,
+            EventKind::FillDumpTest,
+        ],
+    )
+}
+
+/// Launch, HITL and ground-test capture folders: the captures a DAQ launch
+/// file is named for (a fill and dump test cuts its window from the session
+/// file instead).
+pub(crate) fn daq_launch_folders(root: &Path) -> Vec<PathBuf> {
+    kind_folders(
+        root,
+        &[EventKind::Launch, EventKind::Hitl, EventKind::GroundTest],
+    )
+}
+
+fn kind_folders(root: &Path, kinds: &[EventKind]) -> Vec<PathBuf> {
+    kinds
+        .iter()
+        .flat_map(|kind| {
+            std::fs::read_dir(events_dir(root).join(kind.id()))
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .map(|e| e.path())
+        .filter(|p| p.join(MANIFEST_FILE).exists())
+        .collect()
 }
 
 /// Ordinary board files already on the station (network downloads).

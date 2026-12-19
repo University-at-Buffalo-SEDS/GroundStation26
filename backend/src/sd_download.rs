@@ -42,6 +42,7 @@ use tokio::sync::mpsc;
 
 mod fetch;
 mod jobs;
+pub(crate) mod launch_match;
 mod listing;
 mod stream;
 mod transfer;

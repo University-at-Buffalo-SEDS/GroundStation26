@@ -49,7 +49,7 @@ async fn a_daq_that_ends_every_folder_after_its_first_file_is_listed_completely(
     assert_eq!(names(&full.files), expected, "every file of every folder");
 
     // The automatic launch-directory read sees the 16:22 file too.
-    let launch = daq_attempt_files(manager, gs.clone(), open_gate())
+    let launch = daq_launch_entries(manager, gs.clone(), open_gate())
         .await
         .unwrap();
     assert_eq!(launch.len(), 5);
@@ -68,7 +68,7 @@ async fn a_board_that_lists_correctly_costs_one_check_per_folder() {
     let (running, task) = pump(gs.clone(), daq);
     let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
 
-    let launch = daq_attempt_files(manager, gs.clone(), open_gate())
+    let launch = daq_launch_entries(manager, gs.clone(), open_gate())
         .await
         .unwrap();
     assert_eq!(launch.len(), 5);
@@ -91,7 +91,7 @@ async fn a_board_that_lists_correctly_costs_one_check_per_folder() {
     card.files.lock().unwrap().retain(|f| f.0 != 0);
     card.list_requests.lock().unwrap().clear();
     assert!(
-        daq_attempt_files(manager, gs.clone(), open_gate())
+        daq_launch_entries(manager, gs.clone(), open_gate())
             .await
             .unwrap()
             .is_empty()

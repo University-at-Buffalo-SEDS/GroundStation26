@@ -92,18 +92,16 @@ enum ListingScope {
 }
 
 /// A background scan needs only directory zero. A partial scan cannot replace
-/// the caller-visible full directory listing or advance its timestamp.
-pub(super) async fn daq_attempt_files(
+/// the caller-visible full directory listing or advance its timestamp. Open
+/// files are included (flagged): the launch fetch reports a file still being
+/// written instead of missing it.
+pub(super) async fn daq_launch_entries(
     manager: &'static Manager,
     router: Arc<Router>,
     gate: Gate,
 ) -> Result<Vec<RemoteFile>, String> {
     let listing = read_listing(manager, router, ListingScope::DaqAttempts, gate).await?;
-    Ok(listing
-        .files
-        .into_iter()
-        .filter(|file| !file.open)
-        .collect())
+    Ok(listing.files)
 }
 
 async fn read_listing(
@@ -247,6 +245,7 @@ pub async fn status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         "jobs": MANAGER.list(),
         "local": local_files(&root),
         "fc_collect": fc::status(&state),
+        "launch_fetch": launch_match::status(),
     }))
     .into_response()
 }

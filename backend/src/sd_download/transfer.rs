@@ -207,14 +207,42 @@ pub(crate) fn launch_fetch_owed() -> bool {
 pub(crate) fn take_launch_fetch() -> bool {
     LAUNCH_FETCH.swap(false, Ordering::AcqRel)
 }
-/// Downloads the DAQ's `/LAUNCH` files the station does not have yet, one at
-/// a time, as soon as downloads are allowed (Idle, Landed or Recovery, no
-/// sequence, no other transfer). Each completed file attaches itself to its
-/// launch capture (see `transfer`). Gives up after an hour of waiting.
 /// Wait between DAQ launch-file listing attempts.
 pub(super) const LAUNCH_LIST_RETRY: Duration = Duration::from_secs(15);
 /// DAQ launch-file listing attempts before the fetch gives up.
 pub(super) const LAUNCH_LIST_ATTEMPTS: u32 = 4;
+/// Wait before the card is listed again while a capture is still owed its
+/// launch file (the DAQ still writing it, a listing that missed it).
+pub(super) const LAUNCH_RELIST_WAIT: Duration = Duration::from_secs(60);
+/// Fetch rounds (listing, downloads, verdicts) before the fetch gives up.
+pub(super) const LAUNCH_ROUNDS: u32 = 5;
+
+/// Waits until downloads are allowed and the SD link is free; false after
+/// `deadline`.
+async fn wait_allowed(state: &AppState, deadline: Instant) -> bool {
+    while station_gate(state).is_some() || MANAGER.active() {
+        if Instant::now() >= deadline {
+            log::warn!(
+                "DAQ launch files were not fetched: downloads stayed unavailable for an hour"
+            );
+            launch_match::set_status(
+                "failed",
+                "DAQ launch files were not fetched: downloads stayed unavailable for an hour",
+            );
+            return false;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    true
+}
+
+/// Fetches the DAQ launch file of each launch capture that has none yet, as
+/// soon as downloads are allowed (Idle, Landed or Recovery, no sequence, no
+/// other transfer). Each round lists the DAQ's `/LAUNCH` folder, downloads
+/// only the closed files whose name time matches an owed capture
+/// ([`launch_match`]; each attaches itself, see `transfer`) and records each
+/// capture's verdict. While a capture is still owed, the card is listed again
+/// after [`LAUNCH_RELIST_WAIT`], at most [`LAUNCH_ROUNDS`] rounds and an hour.
 pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
     struct Running;
     impl Drop for Running {
@@ -225,88 +253,62 @@ pub(crate) async fn fetch_launch_files(state: Arc<AppState>) {
     LAUNCH_FETCH_RUNNING.store(true, Ordering::Release);
     let _running = Running;
     let deadline = Instant::now() + Duration::from_secs(3600);
-    loop {
-        if station_gate(&state).is_none() && !MANAGER.active() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            log::warn!(
-                "DAQ launch files were not fetched: downloads stayed unavailable for an hour"
-            );
+    let data_root = crate::recording_export::directory(&state);
+    for round in 1..=LAUNCH_ROUNDS {
+        launch_match::set_status("waiting", "waiting until SD downloads are allowed");
+        // Start as soon as the station is safe (the burn report waits on it).
+        if !wait_allowed(&state, deadline).await {
             return;
         }
-        // Start as soon as the station is safe (the burn report waits on it).
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    let Some(router) = state.topology_router.get().cloned() else {
-        return;
-    };
-    // A listing that times out (the DAQ busy closing its launch file, a lost answer) is retried a few times: the
-    // burn report's final version depends on it. Not indefinitely: the FC SD collection waits behind this fetch,
-    // and a DAQ that refuses its SD stream (its flight state not Idle, Landed or Recovery) never answers.
-    let mut attempts = 0;
-    let files = loop {
-        attempts += 1;
-        match daq_attempt_files(&MANAGER, router.clone(), app_gate(&state)).await {
-            Ok(files) => break files,
-            Err(error)
-                if attempts < LAUNCH_LIST_ATTEMPTS
-                    && Instant::now() + LAUNCH_LIST_RETRY < deadline =>
-            {
-                log::warn!(
-                    "DAQ launch files: listing failed: {error}; retrying in {} s",
-                    LAUNCH_LIST_RETRY.as_secs()
-                );
-                tokio::time::sleep(LAUNCH_LIST_RETRY).await;
-                while station_gate(&state).is_some() || MANAGER.active() {
-                    if Instant::now() >= deadline {
-                        log::warn!(
-                            "DAQ launch files were not fetched: downloads stayed unavailable for an hour"
-                        );
+        let Some(router) = state.topology_router.get().cloned() else {
+            return;
+        };
+        // A listing that times out (the DAQ busy closing its launch file, a lost answer) is retried a few times: the
+        // burn report's final version depends on it. Not indefinitely: the FC SD collection waits behind this fetch,
+        // and a DAQ that refuses its SD stream (its flight state not Idle, Landed or Recovery) never answers.
+        launch_match::set_status("listing", "listing the DAQ's launch files");
+        let mut attempts = 0;
+        let files = loop {
+            attempts += 1;
+            match daq_launch_entries(&MANAGER, router.clone(), app_gate(&state)).await {
+                Ok(files) => break files,
+                Err(error)
+                    if attempts < LAUNCH_LIST_ATTEMPTS
+                        && Instant::now() + LAUNCH_LIST_RETRY < deadline =>
+                {
+                    log::warn!(
+                        "DAQ launch files: listing failed: {error}; retrying in {} s",
+                        LAUNCH_LIST_RETRY.as_secs()
+                    );
+                    tokio::time::sleep(LAUNCH_LIST_RETRY).await;
+                    if !wait_allowed(&state, deadline).await {
                         return;
                     }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                Err(error) => {
+                    log::warn!("DAQ launch files: listing failed: {error}");
+                    launch_match::set_status(
+                        "failed",
+                        &format!("listing the DAQ's launch files failed: {error}"),
+                    );
+                    return;
                 }
             }
-            Err(error) => {
-                log::warn!("DAQ launch files: listing failed: {error}");
-                return;
-            }
-        }
-    };
-    let root = download_root(&state);
-    if std::fs::create_dir_all(&root).is_err() {
-        return;
-    }
-    for file in files {
-        if has_completed_copy(&root, "DAQ", &file) {
-            continue;
-        }
-        if disk_ok(&root, file.size.saturating_add(64 * 1024 * 1024)).is_err() {
-            log::warn!("DAQ launch files: not enough free disk for {}", file.name);
+        };
+        let last = round == LAUNCH_ROUNDS || Instant::now() + LAUNCH_RELIST_WAIT >= deadline;
+        let owed = launch_match::fetch_round(
+            &MANAGER,
+            router,
+            &data_root,
+            &files,
+            app_gate(&state),
+            now_ms() as i64,
+            last,
+        )
+        .await;
+        if !owed || last {
             return;
         }
-        let job = match start_job(
-            &MANAGER,
-            router.clone(),
-            Board::DaqBoard,
-            "LAUNCH",
-            &file.name,
-            root.clone(),
-            app_gate(&state),
-        ) {
-            Ok(job) => job,
-            Err(error) => {
-                log::warn!("DAQ launch file {}: {error}", file.name);
-                return;
-            }
-        };
-        log::info!(
-            "fetching DAQ launch file {} for its launch capture",
-            file.name
-        );
-        while MANAGER.get(job.id).is_some_and(|s| s.phase.is_active()) {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        tokio::time::sleep(LAUNCH_RELIST_WAIT).await;
     }
 }

@@ -1,6 +1,7 @@
 use super::*;
 
 mod closed_files;
+mod launch_fetch;
 mod listing_pages;
 use crate::recording_export::tests::{TestDirectory, export_state};
 use sedsnet::router::RouterConfig;
