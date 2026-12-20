@@ -411,7 +411,9 @@ pub(super) async fn flight_plans(state: &Arc<AppState>, app: &axum::Router, out:
     // The live predictor's status (every stage, from fixed inputs) and one stored run.
     // Its motor block shows the physics motor: `motor_fixtures` checks it.
     let motor = tracked(LIVE_PREDICTION)["motor_prediction"].clone();
-    let (status, record) = crate::live_prediction::contract_examples(T0, motor);
+    let (mut status, record) = crate::live_prediction::contract_examples(T0, motor);
+    status["flightforge_live"] = crate::flightforge_worker::live::contract_example(T0);
+    status["recovery"] = crate::live_prediction::recovery::contract_example(&status, T0);
     out.add(LIVE_PREDICTION, status);
     out.add("live-prediction/record", record);
     // The simulator's weather settings: a viewer's view, then an operator's

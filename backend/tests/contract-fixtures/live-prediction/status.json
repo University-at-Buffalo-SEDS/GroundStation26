@@ -1265,6 +1265,70 @@
     "stage": "post_fill_estimate"
   },
   "flight_state": "Landed",
+  "flightforge_live": {
+    "advisory": true,
+    "enabled": true,
+    "flights": [],
+    "label": "SIMULATION",
+    "latest": {
+      "advisory": true,
+      "created_ms": 1767225540000,
+      "ended_ms": 1767225548000,
+      "error": null,
+      "format": "gs26.flightforge_live_flight",
+      "id": "fflive-1767225540000",
+      "inputs": {
+        "fill_kg": 7.5,
+        "motor": "example-motor",
+        "sources": {
+          "fill": "loaded fill (the station's calibrated fill mass)",
+          "tank_pressure": "tank pressure telemetry (OX_TANK_PRESSURE)",
+          "tank_temperature": "apogee planner setting (tank temperature)"
+        },
+        "tank_c": 15.0,
+        "tank_psig": 700.0,
+        "weather": "station",
+        "weather_label": "Station weather (example)"
+      },
+      "label": "Live FlightForge flight: 7.50 kg, 700 psig, 15.0 °C",
+      "result": {
+        "apogee_m": 3050.0,
+        "burn": {
+          "flight_thrust_n": [
+            0.0,
+            2450.0,
+            1880.0,
+            0.0
+          ],
+          "pad_thrust_n": [
+            0.0,
+            2400.0,
+            1800.0,
+            0.0
+          ],
+          "time_s": [
+            0.0,
+            1.0,
+            5.0,
+            6.0
+          ]
+        },
+        "landing": {
+          "bearing_deg": 40.0,
+          "distance_m": 520.0,
+          "lat_deg": 31.004,
+          "lon_deg": -101.997
+        },
+        "max_speed_m_s": 280.0
+      },
+      "state": "finished",
+      "used_for_burn": true
+    },
+    "pending": false,
+    "reason": null,
+    "setting": "live_flightforge",
+    "state": "ready"
+  },
   "history": [
     {
       "created_ms": 1767225660000,
@@ -1404,6 +1468,11 @@
         "liftoff_source": "accelerometer",
         "thrust_factor": 1.024,
         "thrust_updates": 61
+      },
+      "burnout": {
+        "burnout_measured_s": null,
+        "model_burn_s": 6.4,
+        "source": null
       },
       "rocket_barometer": {
         "label": "rocket barometer (gated)",
@@ -1567,6 +1636,28 @@
           }
         }
       }
+    },
+    "moved": {
+      "causes": [
+        {
+          "id": "thrust",
+          "label": "The measured thrust (accelerometer)",
+          "moved_m": 48.3
+        },
+        {
+          "id": "state",
+          "label": "The measured state (altitude and climb rate)",
+          "moved_m": -6.8
+        }
+      ],
+      "note": "Each cause's share since the first in-flight prediction; the thrust's is computed by flying the apogee again with the factor before.",
+      "preflight_m": 3110.0,
+      "since_first_m": 41.5,
+      "since_preflight_m": -62.0,
+      "step_m": 3.2,
+      "step_reasons": [
+        "Thrust factor 1.018 → 1.024"
+      ]
     },
     "predicted": true,
     "prediction": {
@@ -9918,6 +10009,49 @@
     }
   },
   "predicted": true,
+  "recovery": {
+    "advisory": true,
+    "drift_from_pad": {
+      "bearing_deg": 34.6,
+      "distance_m": 4325.0
+    },
+    "from_station": {
+      "bearing_deg": 34.6,
+      "distance_m": 4325.0,
+      "source": "launch site (no ground station position)"
+    },
+    "in_flight": {
+      "bearing_deg": 68.6,
+      "computed_ms": 1767226240000,
+      "distance_m": 213.0,
+      "label": "Last in-flight estimate",
+      "lat_deg": 31.7893,
+      "lon_deg": -102.0221
+    },
+    "label": "SIMULATION",
+    "landed": {
+      "last_fix": {
+        "alt_msl_m": 891.0,
+        "lat_deg": 31.79,
+        "lon_deg": -102.02,
+        "source": "RF GPS",
+        "t_ms": 1767226260000
+      },
+      "lat_deg": 31.79,
+      "lon_deg": -102.02,
+      "radius_m": 22.0,
+      "source": "Predicted drift (since 4m 00s ago, from last fix 4m 00s ago)"
+    },
+    "note": "Distances are from the prediction (or the station) to where the rocket came down; bearings are from north.",
+    "preflight": {
+      "bearing_deg": 13.3,
+      "distance_m": 3654.0,
+      "inside_area": false,
+      "label": "Pre-flight prediction",
+      "lat_deg": 31.7580123,
+      "lon_deg": -102.028872
+    }
+  },
   "stage_now": "post_landing",
   "targets": {
     "collected": {

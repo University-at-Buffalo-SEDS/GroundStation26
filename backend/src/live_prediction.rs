@@ -39,9 +39,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+mod burn;
 mod inputs;
+pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
+pub(crate) use burn::clear_refined_motor;
 pub(crate) use inputs::Live;
 
 /// Map layer ids (the UI's map layers toggles).
@@ -123,6 +126,9 @@ struct Inner {
     apogee_unrecorded: Vec<Value>,
     /// A better motor for the burn (`set_refined_motor`), and its label.
     refined_motor: Option<(flight_predictor::flight::Motor, String)>,
+    /// The burnout measured, and the live apogee's moves by cause (burn.rs).
+    burn_watch: burn::BurnWatch,
+    mover: burn::Mover,
 }
 
 fn rt() -> &'static Mutex<Inner> {
@@ -403,6 +409,8 @@ pub(crate) fn ground_tick(state: &AppState) {
         inner.apogee_trace.clear();
         inner.accel.clear();
         inner.boost = BoostTracker::default();
+        inner.burn_watch = burn::BurnWatch::default();
+        inner.mover = burn::Mover::default();
         inner.predictor = None;
         inner.path = None;
         inner.landing = None;
@@ -721,7 +729,6 @@ fn burn_motor(inner: &Inner) -> Option<(flight_predictor::flight::Motor, String)
 /// The hook for a refined motor model (a later job's motor fit, or a burn
 /// measured on the stand): the in-flight path flies the burn on it from the
 /// next update. Advisory like the rest: it changes only predictions.
-#[allow(dead_code)]
 pub(crate) fn set_refined_motor(motor: flight_predictor::flight::Motor, label: &str) {
     let mut inner = rt().lock().unwrap();
     if let Some(p) = inner.predictor.as_mut() {
@@ -807,6 +814,8 @@ pub(crate) fn path_tick(state: &AppState) {
             inner.last_phase = None;
             inner.event_ms = None;
             inner.boost = BoostTracker::default();
+            inner.burn_watch = burn::BurnWatch::default();
+            inner.mover = burn::Mover::default();
             inner.apogee_trace.clear();
             inner.apogee_unrecorded.clear();
         }
@@ -817,8 +826,17 @@ pub(crate) fn path_tick(state: &AppState) {
         // The accelerometer, in time order (the pad samples first find its axis).
         let mut accel: Vec<(i64, [f64; 3])> = inner.accel.drain(..).collect();
         accel.sort_by_key(|a| a.0);
-        for (t, a) in accel {
-            inner.boost.accel(t, a);
+        for (t, a) in &accel {
+            inner.boost.accel(*t, *a);
+        }
+        let status = inner.boost.status();
+        let Inner {
+            burn_watch,
+            predictor,
+            ..
+        } = &mut *inner;
+        if let Some(p) = predictor.as_ref() {
+            burn_watch.feed(&accel, &status, p);
         }
         let due = (inner.flight_winds.revision != inner.weather_rev
             && now - inner.weather_ms >= FLIGHT_WEATHER_MIN_MS)
@@ -871,8 +889,17 @@ pub(crate) fn path_tick(state: &AppState) {
         .and_then(|e| e.highest_msl_m())
         .map(|h| h - site_msl);
     let climb_liftoff = inner.estimator.as_ref().and_then(|e| e.liftoff_ms());
+    let weather_rev = inner.weather_rev;
+    let preflight_m = inner
+        .estimate
+        .as_ref()
+        .and_then(|e| e["output"]["current_fill"]["apogee_m"].as_f64());
     let Inner {
-        predictor, boost, ..
+        predictor,
+        boost,
+        burn_watch,
+        mover,
+        ..
     } = &mut *inner;
     let Some(predictor) = predictor.as_mut() else {
         return;
@@ -884,8 +911,10 @@ pub(crate) fn path_tick(state: &AppState) {
     }
     let speed = (sample.ve_mps.powi(2) + sample.vn_mps.powi(2) + sample.vu_mps.powi(2)).sqrt();
     boost.update_thrust(predictor, speed, sample.alt_msl_m - site_msl);
-    let burn = boost.boost(predictor, sample.t_ms);
+    // The burn ends at the measured burnout even when the model still burns.
+    let burn = burn_watch.gate(boost.boost(predictor, sample.t_ms));
     let boost_status = boost.status();
+    let burnout = burn_watch.status(predictor);
     let prediction = predictor.update_with(&sample, burn.as_ref());
     let sigma = sigma.unwrap_or(inflight::StateSigma {
         alt_m: 15.0,
@@ -893,6 +922,17 @@ pub(crate) fn path_tick(state: &AppState) {
         source: "GPS fixes, differenced",
     });
     let apogee = predictor.apogee(&sample, burn.as_ref(), &sigma, highest);
+    let moved = mover.explain(burn::Update {
+        predictor,
+        sample: &sample,
+        burn: burn.as_ref(),
+        sigma: &sigma,
+        highest,
+        apogee: &apogee,
+        weather_rev,
+        burnout: burn_watch.burnout_s().is_some(),
+        preflight_m,
+    });
     let compute_us = started.elapsed().as_micros() as u64;
     inner.path_seq += 1;
     let seq = inner.path_seq;
@@ -906,9 +946,9 @@ pub(crate) fn path_tick(state: &AppState) {
     }
     inner.apogee_unrecorded.push(entry);
     let flight_inputs = json!({"sample": sample, "altitude": altitude, "rocket_barometer": barometer,
-        "weather": weather, "weather_detail": weather_detail, "state_sigma": sigma, "boost": boost_status});
+        "weather": weather, "weather_detail": weather_detail, "state_sigma": sigma, "boost": boost_status, "burnout": burnout});
     let view = json!({"stage": Stage::InFlight, "seq": seq, "created_ms": now, "compute_us": compute_us,
-        "from": sample, "prediction": prediction, "apogee": apogee, "actual_apogee_m_agl": actual_apogee,
+        "from": sample, "prediction": prediction, "apogee": apogee, "moved": moved, "actual_apogee_m_agl": actual_apogee,
         "altitude": altitude, "inputs": flight_inputs, "predicted": true});
     inner.path = Some(view);
     if seq == 1 || seq.is_multiple_of(PATH_RECORD_EVERY) {
@@ -961,6 +1001,12 @@ fn overlays(inner: &Inner) -> Value {
         };
         landing = json!({"id": LAYER_LANDING_AREA, "kind": LAYER_LANDING_AREA, "label": label, "predicted": true, "tracks": [], "markers": markers,
             "areas": [{"id": LAYER_LANDING_AREA, "kind": "landing_ellipse", "label": label, "polygon": a["polygon"]}]});
+    } else if let Some(t) = recovery::tracking_layer(
+        crate::los_predict::tracking().as_ref(),
+        now_ms(),
+        LAYER_LANDING_AREA,
+    ) {
+        landing = t;
     } else if let Some(zone) = inner
         .estimate
         .as_ref()
@@ -1027,7 +1073,12 @@ pub(crate) fn view(state: &AppState) -> Value {
     let fs = flight_state(state);
     let motor = crate::motor_prediction::view(state);
     let unit = planner::settings_snapshot(state).display_unit;
-    view_of(&rt().lock().unwrap(), fs, motor, &unit, now_ms())
+    let inner = rt().lock().unwrap();
+    let mut v = view_of(&inner, fs, motor, &unit, now_ms());
+    v["recovery"] = recovery::of(&inner);
+    drop(inner);
+    v["flightforge_live"] = crate::flightforge_worker::live::view(state);
+    v
 }
 
 /// Contract fixtures (crate::contract_fixtures): the status with every stage
@@ -1299,9 +1350,9 @@ pub(crate) fn contract_examples(t0: i64, motor_prediction: Value) -> (Value, Val
             thrust_updates: 61,
         };
         let inputs = json!({"sample": sample, "altitude": altitude, "rocket_barometer": barometer,
-                "weather": flight.snapshot, "weather_detail": flight.detail, "state_sigma": sigma, "boost": boost});
+                "weather": flight.snapshot, "weather_detail": flight.detail, "state_sigma": sigma, "boost": boost, "burnout": burn::example_burnout()});
         json!({"stage": Stage::InFlight, "seq": 4, "created_ms": t0 + 120_000, "compute_us": 0, "from": sample, "prediction": prediction,
-                "apogee": apogee, "actual_apogee_m_agl": null, "altitude": altitude, "inputs": inputs, "predicted": true})
+                "apogee": apogee, "moved": burn::example_moved(), "actual_apogee_m_agl": null, "altitude": altitude, "inputs": inputs, "predicted": true})
     });
     let landing_in = predict::Inputs {
         stage: Stage::PostLanding,

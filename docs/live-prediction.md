@@ -63,6 +63,27 @@ is below the highest altitude measured.
   (`motor_prediction::thrust_upload_basis`), else the vehicle model's.
   `set_refined_motor(motor, label)` is the hook for a refined motor model: the
   burn flies it from the next update (and from the start of the next flight).
+  The live FlightForge flight on the pad fills it (docs/flightforge-worker.md,
+  "Live flight on the pad").
+- **Burnout measured** (`live_prediction/burn.rs`). The thrust factor scales
+  the motor's thrust but keeps its burn time. Once the accelerometer's axial
+  reading has stayed below zero (drag only, so no thrust) for 3 samples in a
+  row past half the model's burn, the burn is over. The path then coasts from
+  that point even when the model still burns. `inputs.burnout` gives
+  `burnout_measured_s` (motor time), `model_burn_s` and `source`.
+- **Chamber pressure.** It is not used in flight. The chamber PT
+  (`COMBUSTION_CHAMBER_PRESSURE`) is on the ground DAQ and the HTFP stand, not
+  on the rocket, so no chamber pressure reaches the station in flight. The
+  measured thrust in flight is the accelerometer's.
+- **Moved and why.** Each update's `moved` compares the live apogee with the
+  update before (`step_m`, `step_reasons`), with the first in-flight update
+  (`since_first_m`) and with the pre-flight estimate (`since_preflight_m`,
+  `preflight_m`). `causes` holds each cause's share since the first update, in
+  metres: `thrust` (the measured thrust factor; the station flies the apogee
+  again with the factor before, so this share is computed), `motor` (a new
+  motor for the burn), `burnout` (measured), `weather` (re-resolved: flight
+  track winds, rocket barometer), `basis` (the climb ended) and `state` (the
+  rest: the measured altitude and climb rate). Causes under 0.5 m are left out.
 - **Staleness.** The view adds `age_s` (since the newest prediction, station
   clock), `data_age_s` (of the data it started from), `stale_after_s` (3 s)
   and `stale` (older than that: no fresh rocket data, or the predictor
@@ -387,11 +408,41 @@ actuals (the in-flight records' error over `seq`). An actual the review does not
 have is shown "not recorded". Because the file is bounded, the records of an old
 flight may have been dropped (the review then says there is no matching history).
 
+## Landing and recovery
+
+`backend/src/live_prediction/recovery.rs`.
+
+- **In flight.** The map's `landing_area` layer is the loss-of-signal
+  module's live estimate once it is fresh (under 10 s old). That module
+  computes it every 2 s while the signal holds, from the measured winds under
+  the canopies and the measured descent (docs/flight-plans.md, "In-flight
+  data"). The layer holds its landing point and its 95 % ellipse, labelled
+  "Predicted landing area (in flight, measured winds)". The loss-of-signal
+  view's `tracking` carries the same ellipse as `landing_area`. The order is:
+  the post-landing area, then the fresh in-flight estimate, then the
+  pre-flight zone.
+- **After landing.** `recovery` (null before the station has a landed
+  position):
+  - `landed` {`lat_deg`, `lon_deg`, `radius_m`, `source`, `last_fix`};
+  - `drift_from_pad` {`distance_m`, `bearing_deg`};
+  - `preflight` (the pre-flight prediction: `lat_deg`, `lon_deg`,
+    `distance_m` and `bearing_deg` from it to the landing, and `inside_area`,
+    whether the rocket landed inside its 95 % area);
+  - `in_flight` (the last in-flight estimate, the same fields plus
+    `computed_ms`);
+  - `from_station` {`distance_m`, `bearing_deg`, `source`}. The source is the
+    ground station's GPS, else the launch site, labelled "launch site (no
+    ground station position)";
+  - `note`, `label` `SIMULATION`, `advisory` true.
+
+  Bearings are from north. It is advisory only: map layers and text, never an
+  input to recovery firing or any command.
+
 ## API
 
 | Route | Who | |
 |---|---|---|
-| `GET /api/live_prediction` | view | status: `label`, `predicted`, `advisory`, `display_unit` (the planner's altitude unit, `ft` or `m`; values stay metres), `layers` (`landing_area`, `predicted_path`), `stage_now`, `flight_state`, `targets` and `estimate` (the newest records), `in_flight` (`seq`, `created_ms`, `compute_us`, `from` (the sample), `prediction` (path and events, flight-predictor.md "In flight"), `apogee` ("Live apogee"), `age_s`, `data_age_s`, `stale`, `stale_after_s`, `actual_apogee_m_agl` (the FC's maximum once observed: the actual wins, the prediction is a comparison), `altitude` (the fusion's `Altitude`: `gps_msl_m`, `baro_msl_m`, `fused_msl_m`, `vu_mps`, `bias_m`, `mach`, `baro_rejected`, `disagree`, `gps_altitude_dropout`, ages), `inputs` (as the in-flight record's)), `apogee_trace` (this flight's live apogee per update), `landing` (`area`: `source`, `source_label`, `estimate` (`lat_deg`, `lon_deg`, `radius_m`, `moved_m`, `rate_mps`, `last_fix`, `source` with `fix_age_s` or `since_ms`/`elapsed_s`), `polygon`), `overlays`, `history` (summaries, newest first), `motor_prediction` ("Motor prediction" above: `available`, `reason`, `prediction`, `summary`, `run_kind`, `measured`, `overlays`). Also pushed over `/ws` |
+| `GET /api/live_prediction` | view | status: `label`, `predicted`, `advisory`, `display_unit` (the planner's altitude unit, `ft` or `m`; values stay metres), `layers` (`landing_area`, `predicted_path`), `stage_now`, `flight_state`, `targets` and `estimate` (the newest records), `in_flight` (`seq`, `created_ms`, `compute_us`, `from` (the sample), `prediction` (path and events, flight-predictor.md "In flight"), `apogee` ("Live apogee"), `moved` ("Moved and why"), `age_s`, `data_age_s`, `stale`, `stale_after_s`, `actual_apogee_m_agl` (the FC's maximum once observed: the actual wins, the prediction is a comparison), `altitude` (the fusion's `Altitude`: `gps_msl_m`, `baro_msl_m`, `fused_msl_m`, `vu_mps`, `bias_m`, `mach`, `baro_rejected`, `disagree`, `gps_altitude_dropout`, ages), `inputs` (as the in-flight record's)), `apogee_trace` (this flight's live apogee per update), `landing` (`area`: `source`, `source_label`, `estimate` (`lat_deg`, `lon_deg`, `radius_m`, `moved_m`, `rate_mps`, `last_fix`, `source` with `fix_age_s` or `since_ms`/`elapsed_s`), `polygon`), `overlays`, `history` (summaries, newest first), `motor_prediction` ("Motor prediction" above: `available`, `reason`, `prediction`, `summary`, `run_kind`, `measured`, `overlays`), `flightforge_live` (docs/flightforge-worker.md "Live flight on the pad"), `recovery` ("Landing and recovery"). Also pushed over `/ws` |
 | `GET /api/live_prediction/history/{id}` | view | one full record |
 | `GET /api/live_prediction/model` | view | the model the station flies now (for `flight-predict --model`) |
 | `GET /api/simulator/settings` | view | the Weather settings list: `version`, `revision`, `section` (`weather`), `settings` (each `id`, `label`, `section`, `group`, `type` (`bool`, `integer`, `select`), `unit`, `min`/`max`/`step` (integers), `options` (selects: `value`, `label`, `disabled_reason` when it may not be picked), `default`, `value`, `configured`, `help`, `edit_permission` (`simulator_settings`), `editable`, `updated_at_ms`, `updated_by`), `manual` (the entry or null: `entered_ms`, `entered_by`, `surface` {`wind_mps`, `wind_from_deg`, `gust_mps`, `temp_c`, `pressure_hpa`, `relative_humidity_pct`}, `levels` [{`h_agl_m`, `speed_mps`, `from_deg`, `temp_c`}]), `manual_limits`, `provider` (`enabled`, `name`, `observation`, `observation_age_s`, `aloft_model_run_ms`, `model_run_init_ms`, `model_run_available_ms`, `next_surface_ms`, `next_aloft_ms`, `last_error`, `last_error_ms`, `requests`), `ground_baro` (`configured`, `latest` or `note`), `precedence` (the rules in words), `can_edit` |
@@ -400,7 +451,7 @@ flight may have been dropped (the review then says there is no matching history)
 
 `overlays` holds the map overlays (the UI's MapOverlay shape) under their layer
 ids: `landing_area` (the post-landing area with a "Last known position"
-marker, else the pre-flight 95 % landing zone) and `predicted_path` (a track
+marker, else the fresh in-flight estimate, else the pre-flight 95 % landing zone) and `predicted_path` (a track
 of `[lat, lon, alt MSL]` from the rocket's current state to the ground, with
 the predicted event markers). Contract fixtures:
 `live-prediction/status` (with a `motor_prediction` block), `live-prediction/record`, `simulator/settings-viewer`,

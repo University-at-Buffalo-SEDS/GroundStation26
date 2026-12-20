@@ -981,7 +981,7 @@ pub(crate) fn tick(state: &AppState) {
             let full = prediction_json(&model, &start, &p, age, station_position(&model));
             let tracking = json!({
                 "label": "Estimate from the live data", "advisory": true, "computed_ms": now,
-                "phase": full["phase"], "landing": full["landing"], "from_station": full["from_station"],
+                "phase": full["phase"], "landing": full["landing"], "from_station": full["from_station"], "landing_area": full["overlay"]["areas"].as_array().and_then(|a| a.iter().find(|x| x["kind"] == "landing_ellipse")).cloned(),
                 "estimate": {"basis": items},
             });
             rt().lock().unwrap().tracking = Some(tracking);
@@ -1178,6 +1178,12 @@ fn append_log(dir: &Path, value: &Value) {
     {
         let _ = writeln!(f, "{}", serde_json::to_string(value).unwrap_or_default());
     }
+}
+
+/// The newest landing estimate from the live data (kept until the next
+/// flight), for the live prediction's map layer and recovery block.
+pub(crate) fn tracking() -> Option<Value> {
+    rt().lock().unwrap().tracking.clone()
 }
 
 /// The route's view of the live state.

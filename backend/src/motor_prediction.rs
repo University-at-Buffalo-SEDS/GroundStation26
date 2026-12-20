@@ -675,6 +675,16 @@ pub(crate) fn thrust_upload_basis() -> Option<(Motor, Config)> {
     inner.ctx.as_ref().map(|c| (c.motor.clone(), c.cfg.clone()))
 }
 
+/// The basis of the newest prediction (the loaded fill, the tank pressure and
+/// the N2O temperature, each with its source), for the live FlightForge flight.
+pub(crate) fn current_basis() -> Option<Basis> {
+    rt().lock()
+        .unwrap()
+        .prediction
+        .as_ref()
+        .map(|p| p.basis.clone())
+}
+
 pub(crate) fn mark_frozen() {
     if let Some(p) = rt().lock().unwrap().prediction.as_mut() {
         p.frozen = true;

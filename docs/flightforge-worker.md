@@ -40,7 +40,50 @@ FlightForge task runs the station sends it every 4 s (valid 10 s): one core
 when the station's flight state is Startup, Idle or Landed, or its data is
 simulated; no cores, with the reason ("The station is filling.", "The vehicle
 is armed for launch.", "The vehicle is in flight."), otherwise. A refine
-started before a fill therefore waits until the station is idle again.
+started before a fill therefore waits until the station is idle again. The one
+exception is the live flight on the pad (below): during the fill it gets one
+core while it is the only FlightForge task and its setting is on. Armed,
+Launch, InFlight and Aborted always get none.
+
+## Live flight on the pad
+
+`backend/src/flightforge_worker/live.rs`. The Simulator setting **Live
+FlightForge flight on the pad** (`live_flightforge`, Run group, off by
+default) turns it on. While the flight state is Startup, Idle or Fill, every
+5 s the station reads the measured values: the loaded fill, the tank pressure
+and the N2O temperature (the motor prediction's basis, each with its source),
+the FlightForge motor chosen for the motor provider, and the launch-site
+weather (as New flight's default). When one of them moves (fill 0.05 kg, tank
+pressure 10 psi, temperature 0.5 °C, wind 1 m/s, motor or weather source) and
+no live flight is running, FlightForge flies one (`flight.submit` coupled with
+the motor package and those inputs, the rocket's vehicle and rail). Only one
+flight runs at a time and it always flies the newest values. Values that move
+while it flies start one more flight from the values at its end. Nothing
+queues. A flight that fails waits for the values to move again.
+
+The finished flight's burn at the pad's pressure (`curves.pad_thrust_n`)
+becomes the live in-flight predictor's motor (`live_prediction::set_refined_motor`,
+labelled "Live FlightForge flight: …"), but only while the values still match
+and the station is still on the pad. The predictor adds the thrust gained with
+altitude itself, so the in-flight curve is not used, which would count it
+twice. When the values move past the last flight's, the station's own motor
+comes back until the next flight ends. Off the pad nothing new flies, and the
+burn keeps the motor it had at arming.
+
+`GET /api/live_prediction` carries `flightforge_live`: `enabled`, `setting`,
+`state` (`off`, `ready`, `running`, `idle` with `reason`), `pending` (the
+values moved since the last flight), `latest` (the newest flight:
+`format` `gs26.flightforge_live_flight`, `id`, `label`, `created_ms`,
+`ended_ms`, `state`, `error`, `inputs` {`motor`, `fill_kg`, `tank_psig`,
+`tank_c`, `sources`, `weather`, `weather_label`}, `result` (the flights
+summary without `track`, plus `burn` {`time_s`, `pad_thrust_n`,
+`flight_thrust_n`}), `used_for_burn`), `flights` (older ones, at most 19),
+`label` `SIMULATION`, `advisory` true. Each flight also appears in Simulation
+progress (kind `live_flight`).
+
+It is advisory only. It reads telemetry and settings and changes only the
+prediction's motor. It is no input to a fill target, Launch, ABORT,
+deployment, valves or recovery, and it sends no radio traffic.
 
 ## Refine
 

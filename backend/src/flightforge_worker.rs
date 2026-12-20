@@ -12,9 +12,12 @@
 //! The worker computes nothing without `system.allow`: the station sends it
 //! every few seconds while a task runs, with one core when the station is
 //! at Startup, Idle or Landed (or its data is simulated) and none otherwise,
-//! so a computation never competes with a fill, a launch or a flight.
+//! so a computation never competes with a fill, a launch or a flight. The one
+//! exception is the live flight on the pad (`live`, a setting that is off by
+//! default): during the fill it gets one core while it is the only task.
 pub(crate) mod coupled;
 pub(crate) mod flight_form;
+pub(crate) mod live;
 pub(crate) mod refine;
 mod routes;
 pub(crate) mod rpc;
@@ -27,6 +30,9 @@ use serde_json::{Value, json};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+/// The label of a live flight's motor in the in-flight prediction.
+pub(crate) const LIVE_LABEL_PREFIX: &str = "Live FlightForge flight";
 
 /// The worker API this station is built for.
 pub(crate) const API_MAJOR: u64 = 1;
@@ -418,11 +424,20 @@ pub(crate) fn allowance(state: &AppState) -> (u64, Option<&'static str>) {
     }
     match state.local_flight_state_snapshot().network() {
         N::Startup | N::Idle | N::Landed => (1, None),
+        // The live flight on the pad, when it is the only task (docs/flightforge-worker.md).
+        N::Fill if only_live_tasks() && crate::sim_weather::live_flightforge(state) => (1, None),
         N::Fill => (0, Some("The station is filling.")),
         N::Armed | N::Launch => (0, Some("The vehicle is armed for launch.")),
         N::InFlight => (0, Some("The vehicle is in flight.")),
         N::Aborted => (0, Some("The station is aborted.")),
     }
+}
+
+/// Whether every FlightForge task in progress is a live flight on the pad.
+fn only_live_tasks() -> bool {
+    let s = lock();
+    let live = progress_id(live::ID_PREFIX);
+    !s.active.is_empty() && s.active.iter().all(|(_, p)| p.starts_with(&live))
 }
 
 /// Sends `system.allow` every few seconds while a FlightForge task runs.

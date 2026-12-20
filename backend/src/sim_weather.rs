@@ -51,6 +51,8 @@ pub const BARO_T_INDEX: &str = "ground_baro_temperature_index";
 pub const BARO_MAX_AGE_S: &str = "ground_baro_max_age_s";
 /// What the Simulator puts first (`motor_prediction`): display only.
 pub const RUN_KIND: &str = "run_kind";
+/// The live FlightForge flight on the pad (flightforge_worker::live): advisory only.
+pub const LIVE_FLIGHTFORGE: &str = "live_flightforge";
 
 const SOURCES_GROUP: &str = "Weather sources";
 const PROVIDER_GROUP: &str = "Weather provider refresh";
@@ -237,6 +239,18 @@ pub const DEFINITIONS: &[Definition] = &[
         step: 0.0,
         default: DefaultValue::Text(crate::motor_prediction::RUN_AUTO),
         help: "What the Simulator, Mission Live and the Actions tab put first. Automatic: a test fire while the 1000 kg thrust cell sends live values (the DAQ's, or the HTFP's standing in for it) or the station is in Test Fire mode, otherwise a flight. A test fire leads with the motor and overlays the prediction on the live thrust, fill and chamber channels, and labels the flight numbers \"apogee if flown\". Display only: every motor and flight output is computed in every mode and run kind, and nothing else changes.",
+    },
+    Definition {
+        id: LIVE_FLIGHTFORGE,
+        label: "Live FlightForge flight on the pad",
+        group: RUN_GROUP,
+        kind: Kind::Bool,
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        step: 1.0,
+        default: DefaultValue::Bool(false),
+        help: "While the vehicle is on the pad (Startup, Idle and the fill, never armed or in flight), FlightForge burns its motor in flight for the measured fill, tank pressure and N2O temperature with the launch-site weather, again whenever they move (newest values, no queue), using one processor core. Its burn then gives the live in-flight prediction its motor. Advisory only: nothing it computes changes a fill target, a setting or a command. Off: FlightForge computes nothing during the fill.",
     },
 ];
 
@@ -479,6 +493,14 @@ pub(crate) fn run_kind_setting(state: &AppState) -> String {
         .as_str()
         .unwrap_or(crate::motor_prediction::RUN_AUTO)
         .to_string()
+}
+
+/// Whether the live FlightForge flight on the pad is on (off by default).
+pub(crate) fn live_flightforge(state: &AppState) -> bool {
+    let file = rt(state).inner.lock().unwrap().file.clone();
+    value_of(state, &file, LIVE_FLIGHTFORGE)
+        .as_bool()
+        .unwrap_or(false)
 }
 
 /// Whether the weather provider may be asked (the apogee planner's fetches

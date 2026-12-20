@@ -356,7 +356,7 @@ pub(crate) fn check(
                 ))?;
             if req
                 .tolerance_m
-                .is_some_and(|t| !(t.is_finite() && t >= TOLERANCE_M[0] && t <= TOLERANCE_M[1]))
+                .is_some_and(|t| !(TOLERANCE_M[0]..=TOLERANCE_M[1]).contains(&t))
             {
                 return Err(format!(
                     "Tolerance must be {} to {} m.",

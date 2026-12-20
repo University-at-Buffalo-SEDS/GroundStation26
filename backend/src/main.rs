@@ -1499,6 +1499,7 @@ async fn main() -> anyhow::Result<()> {
         log::warn!("{why}");
     }
     crate::live_prediction::spawn(state.clone());
+    crate::flightforge_worker::live::spawn(state.clone());
     crate::recovery_search::spawn_tick(state.clone());
     crate::recovery_search::spawn_push(state.clone());
     let _valve_report_health = tokio::spawn(crate::valve_report_health::service(

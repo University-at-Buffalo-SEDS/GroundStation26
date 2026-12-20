@@ -265,8 +265,10 @@ seconds dead-reckoned, position σ), `learned_model` (version) and `deployments`
 - `weather` (the weather basis item) and `estimate` (`label` "Estimate, not a
   measurement", `advisory: true`, `updated_ms`, `basis`);
 - while armed with the signal up: `tracking` (`label` "Estimate from the live
-  data", `computed_ms`, `phase`, `landing`, `from_station`, `estimate.basis`),
-  null otherwise.
+  data", `computed_ms`, `phase`, `landing`, `from_station`, `landing_area`
+  (its 95 % landing ellipse: `id`, `kind`, `label`, `polygon`), `estimate.basis`),
+  null otherwise. The live prediction's map layer `landing_area` shows it in
+  flight (docs/live-prediction.md, "Landing and recovery").
 
 The UI computes the bearing and distance from the viewer's own location. The
 watch status gains a `rocket_predicted` target while predicting. Before that (and while the signal holds) it lists the

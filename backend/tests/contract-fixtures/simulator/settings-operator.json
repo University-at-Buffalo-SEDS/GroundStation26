@@ -579,6 +579,22 @@
       "updated_at_ms": null,
       "updated_by": null,
       "value": "auto"
+    },
+    {
+      "configured": false,
+      "default": false,
+      "edit_permission": "simulator_settings",
+      "editable": true,
+      "group": "Simulator run",
+      "help": "While the vehicle is on the pad (Startup, Idle and the fill, never armed or in flight), FlightForge burns its motor in flight for the measured fill, tank pressure and N2O temperature with the launch-site weather, again whenever they move (newest values, no queue), using one processor core. Its burn then gives the live in-flight prediction its motor. Advisory only: nothing it computes changes a fill target, a setting or a command. Off: FlightForge computes nothing during the fill.",
+      "id": "live_flightforge",
+      "label": "Live FlightForge flight on the pad",
+      "section": "weather",
+      "type": "bool",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": false
     }
   ],
   "version": 1
