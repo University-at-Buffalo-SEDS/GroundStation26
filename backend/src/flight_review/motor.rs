@@ -110,6 +110,23 @@ pub(crate) fn inputs(data: &Data, extra_daq: Vec<(Channel, Sample)>) -> Inputs {
     inputs
 }
 
+/// The same inputs from the station's own telemetry and the HTFP live
+/// stream only, without any board SD rows: what arrived over the network
+/// (the custom FFT runs' "network" source).
+pub(crate) fn network_inputs(data: &Data) -> Inputs {
+    let mut inputs = Inputs::default();
+    let sd = crate::recording_replay::sources::sd_sender("DAQ");
+    for r in data
+        .rows
+        .iter()
+        .filter(|r| !fed_from_htfp(r) && r.sender != sd && !r.sender.ends_with("_SD"))
+    {
+        inputs.push_gs(r.t_ms, &r.data_type, &r.sender, &r.values);
+    }
+    inputs.resolve_live();
+    inputs
+}
+
 fn decimate(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let step = points.len().div_ceil(MAX_POINTS).max(1);
     let n = points.len();

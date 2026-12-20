@@ -45,11 +45,16 @@ pre-fill targets, a post-fill estimate, three in-flight refinements and a
 post-landing area with the flight), and `flight-review/prediction-accuracy-test-fire`
 the test-fire capture's review identity with its `prediction_accuracy` (the burn
 report's motor comparison); docs/apogee-planner.md section 10.
-`flight-review/oscillation*` are the load-cell oscillation review of that
-test-fire capture (docs/loadcell-oscillation.md): a viewer's review with the
-defaults (`can_save: false`), a viewer's preview with a notch and a low-pass,
-the viewer's refused save (403), the save request and an administrator's save
-(`saved_ms` pinned); series and spectra are cut to their first six points.
+`flight-review/oscillation*` are the load-cell FFT analysis of that
+test-fire capture (docs/loadcell-oscillation.md): a viewer's analysis with
+the defaults (the recommended filter, `can_save: false`), a viewer's manual
+preview with a notch and a low-pass, the viewer's refused save (403), the
+save request and an administrator's save (`saved_ms` pinned);
+`oscillation-fft(.request)` a custom FFT run with every advanced option,
+`fft-plan(.request)` its plan for 5001 samples at 1 kHz, and
+`oscillation-runs` an administrator's saved run. Series, spectra,
+spectrogram rows and the run's signal list are cut to their first six
+points.
 `replay-trajectory/flight` is that recording's
 `GET /api/recordings/{id}/replay/trajectory` with its flight-phase `phases`,
 `events` and per-point `phase`; `flight-phases/live` is the live

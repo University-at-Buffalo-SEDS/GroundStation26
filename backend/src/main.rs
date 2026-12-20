@@ -188,6 +188,7 @@ mod sim_daq_cadence;
 mod sim_freshness;
 mod sim_runs;
 mod sim_weather;
+mod spectral;
 mod state;
 mod station_mode;
 mod station_mode_switch;

@@ -190,11 +190,11 @@
       "section": "flight"
     },
     {
-      "affects": "The saved window and filter of a recording's load-cell oscillation review, which every user sees and its motor export carries. The recorded samples are never changed.",
+      "affects": "The saved window, filter and custom FFT runs of a recording's load-cell FFT analysis, which every user sees and its exports carry. The recorded samples are never changed.",
       "confirm": "required",
       "editable": false,
       "id": "loadcell_oscillation",
-      "label": "Load-cell oscillation filter",
+      "label": "Load-cell FFT filter and runs",
       "requires": [
         [
           "admin"

@@ -1,18 +1,22 @@
-//! The oscillation review's routes and its saved settings
-//! (docs/loadcell-oscillation.md section 4):
+//! The analysis' routes (docs/loadcell-oscillation.md section 7). Reads need
+//! view permission; saving settings or runs needs an administrator
+//! (settings access `loadcell_oscillation`).
 //!
-//! - `GET  /api/flight_review/recording/{id}/oscillation`: the review with
-//!   the recording's saved settings, else the defaults (view permission).
-//! - `POST /api/flight_review/recording/{id}/oscillation/preview`: the review
-//!   with the settings in the body; nothing is saved (view permission).
-//! - `PUT  /api/flight_review/recording/{id}/oscillation/settings`: saves the
-//!   settings for that recording (an administrator: Settings access
-//!   `loadcell_oscillation`) and answers the review with them.
-//! - `GET  /api/flight_review/recording/{id}/oscillation/export.csv`: the
-//!   review with the saved settings (else the defaults) as CSV.
+//! - `GET  …/{id}/oscillation`: the analysis with the recording's saved
+//!   settings, else the defaults (the recommended filter).
+//! - `POST …/{id}/oscillation/preview`: the analysis with the settings in
+//!   the body; nothing is saved.
+//! - `PUT  …/{id}/oscillation/settings`: saves the settings (admin).
+//! - `GET  …/{id}/oscillation/export.csv` and `export.zip`: the analysis
+//!   with the saved settings (else the defaults) as CSV, or the full export.
+//! - `POST …/{id}/oscillation/fft`: a custom FFT run (`custom.rs`).
+//! - `GET  …/{id}/oscillation/fft.csv?spec=<RunSpec JSON>`: its CSV.
+//! - `PUT  …/{id}/oscillation/runs`: saves a run with the recording (admin);
+//!   `DELETE …/{id}/oscillation/runs/{run}` removes one (admin).
+//! - `POST /api/flight_review/fft_plan`: a run's plan for a sample rate and
+//!   sample count, or why it is impossible (no recording read).
 //!
-//! The settings live in `<data>/loadcell_oscillation/`, one file per
-//! recording, apart from the recording: a recording is never written.
+//! `…` is `/api/flight_review/recording`. Recordings are never written.
 use super::*;
 use crate::auth::{AuthPrincipal, Permission};
 use crate::flight_review::{data, flight, labels, motor};
@@ -21,87 +25,16 @@ use crate::state::AppState;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path as AxPath, State},
+    extract::{Path as AxPath, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) const DIR: &str = "loadcell_oscillation";
-
-#[derive(Serialize, Deserialize)]
-struct Stored {
-    format: String,
-    version: u32,
-    source_id: String,
-    settings: Settings,
-    saved_by: String,
-    saved_ms: i64,
-}
-
-/// The settings file of one recording: its id made file-safe, plus a short
-/// hash of the exact id so two ids never share a file.
-pub(crate) fn settings_path(root: &Path, id: &str) -> PathBuf {
-    let safe: String = id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(120)
-        .collect();
-    let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
-    let hash: String = digest.as_ref()[..6]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    root.join(DIR).join(format!("{safe}-{hash}.json"))
-}
-
-/// The saved settings of a recording, when there are valid ones.
-pub(crate) fn read_saved(root: &Path, id: &str) -> Option<(Settings, Saved)> {
-    let stored: Stored =
-        serde_json::from_slice(&std::fs::read(settings_path(root, id)).ok()?).ok()?;
-    (stored.source_id == id && stored.settings.validate().is_ok()).then(|| {
-        (
-            stored.settings,
-            Saved {
-                saved_by: stored.saved_by,
-                saved_ms: stored.saved_ms,
-            },
-        )
-    })
-}
-
-pub(crate) fn write_saved(
-    root: &Path,
-    id: &str,
-    settings: &Settings,
-    actor: &str,
-    now_ms: i64,
-) -> std::io::Result<Saved> {
-    let stored = Stored {
-        format: format!("{FORMAT}-settings"),
-        version: 1,
-        source_id: id.to_owned(),
-        settings: settings.clone(),
-        saved_by: actor.to_owned(),
-        saved_ms: now_ms,
-    };
-    crate::recording_store::write_atomic(
-        &settings_path(root, id),
-        &serde_json::to_vec_pretty(&stored).unwrap_or_default(),
-    )?;
-    Ok(Saved {
-        saved_by: stored.saved_by,
-        saved_ms: now_ms,
-    })
-}
+pub(crate) use super::store::{read_saved, settings_path, write_saved};
 
 fn error(status: StatusCode, text: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({"error": text.into()}))).into_response()
@@ -113,8 +46,8 @@ fn may_save(principal: &AuthPrincipal) -> bool {
 }
 
 /// A recording's load-cell inputs (telemetry, the HTFP live stream and the
-/// attached DAQ launch file, merged as the burn report merges them) and how
-/// the review names it.
+/// attached DAQ launch file, merged as the burn report merges them), the
+/// network-only inputs, and how the analysis names it.
 pub(crate) async fn load_inputs(
     state: &Arc<AppState>,
     id: &str,
@@ -161,13 +94,22 @@ pub(crate) async fn load_inputs(
         label = record.label.clone();
         simulated |= record.simulated;
     }
+    let network = motor::network_inputs(&data);
     let inputs = motor::inputs(&data, context.extra_daq);
+    let runs = {
+        let (root, id) = (root.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || store::runs(&root, &id))
+            .await
+            .unwrap_or_default()
+    };
     Ok((
         inputs,
         Context {
             source_id: id.to_owned(),
             label,
             simulated,
+            runs,
+            network: Some(Arc::new(network)),
             ..Context::default()
         },
     ))
@@ -196,16 +138,19 @@ fn saved_or_default(root: &Path, id: &str, ctx: &mut Context) -> Settings {
     }
 }
 
+async fn viewer(state: &Arc<AppState>, headers: &HeaderMap) -> Result<AuthPrincipal, Response> {
+    crate::web::authorize_headers(state, headers, Permission::ViewData).await
+}
+
 async fn get_analysis(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-            Ok(p) => p,
-            Err(response) => return response,
-        };
+    let principal = match viewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
     let (inputs, mut ctx) = match load_inputs(&state, &id).await {
         Ok(v) => v,
         Err(response) => return response,
@@ -225,17 +170,24 @@ fn parse_settings(body: &Bytes) -> Result<Settings, Response> {
     Ok(settings)
 }
 
+fn parse_spec(text: &[u8]) -> Result<custom::RunSpec, Response> {
+    let spec: custom::RunSpec = serde_json::from_slice(text)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, format!("Bad run settings: {e}")))?;
+    spec.validate()
+        .map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
+    Ok(spec)
+}
+
 async fn post_preview(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
     body: Bytes,
 ) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-            Ok(p) => p,
-            Err(response) => return response,
-        };
+    let principal = match viewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
     let settings = match parse_settings(&body) {
         Ok(s) => s,
         Err(response) => return response,
@@ -257,11 +209,10 @@ async fn put_settings(
     AxPath(id): AxPath<String>,
     body: Bytes,
 ) -> Response {
-    let principal =
-        match crate::web::authorize_headers(&state, &headers, Permission::ViewData).await {
-            Ok(p) => p,
-            Err(response) => return response,
-        };
+    let principal = match viewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
     if !may_save(&principal) {
         return error(
             StatusCode::FORBIDDEN,
@@ -296,18 +247,19 @@ async fn put_settings(
     };
     match saved {
         Ok(Ok(saved)) => {
-            let filter = filter_label(&settings);
+            let filter = match settings.mode {
+                FilterMode::Manual => Filter {
+                    notches: settings.notches.clone(),
+                    lowpass_hz: settings.lowpass_hz,
+                }
+                .label(),
+                m => m.label().to_owned(),
+            };
             crate::web::persist_message_db_only(
                 &state,
                 format!(
-                    "Load-cell oscillation review of {} saved by {actor}: {} window, {}.",
-                    ctx.label,
-                    settings.window,
-                    if filter.is_empty() {
-                        "no filter".to_owned()
-                    } else {
-                        filter
-                    }
+                    "Load-cell FFT analysis of {} saved by {actor}: {} window, filter {}.",
+                    ctx.label, settings.window, filter
                 ),
             );
             ctx.saved = Some(saved);
@@ -326,14 +278,27 @@ async fn put_settings(
     run(inputs, settings, ctx).await
 }
 
+fn attachment(kind: &str, name: String, body: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, kind.to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 async fn get_csv(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Err(response) =
-        crate::web::authorize_headers(&state, &headers, Permission::ViewData).await
-    {
+    if let Err(response) = viewer(&state, &headers).await {
         return response;
     }
     let (inputs, mut ctx) = match load_inputs(&state, &id).await {
@@ -345,26 +310,249 @@ async fn get_csv(
     match tokio::task::spawn_blocking(move || analyze(&inputs, &settings, ctx)).await {
         Ok(Ok(analysis)) => {
             let stem = crate::flight_review::export::file_stem(&analysis.label);
-            (
-                [
-                    (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"loadcell-oscillation-{stem}.csv\""),
-                    ),
-                    (header::CACHE_CONTROL, "no-store".to_owned()),
-                ],
-                csv(&analysis),
+            attachment(
+                "text/csv; charset=utf-8",
+                format!("loadcell-oscillation-{stem}.csv"),
+                csv(&analysis).into_bytes(),
             )
-                .into_response()
         }
         Ok(Err(reason)) => error(StatusCode::UNPROCESSABLE_ENTITY, reason),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "The review failed."),
     }
 }
 
-/// The review with the recording's saved settings for its motor export, or
-/// None when nothing is saved (or the loaded range holds no burn).
+/// The ignition reference and burn end of the inputs, for custom runs.
+fn reference(inputs: &Inputs) -> Result<(i64, f64), String> {
+    let inputs = resolved(inputs);
+    burn_reference(inputs.as_ref()).map(|(t0, _, end)| (t0, end))
+}
+
+async fn get_zip(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response {
+    if let Err(response) = viewer(&state, &headers).await {
+        return response;
+    }
+    let (inputs, mut ctx) = match load_inputs(&state, &id).await {
+        Ok(v) => v,
+        Err(response) => return response,
+    };
+    let root = crate::recording_export::directory(&state);
+    let settings = saved_or_default(&root, &id, &mut ctx);
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    let built = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+        let network = ctx.network.clone();
+        let saved_runs = ctx.runs.clone();
+        let computed = compute(&inputs, &settings, ctx)?;
+        let (t0, end) = reference(&inputs)?;
+        let runs: Vec<custom::RunData> = saved_runs
+            .iter()
+            .filter_map(|r| custom::run(&inputs, network.as_deref(), t0, end, &r.spec).ok())
+            .collect();
+        let stem = crate::flight_review::export::file_stem(&computed.analysis.label);
+        Ok((
+            format!("loadcell-fft-{stem}.zip"),
+            export::zip(&computed, &runs, now),
+        ))
+    })
+    .await;
+    match built {
+        Ok(Ok((name, bytes))) => attachment("application/zip", name, bytes),
+        Ok(Err(reason)) => error(StatusCode::UNPROCESSABLE_ENTITY, reason),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "The export failed."),
+    }
+}
+
+/// Runs a custom FFT on a recording.
+async fn custom_run(
+    state: &Arc<AppState>,
+    id: &str,
+    spec: custom::RunSpec,
+) -> Result<custom::RunData, Response> {
+    let (inputs, ctx) = load_inputs(state, id).await?;
+    let done = tokio::task::spawn_blocking(move || {
+        let (t0, end) = reference(&inputs)?;
+        custom::run(&inputs, ctx.network.as_deref(), t0, end, &spec)
+    })
+    .await;
+    match done {
+        Ok(Ok(d)) => Ok(d),
+        Ok(Err(reason)) => Err(error(StatusCode::UNPROCESSABLE_ENTITY, reason)),
+        Err(_) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "The run failed.")),
+    }
+}
+
+async fn post_fft(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = viewer(&state, &headers).await {
+        return response;
+    }
+    let spec = match parse_spec(&body) {
+        Ok(s) => s,
+        Err(response) => return response,
+    };
+    match custom_run(&state, &id, spec).await {
+        Ok(d) => ([(header::CACHE_CONTROL, "no-store")], Json(d.result)).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn get_fft_csv(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = viewer(&state, &headers).await {
+        return response;
+    }
+    let Some(text) = query.get("spec") else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Give the run settings as ?spec=<JSON>.",
+        );
+    };
+    let spec = match parse_spec(text.as_bytes()) {
+        Ok(s) => s,
+        Err(response) => return response,
+    };
+    match custom_run(&state, &id, spec).await {
+        Ok(d) => {
+            let name = format!(
+                "fft-run-{}.csv",
+                crate::flight_review::export::file_stem(&d.result.label)
+            );
+            attachment(
+                "text/csv; charset=utf-8",
+                name,
+                custom::csv(&d, &id).into_bytes(),
+            )
+        }
+        Err(response) => response,
+    }
+}
+
+#[derive(Deserialize)]
+struct PlanRequest {
+    spec: custom::RunSpec,
+    sample_rate_hz: f64,
+    samples: usize,
+}
+
+async fn post_plan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = viewer(&state, &headers).await {
+        return response;
+    }
+    let req: PlanRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("Bad plan request: {e}")),
+    };
+    if req.samples > 1 << 24 {
+        return error(StatusCode::BAD_REQUEST, "Too many samples.");
+    }
+    match tokio::task::spawn_blocking(move || {
+        custom::plan(&req.spec, req.sample_rate_hz, req.samples)
+    })
+    .await
+    {
+        Ok(Ok(plan)) => Json(plan).into_response(),
+        Ok(Err(reason)) => error(StatusCode::UNPROCESSABLE_ENTITY, reason),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "No plan."),
+    }
+}
+
+async fn put_run(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Bytes,
+) -> Response {
+    let principal = match viewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
+    if !may_save(&principal) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Saving a run needs settings permission (an administrator).",
+        );
+    }
+    let spec = match parse_spec(&body) {
+        Ok(s) => s,
+        Err(response) => return response,
+    };
+    // Only runs this recording can compute are saved.
+    let label = match custom_run(&state, &id, spec.clone()).await {
+        Ok(d) => d.result.label,
+        Err(response) => return response,
+    };
+    let actor = principal.username.clone().unwrap_or_default();
+    let root = crate::recording_export::directory(&state);
+    let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
+    let saved = {
+        let (root, id, actor) = (root.clone(), id.clone(), actor.clone());
+        tokio::task::spawn_blocking(move || store::add_run(&root, &id, &spec, &actor, now)).await
+    };
+    match saved {
+        Ok(Ok(runs)) => {
+            crate::web::persist_message_db_only(
+                &state,
+                format!("FFT run \"{label}\" saved with {id} by {actor}."),
+            );
+            Json(serde_json::json!({ "runs": runs })).into_response()
+        }
+        Ok(Err(reason)) => error(StatusCode::CONFLICT, reason),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Not saved."),
+    }
+}
+
+async fn delete_run(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxPath((id, run_id)): AxPath<(String, String)>,
+) -> Response {
+    let principal = match viewer(&state, &headers).await {
+        Ok(p) => p,
+        Err(response) => return response,
+    };
+    if !may_save(&principal) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Removing a run needs settings permission (an administrator).",
+        );
+    }
+    let root = crate::recording_export::directory(&state);
+    let done = {
+        let (root, id, run_id) = (root.clone(), id.clone(), run_id.clone());
+        tokio::task::spawn_blocking(move || store::remove_run(&root, &id, &run_id)).await
+    };
+    match done {
+        Ok(Ok(Some(runs))) => {
+            let actor = principal.username.clone().unwrap_or_default();
+            crate::web::persist_message_db_only(
+                &state,
+                format!("FFT run {run_id} of {id} removed by {actor}."),
+            );
+            Json(serde_json::json!({ "runs": runs })).into_response()
+        }
+        Ok(Ok(None)) => error(StatusCode::NOT_FOUND, "No such run."),
+        Ok(Err(reason)) => error(StatusCode::INTERNAL_SERVER_ERROR, reason),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Not removed."),
+    }
+}
+
+/// The analysis with the recording's saved settings for its motor export,
+/// or None when nothing is saved (or the loaded range holds no burn).
 pub(crate) async fn saved_for_export(
     root: &Path,
     id: &str,
@@ -378,7 +566,7 @@ pub(crate) async fn saved_for_export(
         simulated: loaded.review.motor_simulated,
         settings_origin: "saved".into(),
         saved: Some(saved),
-        can_save: false,
+        ..Context::default()
     };
     match tokio::task::spawn_blocking(move || analyze(&inputs, &settings, ctx)).await {
         Ok(Ok(analysis)) => Some(analysis),
@@ -391,21 +579,19 @@ pub(crate) async fn saved_for_export(
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
+    const BASE: &str = "/api/flight_review/recording/{id}/oscillation";
     Router::new()
+        .route(BASE, get(get_analysis))
+        .route(&format!("{BASE}/preview"), post(post_preview))
+        .route(&format!("{BASE}/settings"), put(put_settings))
+        .route(&format!("{BASE}/export.csv"), get(get_csv))
+        .route(&format!("{BASE}/export.zip"), get(get_zip))
+        .route(&format!("{BASE}/fft"), post(post_fft))
+        .route(&format!("{BASE}/fft.csv"), get(get_fft_csv))
+        .route(&format!("{BASE}/runs"), put(put_run))
         .route(
-            "/api/flight_review/recording/{id}/oscillation",
-            get(get_analysis),
+            &format!("{BASE}/runs/{{run}}"),
+            axum::routing::delete(delete_run),
         )
-        .route(
-            "/api/flight_review/recording/{id}/oscillation/preview",
-            post(post_preview),
-        )
-        .route(
-            "/api/flight_review/recording/{id}/oscillation/settings",
-            put(put_settings),
-        )
-        .route(
-            "/api/flight_review/recording/{id}/oscillation/export.csv",
-            get(get_csv),
-        )
+        .route("/api/flight_review/fft_plan", post(post_plan))
 }

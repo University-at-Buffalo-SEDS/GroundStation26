@@ -178,43 +178,74 @@ station integration) without downloading the record. Code:
   once. Read only otherwise.
 - Fixtures: `fire-archive/list` and `replay-flights/list`.
 
-## Load-cell oscillation review
+## Load-cell FFT analysis
 
-Recorded data only ([loadcell-oscillation.md](loadcell-oscillation.md)):
-the spectrum of each stand load cell over a window of a recording, its
-peaks, likely stand resonances, and a zero-phase filter of the derived
-thrust. Code: `backend/src/flight_review/oscillation.rs`.
+Recorded data only ([loadcell-oscillation.md](loadcell-oscillation.md);
+the DSP in [fft-analysis.md](fft-analysis.md)). Each stand load cell's
+spectrum over a window of a recording, its peaks and likely stand
+resonances, a spectrogram, the quiet, burn and tail spectra, and a
+zero-phase filter of the derived thrust. The recommended filter is on by
+default. Code: `backend/src/flight_review/oscillation.rs`, DSP
+`backend/src/spectral/`.
+
+The analysis:
 
 - `GET /api/flight_review/recording/{id}/oscillation` (ViewData) and
   `POST .../oscillation/preview` (ViewData, body: settings; nothing saved)
-  answer `{format: "seds-gs-loadcell-oscillation", version: 1, source_id,
-  label, simulated, ignition_ms, ignition_source, burn_end_s, settings,
+  answer:
+  `{format: "seds-gs-loadcell-oscillation", version: 2, source_id, label,
+  simulated, ignition_ms, ignition_source, burn_end_s, settings,
   settings_origin: "saved"|"default"|"request", saved: {saved_by,
   saved_ms}|null, can_save, windows: [{id, label, from_s, to_s}], window,
-  reference_window, channels: [...], filter_label, derived: [...],
-  thrust_raw, thrust_filtered, suggested_notches: [{freq_hz, q}], notes}`.
-  Each channel: `key`, `label`, `unit` (show as given), `sources`,
-  `samples`, `sample_rate_hz`, `nyquist_hz`, `resampled`, `gaps`,
-  `max_gap_s`, `over_range_samples`, `resolution_hz`, `segment_samples`,
-  `segments`, `spectrum` and `spectrum_filtered` (`[Hz, amplitude]`),
-  `peaks: [{freq_hz, amplitude, floor, prominence_db, width_hz, q, narrow,
-  in_reference_window, likely_stand_resonance, suggested_notch, reasons}]`,
-  `raw` and `filtered` (`[s, value]`; `filtered` empty without a filter),
-  `filters_applied`, `notes`, `error` (why there is no spectrum). Each
-  derived row: `{key, label, unit, raw, filtered, change, change_pct,
-  flag}` (`flag` set when the impulse changes more than the limit). 422
-  `{error}` when the recording has no burn or no load-cell data.
+  reference_window, channels: [...], mode: "off"|"auto"|"manual",
+  mode_label, applied, recommended: {notches, lowpass_hz,
+  envelope_bandwidth_hz, notch_from_hz, ripple_kg, reasons}, filter_label,
+  impulse_change_pct, derived: [...], thrust_raw, thrust_filtered,
+  suggested_notches, fft: {signals, windows, max_points, defaults}, runs:
+  [{id, spec, saved_by, saved_ms}], notes}`.
+- Each channel has:
+  - `key`, `label`, `unit` (show as given), `sources`, `samples`,
+    `sample_rate_hz`, `nyquist_hz`, `resampled`, `gaps`, `max_gap_s`,
+    `over_range_samples`;
+  - `window_name`, `detrend`, `fft_size`, `resolution_hz`, `enbw_bins`,
+    `effective_resolution_hz`, `window_width_hz`, `step_hz`;
+  - `spectrum` and `spectrum_filtered` (`[Hz, amplitude]` at even
+    `step_hz`, peak-held, 0 Hz to Nyquist);
+  - `window_spectra: [{id, label, from_s, to_s, resolution_hz, step_hz,
+    spectrum}]`;
+  - `spectrogram: {times_s, freqs_hz, db, db_min, db_max, window,
+    segment_s, overlap, resolution_hz, enbw_bins}|null`;
+  - `peaks: [{freq_hz, amplitude, floor, prominence_db, width_hz,
+    excess_width_hz, q, q_lower_bound, narrow, in_reference_window,
+    likely_stand_resonance, notched, suggested_notch, reasons}]`;
+  - `raw`, `filtered`, `filters_applied`, `notes`, `error`.
+- Each derived row is `{key, label, unit, raw, filtered, change, change_pct,
+  flag}`.
+- 422 `{error}` without a burn.
 - Settings: `{window: "pre"|"burn"|"tail"|"custom", custom_from_s,
-  custom_to_s, resolution_hz, notches: [{freq_hz, q}], lowpass_hz,
-  thresholds: {...}}`, every field optional (400 with the reason when out
-  of range).
+  custom_to_s, mode: "off"|"auto"|"manual", notches: [{freq_hz, q}],
+  lowpass_hz, thresholds: {...}}`. Every field is optional; the default mode
+  is `auto`, and `manual` needs a notch or a low-pass. 400 with the reason.
 - `PUT .../oscillation/settings` (body: settings): an administrator,
   `loadcell_oscillation` in `/api/station/settings/access`; 403 otherwise.
-  Answers the review (`settings_origin: "saved"`). The app hides the save
-  controls when `can_save` is false.
-- `GET .../oscillation/export.csv` (ViewData): the review with the saved
-  settings as CSV; the motor export carries the same when settings are
-  saved.
+  Answers the analysis (`settings_origin: "saved"`).
+- `GET .../oscillation/export.csv` and `.../export.zip` (ViewData): the
+  analysis with the saved settings, as CSV, or as the export ZIP (README,
+  report.json, full-resolution fft.csv, readings per sensor as read and
+  resampled, thrust.csv, burn-curve.csv, spectrograms, saved runs).
+
+Custom FFT runs:
+
+- `POST .../oscillation/fft` (ViewData), body `RunSpec` → `RunResult`
+  (loadcell-oscillation.md section 6). `GET
+  .../oscillation/fft.csv?spec=<RunSpec JSON>` (ViewData) is its CSV, with
+  every bin.
+- `POST /api/flight_review/fft_plan` (ViewData), body `{spec,
+  sample_rate_hz, samples}` → `Plan`, or 422 `{error}` for impossible
+  settings. It reads no recording.
+- `PUT .../oscillation/runs` (body `RunSpec`) and `DELETE
+  .../oscillation/runs/{run}`: an administrator (`loadcell_oscillation`);
+  answer `{runs}`.
 
 ## Deleting saved data
 

@@ -1,0 +1,19 @@
+{
+  "averages": 19,
+  "bins": 501,
+  "coherent_gain": 0.35875,
+  "detrend": "linear",
+  "dof": 37.9,
+  "effective_resolution_hz": 4.00871,
+  "enbw_bins": 2.0044,
+  "fft_size": 1000,
+  "half_power_bins": 1.8994,
+  "hop": 250,
+  "method": "welch",
+  "resolution_hz": 2.0,
+  "sample_rate_hz": 1000.0,
+  "samples": 5001,
+  "segment": 500,
+  "step_hz": 1.0,
+  "window": "Blackman-Harris (4-term)"
+}

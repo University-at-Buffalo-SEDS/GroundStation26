@@ -1,0 +1,248 @@
+{
+  "adc_floor": {
+    "bits": 24.0,
+    "lsb": 0.000119209,
+    "rms": 0.0000344128,
+    "span": 2000.0,
+    "value": 1.18424e-11
+  },
+  "confidence": {
+    "dof": 37.9,
+    "level_pct": 95.0,
+    "lower": 0.667567,
+    "upper": 1.66222
+  },
+  "cross": {
+    "averages": 19,
+    "coherence": [
+      [
+        0.0,
+        1.0
+      ],
+      [
+        1.0,
+        1.0
+      ],
+      [
+        2.0,
+        1.0
+      ],
+      [
+        3.0,
+        1.0
+      ],
+      [
+        4.0,
+        1.0
+      ],
+      [
+        5.0,
+        1.0
+      ]
+    ],
+    "effective_averages": 18.95,
+    "other_key": "kg50",
+    "other_label": "Fill load cell (KG50)",
+    "other_unit": "kg",
+    "phase_deg": [
+      [
+        0.0,
+        180.0
+      ],
+      [
+        1.0,
+        -175.15
+      ],
+      [
+        2.0,
+        -171.35
+      ],
+      [
+        3.0,
+        -169.1
+      ],
+      [
+        4.0,
+        -168.59
+      ],
+      [
+        5.0,
+        -169.31
+      ]
+    ],
+    "threshold": 0.1537,
+    "transfer": [
+      [
+        0.0,
+        0.188837
+      ],
+      [
+        1.0,
+        0.186752
+      ],
+      [
+        2.0,
+        0.180226
+      ],
+      [
+        3.0,
+        0.168548
+      ],
+      [
+        4.0,
+        0.149861
+      ],
+      [
+        5.0,
+        0.118349
+      ]
+    ],
+    "transfer_unit": "kg/kg"
+  },
+  "display_step_hz": 1.0,
+  "from_s": 0.0,
+  "label": "Welch 0.5 s",
+  "notes": [],
+  "plan": {
+    "averages": 19,
+    "bins": 101,
+    "coherent_gain": 0.35875,
+    "detrend": "linear",
+    "dof": 37.9,
+    "effective_resolution_hz": 4.00871,
+    "enbw_bins": 2.0044,
+    "fft_size": 200,
+    "half_power_bins": 1.8994,
+    "hop": 50,
+    "method": "welch",
+    "resolution_hz": 2.0,
+    "sample_rate_hz": 200.0,
+    "samples": 1031,
+    "segment": 100,
+    "step_hz": 1.0,
+    "window": "Blackman-Harris (4-term)"
+  },
+  "pre_floor": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      0.0
+    ],
+    [
+      2.0,
+      0.0
+    ],
+    [
+      3.0,
+      0.0
+    ],
+    [
+      4.0,
+      0.0
+    ],
+    [
+      5.0,
+      0.0
+    ]
+  ],
+  "resampled": false,
+  "signal_label": "Thrust load cell (KG1000)",
+  "source_label": "SD and network, merged",
+  "sources": [
+    "daq_sd",
+    "daq_telemetry"
+  ],
+  "spec": {
+    "adc_bits": 24.0,
+    "adc_span": 2000.0,
+    "confidence_pct": 95.0,
+    "cross_signal": "kg50",
+    "detrend": "linear",
+    "from_s": null,
+    "kaiser_beta": 12.0,
+    "label": "Welch 0.5 s",
+    "method": "welch",
+    "nw": 4.0,
+    "overlap_pct": 50.0,
+    "pad": 2,
+    "pre_floor": true,
+    "range": "burn",
+    "scale": "psd",
+    "segment_s": 0.5,
+    "sidelobe_db": 120.0,
+    "signal": "kg1000",
+    "source": "merged",
+    "tapers": 7,
+    "to_s": null,
+    "weighting": "adaptive",
+    "window": "blackman_harris",
+    "zoom_from_hz": 10.0,
+    "zoom_points": 201,
+    "zoom_to_hz": 30.0
+  },
+  "spectrum": [
+    [
+      0.0,
+      21.2961
+    ],
+    [
+      1.0,
+      40.7761
+    ],
+    [
+      2.0,
+      34.5896
+    ],
+    [
+      3.0,
+      23.99
+    ],
+    [
+      4.0,
+      12.4369
+    ],
+    [
+      5.0,
+      4.56328
+    ]
+  ],
+  "to_s": 5.15,
+  "unit": "kg",
+  "value_unit": "kg²/Hz",
+  "zoom": {
+    "enbw_bins": 2.0044,
+    "from_hz": 10.0,
+    "resolution_hz": 0.193986,
+    "spectrum": [
+      [
+        10.0,
+        0.0000140291
+      ],
+      [
+        10.1,
+        2.73272e-6
+      ],
+      [
+        10.2,
+        0.0000142883
+      ],
+      [
+        10.3,
+        1.95444e-6
+      ],
+      [
+        10.4,
+        0.0000143707
+      ],
+      [
+        10.5,
+        1.3171e-6
+      ]
+    ],
+    "step_hz": 0.1,
+    "to_hz": 30.0
+  }
+}

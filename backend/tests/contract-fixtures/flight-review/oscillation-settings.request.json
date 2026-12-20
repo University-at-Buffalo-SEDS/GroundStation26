@@ -1,5 +1,6 @@
 {
   "lowpass_hz": 60.0,
+  "mode": "manual",
   "notches": [
     {
       "freq_hz": 20.0,

@@ -1,7 +1,7 @@
 //! The oscillation review on synthetic stand burns (invented values only).
-use super::dsp_tests::Noise;
 use super::*;
 use crate::burn_report::tests::{Stand, T0, burn};
+use crate::spectral::tests::Noise;
 use std::f64::consts::PI;
 
 /// A made-up thrust profile, N: ramp, slow decay, tail-off.
@@ -21,18 +21,18 @@ fn profile(t: f64) -> f64 {
 
 /// What to put on top of the clean stand readings.
 #[derive(Clone, Copy)]
-struct Shake {
-    hz: f64,
+pub(crate) struct Shake {
+    pub(crate) hz: f64,
     /// Oscillation of the thrust cell during the burn, kg.
-    burn_kg: f64,
+    pub(crate) burn_kg: f64,
     /// ... and before ignition (a stand that is ringing), kg.
-    quiet_kg: f64,
-    noise_kg: f64,
+    pub(crate) quiet_kg: f64,
+    pub(crate) noise_kg: f64,
     /// Logging rate; `uneven` rounds times to whole milliseconds.
-    rate_hz: f64,
+    pub(crate) rate_hz: f64,
 }
 
-const SHAKE: Shake = Shake {
+pub(crate) const SHAKE: Shake = Shake {
     hz: 37.0,
     burn_kg: 3.0,
     quiet_kg: 0.0,
@@ -42,7 +42,7 @@ const SHAKE: Shake = Shake {
 
 /// A stand burn as recorded by the DAQ SD file, with the main valve opening
 /// at `T0`.
-fn inputs(shake: Shake) -> Inputs {
+pub(crate) fn inputs(shake: Shake) -> Inputs {
     let stand = Stand {
         hanging_kg: 40.0,
         prop_kg: 6.0,
@@ -87,7 +87,7 @@ fn inputs(shake: Shake) -> Inputs {
     out
 }
 
-fn ctx() -> Context {
+pub(crate) fn ctx() -> Context {
     Context {
         source_id: "launch.synthetic".into(),
         label: "Synthetic burn".into(),
@@ -127,10 +127,63 @@ fn finds_a_37_hz_oscillation_in_the_burn_and_notching_it_keeps_the_impulse() {
             .iter()
             .any(|n| (n.freq_hz - 37.0).abs() <= res)
     );
-    // Nothing is filtered or derived without a filter.
-    assert!(c.filtered.is_empty() && a.derived.is_empty() && a.filter_label.is_empty());
+    // The recommended filter is on by default: it notches the oscillation.
+    assert_eq!(a.mode, FilterMode::Auto);
+    assert_eq!(a.mode_label, "Recommended");
+    assert!(a.applied && peak.notched, "{peak:?}");
+    assert!(a.filter_label.starts_with("Notch 37"), "{}", a.filter_label);
+    assert!(a.recommended.envelope_bandwidth_hz.unwrap() < 10.0);
+    assert!(a.recommended.notches[0].freq_hz > a.recommended.notch_from_hz.unwrap());
+    assert!(
+        a.impulse_change_pct.unwrap().abs() < 0.5,
+        "{:?}",
+        a.impulse_change_pct
+    );
+    assert_eq!(c.window_name, "Blackman-Harris (4-term)");
+    assert!((c.enbw_bins.unwrap() - 2.004).abs() < 0.01);
+    assert!((c.effective_resolution_hz.unwrap() - c.enbw_bins.unwrap() * res).abs() < 1e-3);
+    // The spectrum is served at even 0.1 Hz steps up to the Nyquist frequency.
+    assert!(
+        (c.step_hz.unwrap() - 0.1f64.max(res)).abs() < 1e-4,
+        "{:?}",
+        c.step_hz
+    );
+    let last = c.spectrum.last().unwrap()[0];
+    assert!(last > 499.0 && last <= 500.0, "{last}");
+    assert!(c.spectrum.len() > 2000);
+    // Off: nothing is filtered or derived.
+    let off = analyze(
+        &rec,
+        &Settings {
+            mode: FilterMode::Off,
+            ..Settings::default()
+        },
+        ctx(),
+    )
+    .unwrap();
+    let oc = kg1000(&off);
+    assert!(
+        oc.filtered.is_empty()
+            && off.derived.is_empty()
+            && off.filter_label.is_empty()
+            && !off.applied
+    );
+    assert!(oc.peaks.iter().all(|p| !p.notched));
+    // Window spectra and the spectrogram come with the analysis.
+    let ids: Vec<&str> = c.window_spectra.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["pre", "burn", "tail"]);
+    let sg = c.spectrogram.as_ref().unwrap();
+    assert!(
+        (sg.segment_s - 0.5).abs() < 1e-9 && (sg.overlap - 0.75).abs() < 0.01,
+        "{} {}",
+        sg.segment_s,
+        sg.overlap
+    );
+    assert_eq!(sg.db.len(), sg.times_s.len());
+    assert!(sg.db.iter().all(|col| col.len() == sg.freqs_hz.len()));
 
     let settings = Settings {
+        mode: FilterMode::Manual,
         notches: vec![peak.suggested_notch],
         ..Settings::default()
     };
@@ -225,14 +278,14 @@ fn a_short_window_says_why_there_is_no_spectrum() {
     let settings = Settings {
         window: "custom".into(),
         custom_from_s: Some(1.0),
-        custom_to_s: Some(1.02),
+        custom_to_s: Some(1.01),
         ..Settings::default()
     };
     let a = analyze(&rec, &settings, ctx()).unwrap();
-    assert_eq!((a.window.from_s, a.window.to_s), (1.0, 1.02));
+    assert_eq!((a.window.from_s, a.window.to_s), (1.0, 1.01));
     let c = kg1000(&a);
     assert!(
-        c.error.as_deref().unwrap().contains("at least 32"),
+        c.error.as_deref().unwrap().contains("at least 16"),
         "{:?}",
         c.error
     );
@@ -268,6 +321,10 @@ fn a_short_window_says_why_there_is_no_spectrum() {
         },
         Settings {
             lowpass_hz: Some(-1.0),
+            ..Settings::default()
+        },
+        Settings {
+            mode: FilterMode::Manual,
             ..Settings::default()
         },
     ] {
@@ -313,6 +370,7 @@ fn the_recorded_samples_are_never_changed() {
     let rec = inputs(SHAKE);
     let before = rec.channels.clone();
     let settings = Settings {
+        mode: FilterMode::Manual,
         notches: vec![Notch {
             freq_hz: 37.0,
             q: 10.0,
@@ -380,6 +438,7 @@ fn a_filter_above_a_channels_nyquist_is_left_out_with_a_note() {
         ..SHAKE
     });
     let settings = Settings {
+        mode: FilterMode::Manual,
         notches: vec![Notch {
             freq_hz: 37.0,
             q: 10.0,
@@ -413,6 +472,7 @@ fn thinning_keeps_the_envelope() {
 fn saved_settings_round_trip_per_recording() {
     let root = crate::burn_report::tests::temp_root("oscillation-settings");
     let settings = Settings {
+        mode: FilterMode::Manual,
         notches: vec![Notch {
             freq_hz: 37.0,
             q: 12.0,
@@ -434,6 +494,7 @@ fn saved_settings_round_trip_per_recording() {
     // Older or partial files read with defaults for missing fields.
     let partial: Settings = serde_json::from_str(r#"{"notches":[{"freq_hz":40,"q":8}]}"#).unwrap();
     assert_eq!(partial.window, "burn");
+    assert_eq!(partial.mode, FilterMode::Auto);
     assert_eq!(partial.thresholds, Thresholds::default());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -484,7 +545,7 @@ async fn routes_serve_preview_and_guard_the_save() {
     assert_eq!(body["settings_origin"], "default");
     assert_eq!(body["channels"][0]["key"], "kg1000");
     assert_eq!(body["channels"][0]["unit"], "kg");
-    let filter = r#"{"window":"burn","notches":[{"freq_hz":20.0,"q":5.0}]}"#;
+    let filter = r#"{"window":"burn","mode":"manual","notches":[{"freq_hz":20.0,"q":5.0}]}"#;
     let (status, body) = call(
         &state,
         "POST",
@@ -539,4 +600,39 @@ async fn routes_serve_preview_and_guard_the_save() {
     assert_eq!(body["saved"]["saved_by"], "administrator");
     assert_eq!(body["settings"]["notches"][0]["freq_hz"], 20.0);
     assert_eq!(snapshot(&folder), before, "the recording is never written");
+}
+
+#[test]
+fn a_broad_ripple_gets_a_lowpass_above_the_thrust_bandwidth() {
+    // No single resonance, but the thrust cell swings by several kg over
+    // many frequencies: the recommended filter is a low-pass.
+    let rec = inputs(Shake {
+        burn_kg: 0.0,
+        noise_kg: 16.0,
+        ..SHAKE
+    });
+    let a = analyze(&rec, &Settings::default(), ctx()).unwrap();
+    let bw = a.recommended.envelope_bandwidth_hz.unwrap();
+    let lp = a
+        .recommended
+        .lowpass_hz
+        .unwrap_or_else(|| panic!("{:?}", a.recommended));
+    assert!(
+        lp >= 4.0 * bw && lp <= 200.0,
+        "{lp} for a bandwidth of {bw}"
+    );
+    assert!(a.recommended.notches.is_empty());
+    assert!(
+        a.recommended
+            .reasons
+            .iter()
+            .any(|r| r.starts_with("Low-pass"))
+    );
+    assert!(
+        a.applied && a.filter_label.starts_with("Low-pass"),
+        "{}",
+        a.filter_label
+    );
+    let impulse = a.derived.iter().find(|d| d.key == "total_impulse").unwrap();
+    assert!(impulse.change_pct.unwrap().abs() < 1.0, "{impulse:?}");
 }

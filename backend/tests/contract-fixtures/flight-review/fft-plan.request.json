@@ -1,0 +1,25 @@
+{
+  "sample_rate_hz": 1000.0,
+  "samples": 5001,
+  "spec": {
+    "adc_bits": 24.0,
+    "adc_span": 2000.0,
+    "confidence_pct": 95.0,
+    "cross_signal": "kg50",
+    "detrend": "linear",
+    "label": "Welch 0.5 s",
+    "method": "welch",
+    "overlap_pct": 50.0,
+    "pad": 2,
+    "pre_floor": true,
+    "range": "burn",
+    "scale": "psd",
+    "segment_s": 0.5,
+    "signal": "kg1000",
+    "source": "merged",
+    "window": "blackman_harris",
+    "zoom_from_hz": 10.0,
+    "zoom_points": 201,
+    "zoom_to_hz": 30.0
+  }
+}
