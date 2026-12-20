@@ -571,3 +571,177 @@ async fn the_check_then_send_window_is_closed() {
         .expect("engaged once the gate was free");
     assert_eq!(state.ota_interlock.active(), Some((10, Board::ValveBoard)));
 }
+
+#[tokio::test]
+async fn launch_and_abort_never_take_the_interlock_lock() {
+    let state = idle_state().await;
+    // The test holds the write lock, as an update being engaged does. A
+    // command that read the lock would wait for it.
+    let held = state.ota_interlock.hold_write_for_test();
+    let probe = state.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let answers = [
+            TelemetryCommand::Abort,
+            TelemetryCommand::Launch,
+            TelemetryCommand::GroundStationLaunch,
+        ]
+        .map(|cmd| {
+            command_refusal(&probe, &cmd).is_none()
+                && sequence_start_refusal(&probe, &cmd).is_none()
+        });
+        let fc = matches!(
+            probe
+                .ota_interlock
+                .admit_controller(crate::telemetry_schema::data_type("FLIGHT_COMMAND")),
+            Ok(None)
+        );
+        let _ = done.send((answers, fc));
+    });
+    let (answers, fc) = finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("ABORT, Launch and FC commands never wait for the interlock");
+    assert_eq!(answers, [true; 3]);
+    assert!(fc);
+    // A covered command does read it (so the check above can tell).
+    let probe = state.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let pilot = std::thread::spawn(move || {
+        let _ = done.send(command_refusal(&probe, &TelemetryCommand::Pilot));
+    });
+    assert!(finished.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(held);
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(10)).unwrap(),
+        None
+    );
+    pilot.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_safe_direction_during_finish_is_reported_as_a_warning() {
+    let _serial = TRANSFER_TESTS.lock().await;
+    let interlock = Arc::new(OtaInterlock::default());
+    let noted = interlock.clone();
+    let (status, ops) = run_vb_job(
+        delta(112 * 2),
+        open_gate(),
+        JobInterlock::detached(interlock.clone()),
+        move |_, p| {
+            if p[0] == OTA_OP_FINISH {
+                // After the last check: the safe direction goes out anyway.
+                noted.note_safing(valve());
+            }
+        },
+    )
+    .await;
+    assert_eq!(ops.last(), Some(&OTA_OP_FINISH));
+    assert_eq!(
+        status.phase,
+        FirmwareUpdatePhase::PreparedRebootUnverified,
+        "{}",
+        status.message
+    );
+    assert!(
+        status.message.contains(
+            "Warning: a safe-direction command was sent to the Valve Board while FINISH was committing"
+        ),
+        "{}",
+        status.message
+    );
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|note| note.ends_with("during FINISH")),
+        "{:?}",
+        status.notes
+    );
+    assert_eq!(interlock.active(), None);
+}
+
+#[tokio::test]
+async fn an_ab_update_is_refused_while_a_retraction_moves() {
+    let state = idle_state().await;
+    let job = JobInterlock::for_state(&state);
+    drop(
+        job.engage(1, Board::ActuatorBoard)
+            .expect("no retraction: engaged"),
+    );
+    crate::actuator_plumbing::observe_active_retraction_for_test(&state);
+    assert!(crate::actuator_plumbing::retract_motion_active(&state));
+    let refusal = job
+        .engage(2, Board::ActuatorBoard)
+        .err()
+        .expect("refused while the retraction moves");
+    assert!(refusal.contains("retraction"), "{refusal}");
+    assert_eq!(state.ota_interlock.active(), None);
+    // The Valve Board is not driven by it.
+    drop(job.engage(3, Board::ValveBoard).expect("VB engaged"));
+}
+
+#[tokio::test]
+async fn auto_cold_flow_is_refused_while_the_vb_or_ab_updates() {
+    use tower::ServiceExt;
+    let state = idle_state().await;
+    let start = |state: Arc<crate::state::AppState>| async move {
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/gse/cold-flow/start")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let response = crate::gse::routes()
+            .with_state(state)
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    // No update: the request goes on to authentication.
+    let (status, body) = start(state.clone()).await;
+    assert!(!body.contains("firmware update"), "{status} {body}");
+    for board in [Board::ValveBoard, Board::ActuatorBoard] {
+        let engaged = state.ota_interlock.engage(12, board);
+        let (status, body) = start(state.clone()).await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.starts_with("AutoColdFlow refused: a firmware update"),
+            "{body}"
+        );
+        assert!(!crate::gse::cold_flow::active(&state));
+        drop(engaged);
+    }
+}
+
+#[tokio::test]
+async fn a_pending_abort_refuses_an_update_before_begin() {
+    let _serial = TRANSFER_TESTS.lock().await;
+    let state = idle_state().await;
+    // Requested before the job is admitted, not yet published or latched.
+    state.manual_abort_intent.request();
+    assert!(!state.abort_indicator_latched());
+    let (status, ops) = run_vb_job(
+        delta(112),
+        open_gate(),
+        JobInterlock::for_state(&state),
+        |_, _| {},
+    )
+    .await;
+    assert_eq!(
+        status.phase,
+        FirmwareUpdatePhase::Refused,
+        "{}",
+        status.message
+    );
+    assert!(
+        status.message.contains("an ABORT is pending"),
+        "{}",
+        status.message
+    );
+    assert!(ops.is_empty(), "{ops:?}");
+}

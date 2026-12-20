@@ -23,7 +23,11 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak};
 use std::time::Duration;
 
 /// How long engaging waits for the GSE dispatch gate before refusing.
+#[cfg(not(test))]
 const DISPATCH_WAIT: Duration = Duration::from_secs(2);
+/// Tests share the process-wide dispatch gate with every parallel GSE test.
+#[cfg(test)]
+const DISPATCH_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Active {
@@ -78,6 +82,7 @@ impl OtaInterlock {
     }
 
     /// The running update's id and board.
+    #[cfg(test)]
     pub(crate) fn active(&self) -> Option<(u64, Board)> {
         self.read().map(|active| (active.id, active.board))
     }
@@ -122,6 +127,12 @@ impl OtaInterlock {
     }
 
     /// Marks `board` as being updated by job `id` until the guard drops.
+    /// Test support: holds the write lock, as an update being engaged does.
+    #[cfg(test)]
+    pub(crate) fn hold_write_for_test(&self) -> std::sync::RwLockWriteGuard<'_, Option<Active>> {
+        self.active.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn engage(self: &Arc<Self>, id: u64, board: Board) -> Engaged {
         let mut active = self.active.write().unwrap_or_else(PoisonError::into_inner);
         self.safing.fetch_and(!bit(board), Ordering::SeqCst);
@@ -238,25 +249,36 @@ fn abort_reason(state: &AppState, epoch: u64) -> Option<String> {
     if state.abort_indicator_latched() {
         return Some("the station Abort is latched".into());
     }
+    // An ABORT requested but not yet published or latched counts too, also
+    // one that was already pending when the job was admitted.
+    if state.manual_abort_intent.pending_epoch().is_some() {
+        return Some("an ABORT is pending".into());
+    }
     (state.manual_abort_intent.epoch() != epoch).then(|| "an ABORT was requested".into())
 }
 
 /// Why an operator command is refused while an update runs, for the command
 /// endpoints. None for ABORT, Launch, flight-computer commands, the safe
 /// directions and everything else the interlock does not cover.
+/// The interlock's lock is read only for a covered command: ABORT, Launch and
+/// everything else return before touching it.
 pub(crate) fn command_refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String> {
-    let interlock = &state.ota_interlock;
-    interlock.active()?;
-    let name = crate::sequences::command_name(cmd);
-    let reason = match cmd {
+    enum Covered {
+        Sequence,
+        Board(Board),
+    }
+    let covered = match cmd {
+        TelemetryCommand::Abort
+        | TelemetryCommand::Launch
+        | TelemetryCommand::GroundStationLaunch => return None,
         TelemetryCommand::StartFill
         | TelemetryCommand::FillWithRecording { .. }
         | TelemetryCommand::ContinueFillSequence
         | TelemetryCommand::ValveSelfTest
         | TelemetryCommand::NitrogenTest
-        | TelemetryCommand::Turbocharge => interlock.sequence_refusal(),
+        | TelemetryCommand::Turbocharge => Covered::Sequence,
         TelemetryCommand::RetractPlumbing | TelemetryCommand::IgniterSequence => {
-            interlock.refusal(Board::ActuatorBoard)
+            Covered::Board(Board::ActuatorBoard)
         }
         _ => {
             // The explicit closes share their toggle's name (as in the abort fence).
@@ -269,10 +291,17 @@ pub(crate) fn command_refusal(state: &AppState, cmd: &TelemetryCommand) -> Optio
             if crate::gse::abort_safe_control(kind, &[byte]) {
                 return None;
             }
-            interlock.refusal(controller_board(kind)?)
+            Covered::Board(controller_board(kind)?)
         }
+    };
+    let reason = match covered {
+        Covered::Sequence => state.ota_interlock.sequence_refusal(),
+        Covered::Board(board) => state.ota_interlock.refusal(board),
     }?;
-    Some(format!("{name} refused: {reason}"))
+    Some(format!(
+        "{} refused: {reason}",
+        crate::sequences::command_name(cmd)
+    ))
 }
 
 /// Why a GSE sequence start is refused, for the engine's own entry points.

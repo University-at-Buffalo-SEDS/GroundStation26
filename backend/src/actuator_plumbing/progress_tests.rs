@@ -57,6 +57,11 @@ fn observe(
     });
 }
 
+/// A retraction the AB reports as running for 20 s more (for other modules' tests).
+pub(super) fn observe_active_retraction(state: &AppState) {
+    observe(state, status(1, 20_000), 10, 0);
+}
+
 fn sent(state: &AppState, mode: Mode, ago_ms: u64) {
     let generation = crate::gse::automatic_generation(state);
     let mut inner = state.plumbing_drive.inner.lock().unwrap();

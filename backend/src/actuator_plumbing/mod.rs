@@ -317,6 +317,11 @@ pub struct MotionOrigin {
 
 #[cfg(test)]
 mod tests;
+/// Test support: the AB reports an accepted retraction still moving.
+#[cfg(test)]
+pub(crate) fn observe_active_retraction_for_test(state: &AppState) {
+    progress_tests::observe_active_retraction(state);
+}
 
 // The safety catalog (safety_catalog_rules.rs `enforced_in`) cites the
 // functions below by this file's path, so they stay here.

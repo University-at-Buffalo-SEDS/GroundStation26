@@ -156,18 +156,20 @@ began and dispatched after it is refused too.
 **Never refused**: ABORT, Launch, every flight-computer command, Pause and
 Cancel of a sequence, and the abort-safe directions (open Vent or Dump; close
 Pilot, Nitrogen or Nitrous; Igniter off; the Actuator Board abort). They never
-wait for the interlock. A safe direction sent to the board being updated, or an
-ABORT (requested, or the station Abort latched), **cancels the update**: before
-its next chunk and before FINISH the job sends ABORT to the receiver, never
-FINISH, and ends `cancelled` with the reason, so the board does not reset and
-keeps the safe outputs. With the station Abort latched, a new update is refused
-before BEGIN.
+read or wait for the interlock. A safe direction sent to the board being
+updated, or an ABORT (requested and still pending, requested since the job was
+admitted, or the station Abort latched), **cancels the update**: before its next
+chunk and before FINISH the job sends ABORT to the receiver, never FINISH, and
+ends `cancelled` with the reason, so the board does not reset and keeps the safe
+outputs. With an ABORT pending or the station Abort latched, a new update is
+refused before BEGIN. That also means a board cannot be reflashed to recover
+from an Abort until Reset all boards clears the latch.
 
 **No window between the check and the send.** The interlock is set under the
 GSE dispatch gate (which every sequence start holds while it is admitted) and
 before the last gate check ahead of BEGIN: a sequence admitted before it is seen
 by that check, and one after it is refused. A valve command holds the
-interlock's lock from its check until its packet is queued, so it went out
+interlock's lock from its check until its packet is queued, so it was queued
 before the update began or is refused. The state stays set through FINISH, so
 nothing is admitted between the FINISH check and the FINISH send. A guard
 clears it on every end of the job, a panic or a dropped task included. Engaging
@@ -182,9 +184,16 @@ Board update is refused while a plumbing retraction still moves.
   its way cannot stop the reset; the job then still ends
   `prepared_reboot_unverified` and its message and `notes` say so: check the
   board and send the safe commands again;
-- flight-computer commands during an FC update, DAQ DAC commands, Actuator Board
-  plumbing-drive settings, and automatic station outputs (supply closes, the
-  overpressure relief) are not refused;
+- flight-computer commands during an FC update, DAQ DAC commands and Actuator
+  Board plumbing-drive settings are not refused;
+- automatic station outputs: the safe ones (supply closes, the overpressure
+  relief) always go out. A non-safe automatic effect sent through the
+  controller fence (a sequence opening a valve) would be refused, but that
+  cannot happen in practice: a running sequence refuses the update, and no
+  sequence starts while it runs;
+- two Valve Board commands bypass the fence and still reach a board under
+  update: the current zero (`POST /api/valve_board/current_zero`) and the
+  overpressure acknowledgement. Neither moves a valve;
 - the Actions controls stay enabled; a press is refused with the reason.
 
 ## What a job reports
