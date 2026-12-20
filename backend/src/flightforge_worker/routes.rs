@@ -3,8 +3,8 @@
 //! (docs/flightforge-worker.md). Viewing needs view_data; starting a
 //! refine or keeping refined values needs send_commands; deleting a refine
 //! record needs an administrator.
-use super::coupled;
 use super::refine::{self, Inputs, Refined};
+use super::{coupled, flight_form};
 use crate::auth::{AuthPrincipal, Permission};
 use crate::sim_progress::{self, List, Source};
 use crate::state::AppState;
@@ -426,6 +426,7 @@ async fn delete_refined(State(state): State<Arc<AppState>>, headers: HeaderMap) 
 
 pub(crate) const FLIGHTS_PATH: &str = "/api/flightforge/flights";
 pub(crate) const MOTOR_PATH: &str = "/api/flightforge/motor_refines";
+pub(crate) const FORM_PATH: &str = "/api/flightforge/flight_form";
 
 /// A record without its curves and track (the lists).
 fn brief(mut doc: Value) -> Value {
@@ -466,32 +467,84 @@ async fn get_flight(
     }
 }
 
+/// Whether a run can burn its motor package in flight with this worker, and
+/// whether targets (and solving for nitrogen or both) are offered.
+fn offer_of(worker: Result<&Arc<super::Worker>, &String>, run: &Value) -> flight_form::Offer {
+    let feature = |id: &str| -> Result<(), String> {
+        let w = worker.map_err(|e| e.clone())?;
+        let f = super::FEATURES.iter().find(|f| f.id == id).expect("known");
+        w.hello.missing(f).map_or(Ok(()), Err)
+    };
+    let package = coupled::package_of(run).map(|_| ()).ok_or_else(|| {
+        "This run's motor is not a FlightForge motor package: its pad thrust curve flies."
+            .to_owned()
+    });
+    let can_couple = feature("coupled_flight").and(package);
+    flight_form::Offer {
+        run: run.clone(),
+        targets: feature("targets"),
+        vary_more: feature("target_vary"),
+        can_couple,
+    }
+}
+
 #[derive(Deserialize)]
-struct NewFlight {
+struct FormQuery {
     run_id: String,
-    #[serde(default)]
-    nozzle_flow: Option<String>,
+}
+
+fn flight_run(state: &AppState, id: &str) -> Result<Value, Response> {
+    let runs = crate::sim_runs::store::directory(state);
+    let Some(run) = crate::sim_runs::store::load(&runs, id) else {
+        return Err(refuse(StatusCode::NOT_FOUND, "No such sim run."));
+    };
+    if run["kind"] != "flight" || run["status"] != "done" {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "Only a finished flight run can be flown.",
+        ));
+    }
+    Ok(run)
+}
+
+/// `GET /api/flightforge/flight_form?run_id=`: the New flight form for a run.
+async fn get_form(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<FormQuery>,
+) -> Response {
+    if let Err(r) = viewer(&state, &headers).await {
+        return r;
+    }
+    let run = match flight_run(&state, &q.run_id) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let st = state.clone();
+    match blocking(move || {
+        let w = super::worker();
+        let offer = offer_of(w.as_ref(), &run);
+        flight_form::describe(&st, offer, refine::now_ms())
+    })
+    .await
+    {
+        Some(doc) => no_store(doc),
+        None => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The form could not be made.",
+        ),
+    }
 }
 
 async fn post_flight(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<NewFlight>,
+    Json(body): Json<flight_form::Request>,
 ) -> Response {
     let p = match editor(&state, &headers, "Flying a run in FlightForge").await {
         Ok(p) => p,
         Err(r) => return r,
     };
-    if body
-        .nozzle_flow
-        .as_deref()
-        .is_some_and(|n| n != "attached" && n != "separated")
-    {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "nozzle_flow is attached or separated.",
-        );
-    }
     let worker = match blocking(|| super::for_feature("manual_refine")).await {
         Some(Ok(w)) => w,
         Some(Err(why)) => return refuse(StatusCode::SERVICE_UNAVAILABLE, why),
@@ -502,20 +555,35 @@ async fn post_flight(
             );
         }
     };
-    let runs = crate::sim_runs::store::directory(&state);
-    let Some(run) = crate::sim_runs::store::load(&runs, &body.run_id) else {
-        return refuse(StatusCode::NOT_FOUND, "No such sim run.");
+    let run = match flight_run(&state, &body.run_id) {
+        Ok(r) => r,
+        Err(r) => return r,
     };
-    if run["kind"] != "flight" || run["status"] != "done" {
+    if body.name.as_deref().is_some_and(|n| n.chars().count() > 80) {
         return refuse(
-            StatusCode::CONFLICT,
-            "Only a finished flight run can be flown.",
+            StatusCode::BAD_REQUEST,
+            "The flight name is 80 characters at most.",
         );
     }
-    let st = state.clone();
-    let craft = match blocking(move || refine::vehicle_of(&st, (None, None))).await {
-        Some(Ok(v)) => v,
-        Some(Err(why)) => return refuse(StatusCode::CONFLICT, why),
+    let (st, w, r) = (state.clone(), worker.clone(), run.clone());
+    let checked = blocking(move || {
+        let offer = offer_of(Ok(&w), &r);
+        let craft = flight_form::craft_of(&st)?;
+        flight_form::check(
+            &st,
+            &body,
+            offer.can_couple,
+            craft,
+            offer.targets,
+            offer.vary_more,
+            refine::now_ms(),
+        )
+        .map(|c| (c, body))
+    })
+    .await;
+    let (checked, body) = match checked {
+        Some(Ok(c)) => c,
+        Some(Err(why)) => return refuse(StatusCode::BAD_REQUEST, why),
         None => {
             return refuse(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -523,16 +591,22 @@ async fn post_flight(
             );
         }
     };
-    let basis = coupled::basis(&worker, &run);
+    let basis = coupled::basis_for(&worker, &run, checked.coupled);
     let now = refine::now_ms();
     let id = format!("ffflight-{now}");
     let run_name = run["name"].as_str().unwrap_or(&body.run_id).to_owned();
+    let name = body
+        .name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| format!("{run_name} in FlightForge"));
     let doc = json!({
-        "format": "gs26.flightforge_flight", "id": id, "label": format!("{run_name} in FlightForge"),
+        "format": "gs26.flightforge_flight", "id": id, "label": name,
         "simulated": true, "created_ms": now, "by": p.username, "run_id": body.run_id, "run_name": run_name,
         "basis": if matches!(basis, coupled::Basis::Coupled { .. }) { "coupled" } else { "pad_curve" },
         "basis_reason": match &basis { coupled::Basis::PadCurve { reason } => Some(reason.clone()), _ => None },
-        "nozzle_flow": body.nozzle_flow,
+        "nozzle_flow": checked.nozzle_flow,
+        "request": flight_form::request_doc(&checked, &body),
         "program": {"api": worker.hello.api, "program": worker.hello.program, "commit": worker.hello.commit},
         "state": "running", "error": null, "ended_ms": null, "result": null,
     });
@@ -544,13 +618,13 @@ async fn post_flight(
         &progress,
         Source::Flightforge,
         "coupled_flight",
-        &format!("Fly {run_name} in FlightForge"),
+        &format!("Fly {name} in FlightForge"),
         p.username.clone(),
         Some(super::canceller(&progress)),
     );
     sim_progress::bump(List::Runs);
-    let (st, saved, nozzle) = (state.clone(), doc.clone(), body.nozzle_flow);
-    tokio::task::spawn_blocking(move || coupled::run_flight(st, worker, saved, run, nozzle, craft));
+    let (st, saved) = (state.clone(), doc.clone());
+    tokio::task::spawn_blocking(move || coupled::run_flight(st, worker, saved, run, checked));
     (StatusCode::ACCEPTED, Json(doc)).into_response()
 }
 
@@ -676,6 +750,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             get(get_refined).put(put_refined).delete(delete_refined),
         )
         .route(FLIGHTS_PATH, get(get_flights).post(post_flight))
+        .route(FORM_PATH, get(get_form))
         .route(&format!("{FLIGHTS_PATH}/{{id}}"), get(get_flight))
         .route(MOTOR_PATH, get(get_motor).post(post_motor))
         .route(&format!("{MOTOR_PATH}/{{id}}"), get(get_motor_one))

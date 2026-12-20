@@ -1002,6 +1002,7 @@ async fn contract_fixtures_match_the_backend() {
     recovery_search(&app, &mut out).await;
     terrain_and_phases(&app, &mut out).await;
     sim_runs(&app, &state, &mut out).await;
+    flightforge(&state, &mut out);
     studio(&root.0, &state, &mut out).await;
     cameras(&root.0, &state, &mut out).await;
     proximity(&app, &mut out).await;

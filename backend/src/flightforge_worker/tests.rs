@@ -59,6 +59,10 @@ pub(crate) fn fake(
                     tasks.insert(task.clone(), format!("flight{coupled}:{scale}"));
                     json!({"task": task, "state": "queued"})
                 }
+                "targets.solve" => {
+                    tasks.insert(task.clone(), "flightc:1".into());
+                    json!({"task": task, "state": "queued"})
+                }
                 "fires.adapt" => {
                     tasks.insert(task.clone(), "adapt".into());
                     json!({"task": task, "state": "queued"})
@@ -82,7 +86,11 @@ pub(crate) fn fake(
                         let s = 1.0 + (1.0 - scale.parse::<f64>().unwrap()) * 0.1;
                         let t: Vec<f64> = (0..400).map(|i| i as f64 * 0.1).collect();
                         let h: Vec<f64> = t.iter().map(|t| climb(*t, s)).collect();
-                        let mut r = json!({"flight": {"track": {"time_s": t, "altitude_agl_m": h}}, "model": "simple", "warnings": []});
+                        let mut r = json!({"flight": {"track": {"time_s": t, "altitude_agl_m": h},
+                            "pad": {"lat": 40.0, "lon": -100.0, "altitude_m": 300.0, "source": "typed", "time": ""},
+                            "landing": {"predicted": {"east_m": 300.0, "north_m": -400.0, "up_m": 0.0}},
+                            "figures": [{"key": "apogee", "label": "Apogee", "value": 1.0, "unit": "m"}]},
+                            "model": "simple", "warnings": [], "notes": ["made up note"]});
                         if coupled == "c" {
                             r["coupled"] = json!({"passes": 3, "converged": true, "model": "simple", "most_passes": 5, "tolerance_m": 0.5,
                                 "last_change_m": 0.2, "nozzle_flow": "attached", "pad_pressure_pa": 90000.0,
@@ -145,6 +153,7 @@ const ALL: &[&str] = &[
     "fires",
     "adapt",
     "coupled_flight",
+    "targets",
 ];
 
 #[test]
@@ -385,8 +394,24 @@ fn stages_read_as_words() {
     );
 }
 
+/// Checked New flight options (invented values): the vehicle and rail, no weather.
+pub(crate) fn checked(coupled: bool, nozzle: Option<&str>) -> flight_form::Checked {
+    flight_form::Checked {
+        coupled,
+        goal: flight_form::Goal::Fly,
+        vehicle: json!({"dry_mass_kg": 20.0, "diameter_m": 0.1, "cd_scale": 1.0}),
+        rail: json!({"length_m": 6.0, "angle_deg": 2.0, "azimuth_deg": 0.0}),
+        conditions: None,
+        wind_profile: Vec::new(),
+        weather: "standard".into(),
+        weather_label: "Standard air".into(),
+        nozzle_flow: nozzle.map(str::to_owned),
+        notes: Vec::new(),
+    }
+}
+
 /// A run whose motor is a FlightForge package (invented names and values).
-fn ff_run() -> Value {
+pub(crate) fn ff_run() -> Value {
     json!({"id": "sim-2", "name": "Run B", "kind": "flight", "status": "done",
            "motor_provider": {"provider": "flightforge", "motor_file": {"name": "test-motor"}},
            "plan": {"inputs": {"fill_kg": 6.5, "supercharge_psi": 700.0}},
@@ -465,16 +490,11 @@ async fn a_coupled_flight_needs_no_pad_curve_and_keeps_both_impulses() {
         None,
         None,
     );
-    let craft = (
-        json!({"dry_mass_kg": 20.0, "diameter_m": 0.1, "cd_scale": 1.0}),
-        json!({"length_m": 6.0, "angle_deg": 2.0, "azimuth_deg": 0.0}),
-    );
+    let craft = checked(true, Some("attached"));
     let (st, w) = (state.clone(), worker.clone());
-    tokio::task::spawn_blocking(move || {
-        coupled::run_flight(st, w, doc, ff_run(), Some("attached".into()), craft)
-    })
-    .await
-    .unwrap();
+    tokio::task::spawn_blocking(move || coupled::run_flight(st, w, doc, ff_run(), craft))
+        .await
+        .unwrap();
     let saved = coupled::load(&dir, "ffflight-1").unwrap();
     assert_eq!(saved["state"], "finished", "{saved}");
     let r = &saved["result"];
@@ -517,9 +537,9 @@ async fn a_coupled_flight_needs_no_pad_curve_and_keeps_both_impulses() {
         None,
         None,
     );
-    let craft = (json!({"dry_mass_kg": 20.0}), json!({"length_m": 6.0}));
+    let craft = checked(true, None);
     let st = state.clone();
-    tokio::task::spawn_blocking(move || coupled::run_flight(st, old, doc, ff_run(), None, craft))
+    tokio::task::spawn_blocking(move || coupled::run_flight(st, old, doc, ff_run(), craft))
         .await
         .unwrap();
     let saved = coupled::load(&dir, "ffflight-2").unwrap();

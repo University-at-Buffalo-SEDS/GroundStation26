@@ -1,0 +1,448 @@
+{
+  "advisory": "Simulation only: nothing here changes a fill target, a setting or a command.",
+  "error": null,
+  "format": "gs26.flightforge_flight_form",
+  "goal": {
+    "choices": [
+      {
+        "available": true,
+        "id": "fly",
+        "label": "Fly this fill",
+        "reason": null
+      },
+      {
+        "available": false,
+        "id": "target",
+        "label": "Reach a target apogee",
+        "reason": "FlightForge API 1.9 is older than 1.10, which this feature needs."
+      }
+    ],
+    "default": "fly",
+    "label": "Goal"
+  },
+  "label": "SIMULATION",
+  "launch": {
+    "label": "Launch",
+    "rail": [
+      {
+        "id": "length_m",
+        "label": "Rail",
+        "max": 30.0,
+        "min": 0.1,
+        "source": "The apogee planner's vehicle",
+        "unit": "m",
+        "value": 9.144
+      },
+      {
+        "id": "angle_deg",
+        "label": "Rail tilt",
+        "max": 45.0,
+        "min": 0.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "°",
+        "value": 5.0
+      },
+      {
+        "id": "azimuth_deg",
+        "label": "Azimuth",
+        "max": 359.9,
+        "min": 0.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "°",
+        "value": 60.0
+      }
+    ],
+    "typed_rule": "A typed value wins over the source's; a typed wind flies at every height.",
+    "weather": {
+      "choices": [
+        {
+          "available": false,
+          "id": "launch_weather",
+          "label": "Launch weather",
+          "reason": "No launch weather is set: choose a date, time and place on the Launch weather card."
+        },
+        {
+          "available": true,
+          "fields": [
+            {
+              "id": "altitude_m",
+              "label": "Ground",
+              "max": 9000.0,
+              "min": -500.0,
+              "source": "launch_site",
+              "unit": "m",
+              "value": 890.016
+            },
+            {
+              "id": "wind_m_s",
+              "label": "Wind",
+              "max": 120.0,
+              "min": 0.0,
+              "source": "station",
+              "unit": "m/s",
+              "value": 6.0
+            },
+            {
+              "id": "wind_from_deg",
+              "label": "Wind from",
+              "max": 360.0,
+              "min": 0.0,
+              "source": "station",
+              "unit": "°",
+              "value": 220.0
+            },
+            {
+              "id": "temperature_c",
+              "label": "Air",
+              "max": 60.0,
+              "min": -90.0,
+              "source": "station",
+              "unit": "°C",
+              "value": 12.0
+            },
+            {
+              "id": "pressure_psia",
+              "label": "Pad",
+              "max": 16.0,
+              "min": 1.0,
+              "source": "station",
+              "unit": "psia",
+              "value": 14.533
+            }
+          ],
+          "id": "station",
+          "label": "The station's weather now",
+          "label_detail": "The station's weather now (manual)",
+          "place": {
+            "lat_deg": 31.758,
+            "lon_deg": -102.046,
+            "name": null
+          },
+          "reason": null,
+          "wind_profile_levels": 2
+        },
+        {
+          "available": true,
+          "fields": [
+            {
+              "id": "altitude_m",
+              "label": "Ground",
+              "max": 9000.0,
+              "min": -500.0,
+              "source": null,
+              "unit": "m",
+              "value": null
+            },
+            {
+              "id": "wind_m_s",
+              "label": "Wind",
+              "max": 120.0,
+              "min": 0.0,
+              "source": null,
+              "unit": "m/s",
+              "value": null
+            },
+            {
+              "id": "wind_from_deg",
+              "label": "Wind from",
+              "max": 360.0,
+              "min": 0.0,
+              "source": null,
+              "unit": "°",
+              "value": null
+            },
+            {
+              "id": "temperature_c",
+              "label": "Air",
+              "max": 60.0,
+              "min": -90.0,
+              "source": null,
+              "unit": "°C",
+              "value": null
+            },
+            {
+              "id": "pressure_psia",
+              "label": "Pad",
+              "max": 16.0,
+              "min": 1.0,
+              "source": null,
+              "unit": "psia",
+              "value": null
+            }
+          ],
+          "id": "standard",
+          "label": "Standard air",
+          "label_detail": "Standard air at the pad, no wind (FlightForge's own)",
+          "place": null,
+          "reason": null,
+          "wind_profile_levels": 0
+        }
+      ],
+      "default": "station",
+      "label": "Weather"
+    }
+  },
+  "nozzle_flow": {
+    "choices": [
+      {
+        "available": true,
+        "id": "attached",
+        "label": "Attached",
+        "reason": null
+      },
+      {
+        "available": true,
+        "id": "separated",
+        "label": "Separated",
+        "reason": null
+      }
+    ],
+    "default": "attached",
+    "label": "Nozzle flow"
+  },
+  "run": {
+    "id": "sim-ff-1",
+    "inputs": {
+      "nitrogen_to_psig": 650.0,
+      "oxidizer_mass_kg": 7.5,
+      "tank_temperature_c": 16.0
+    },
+    "motor": "example-motor",
+    "name": "Flight 7.50 kg"
+  },
+  "target": {
+    "fields": [
+      {
+        "id": "target_apogee_m",
+        "label": "Target apogee",
+        "max": 30000.0,
+        "min": 100.0,
+        "source": "10,000 ft above the pad",
+        "unit": "m",
+        "value": 3048.0
+      },
+      {
+        "id": "tolerance_m",
+        "label": "Tolerance",
+        "max": 1000.0,
+        "min": 1.0,
+        "source": "1 %, at least 10",
+        "unit": "m",
+        "value": null
+      }
+    ],
+    "label": "Target apogee",
+    "solve_for": {
+      "choices": [
+        {
+          "available": true,
+          "id": "fill",
+          "label": "N2O fill",
+          "reason": null
+        },
+        {
+          "available": false,
+          "id": "nitrogen",
+          "label": "Nitrogen",
+          "reason": "FlightForge API 1.9 is older than 1.14, which this feature needs."
+        },
+        {
+          "available": false,
+          "id": "both",
+          "label": "Both",
+          "reason": "FlightForge API 1.9 is older than 1.14, which this feature needs."
+        }
+      ],
+      "default": "fill",
+      "label": "Solve for"
+    }
+  },
+  "thrust_from": {
+    "choices": [
+      {
+        "available": true,
+        "id": "motor_package",
+        "label": "Motor package",
+        "reason": null
+      },
+      {
+        "available": true,
+        "id": "saved_run",
+        "label": "Saved run",
+        "reason": null
+      }
+    ],
+    "default": "motor_package",
+    "label": "Thrust from"
+  },
+  "vehicle": {
+    "blank": "Blank: FlightForge's own value (its warnings say which).",
+    "fields": [
+      {
+        "id": "dry_mass_kg",
+        "label": "Dry mass",
+        "max": 500.0,
+        "min": 0.5,
+        "source": "The apogee planner's vehicle",
+        "unit": "kg",
+        "value": 40.84
+      },
+      {
+        "id": "diameter_m",
+        "label": "Diameter",
+        "max": 1.0,
+        "min": 0.02,
+        "source": "The apogee planner's vehicle",
+        "unit": "m",
+        "value": 0.156464
+      },
+      {
+        "id": "cd",
+        "label": "Cd",
+        "max": 3.0,
+        "min": 0.05,
+        "source": null,
+        "unit": "",
+        "value": null
+      },
+      {
+        "id": "cd_scale",
+        "label": "Drag scale",
+        "max": 5.0,
+        "min": 0.2,
+        "source": "The apogee planner's vehicle",
+        "unit": "",
+        "value": 1.0
+      },
+      {
+        "id": "drogue_descent_m_s",
+        "label": "Under drogue",
+        "max": 100.0,
+        "min": 1.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "m/s",
+        "value": 25.0
+      },
+      {
+        "id": "main_descent_m_s",
+        "label": "Under main",
+        "max": 50.0,
+        "min": 1.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "m/s",
+        "value": 6.8
+      },
+      {
+        "id": "main_deploy_agl_m",
+        "label": "Main opens at",
+        "max": 5000.0,
+        "min": 0.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "m above the pad",
+        "value": 457.2
+      },
+      {
+        "id": "drogue_delay_s",
+        "label": "Drogue delay",
+        "max": 30.0,
+        "min": 0.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "s",
+        "value": 1.2
+      }
+    ],
+    "label": "Vehicle",
+    "refined": {
+      "choices": [
+        {
+          "available": true,
+          "id": "rocket",
+          "label": "The rocket's",
+          "reason": null
+        },
+        {
+          "available": false,
+          "id": "refined",
+          "label": "Refined",
+          "reason": "No refined values are kept: refine a flight on the Refine page and keep its values."
+        }
+      ],
+      "default": "rocket",
+      "label": "Refined vehicle"
+    },
+    "refined_fields": [
+      {
+        "id": "dry_mass_kg",
+        "label": "Dry mass",
+        "max": 500.0,
+        "min": 0.5,
+        "source": "The apogee planner's vehicle",
+        "unit": "kg",
+        "value": 40.84
+      },
+      {
+        "id": "diameter_m",
+        "label": "Diameter",
+        "max": 1.0,
+        "min": 0.02,
+        "source": "The apogee planner's vehicle",
+        "unit": "m",
+        "value": 0.156464
+      },
+      {
+        "id": "cd",
+        "label": "Cd",
+        "max": 3.0,
+        "min": 0.05,
+        "source": null,
+        "unit": "",
+        "value": null
+      },
+      {
+        "id": "cd_scale",
+        "label": "Drag scale",
+        "max": 5.0,
+        "min": 0.2,
+        "source": "The apogee planner's vehicle",
+        "unit": "",
+        "value": 1.0
+      },
+      {
+        "id": "drogue_descent_m_s",
+        "label": "Under drogue",
+        "max": 100.0,
+        "min": 1.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "m/s",
+        "value": 25.0
+      },
+      {
+        "id": "main_descent_m_s",
+        "label": "Under main",
+        "max": 50.0,
+        "min": 1.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "m/s",
+        "value": 6.8
+      },
+      {
+        "id": "main_deploy_agl_m",
+        "label": "Main opens at",
+        "max": 5000.0,
+        "min": 0.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "m above the pad",
+        "value": 457.2
+      },
+      {
+        "id": "drogue_delay_s",
+        "label": "Drogue delay",
+        "max": 30.0,
+        "min": 0.0,
+        "source": "The apogee planner's vehicle",
+        "unit": "s",
+        "value": 1.2
+      }
+    ]
+  }
+}

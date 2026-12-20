@@ -27,8 +27,10 @@ the rest of the Simulator works as before.
 | `manual_refine`: fly chosen drag and mass values | API 1.8, `tasks`, `flight_simple` | `blob.put`, `flight.submit`, `task.watch`, `task.get`, `task.cancel` |
 | `manual_motor_refine`: burn a motor with chosen factors | API 1.9, `tasks`, `fires`, `adapt` | `fires.adapt` with `values`, `task.watch`, `task.get`, `task.cancel` |
 | `coupled_flight`: burn the motor in flight | API 1.10, `tasks`, `flight_simple`, `coupled_flight` | `flight.submit` with `motor`, `inputs`, `nozzle_flow` |
+| `targets`: reach a target apogee | API 1.10, `tasks`, `targets`, `coupled_flight` | `targets.solve` (vary `fill`) |
+| `target_vary`: solve for the nitrogen or both | API 1.14, `tasks`, `targets`, `target_vary` | `targets.solve` (vary `nitrogen`, `both`) |
 
-Those, `system.hello` and `system.allow` are the only calls the station
+`targets.solve`, those, `system.hello` and `system.allow` are the only calls the station
 makes. Nothing is relayed from the app to the worker.
 
 ## When the worker may compute
@@ -105,6 +107,39 @@ thinned to 300 points. Records are in `<data>/flightforge_flights/`.
 The Refine page's flights use the same basis: with a coupled worker and a
 FlightForge motor, the run's motor burns in flight there too, and the refine
 record says which (`basis`, `basis_reason`).
+
+## New flight (FlightForge's options)
+
+The Flight page's "Fly in FlightForge" opens FlightForge's own New flight for
+the run, in its structure and words. `GET /api/flightforge/flight_form?run_id=`
+describes it; the app draws what the station sends and knows no value itself.
+
+| Card | Options | Sent as |
+| --- | --- | --- |
+| (top) | "Thrust from": Motor package (burnt in flight; off with the reason without a coupled worker or a FlightForge motor) or Saved run (the run's pad curve). "Goal": Fly this fill or Reach a target apogee. "Flight name" | `flight.submit` with `motor` + `inputs`, or `motor_file`; a target is `targets.solve` |
+| Target apogee | "Target apogee" (m), "Tolerance" (m, blank: FlightForge's 1 %, at least 10 m), "Solve for": N2O fill, Nitrogen, Both (the last two need API 1.14) | `target_apogee_m`, `tolerance_m`, `vary`; the run's inputs go without the quantity solved for |
+| Vehicle | "Refined vehicle": The rocket's (the apogee planner's vehicle) or Refined (the kept refined drag scale and dry mass). "Dry mass", "Diameter", "Cd", "Drag scale", "Under drogue", "Under main", "Main opens at" (m above the pad), "Drogue delay". Values outside FlightForge's limits are clamped into them; a blank Cd is FlightForge's own | `vehicle` |
+| Launch | "Rail", "Rail tilt", "Azimuth" (the planner's rail). "Weather": Launch weather (the plan on the Launch weather card), The station's weather now (the live predictor's sources: fill-system barometer, provider, manual entry) or Standard air (nothing sent). "Ground", "Wind", "Wind from", "Air", "Pad": a typed value wins; a typed wind flies at every height, so the wind profile is not sent (as in FlightForge) | `rail`, `conditions` (FlightForge's block, each value with its `source`), `wind_profile` (the source's levels above the pad) |
+| Nozzle flow | Attached (FlightForge's default) or Separated; only for a coupled flight | `nozzle_flow` |
+
+The record keeps what was sent (`request`) and, of FlightForge's result, its
+Flight numbers (`figures`), `phases`, `events`, Weather flown (`weather`),
+`notes` (show them plainly, not as warnings), the flight model, the landing as
+a position with its distance and bearing from the pad (`landing`) and the
+ground track (`ground_track`, at most 300 points) for the map; a target adds
+FlightForge's `answer`, `tries` and `limits`. Like every FlightForge result it
+is a simulation: nothing in it changes a fill target, a setting or a command.
+
+Not on the station yet:
+
+- FlightForge API gaps: Compare's thrust smoothing, time alignment and
+  difference table are computed in FlightForge's own app, not its worker;
+  landing `nearest`, `farthest` and `ellipse` stay null in FlightForge (one
+  landing point per flight).
+- Not relayed by the station: a rocket design (.ork, `rocket`) for `model`
+  `auto`/`openrocket` (the station holds no design file, so it flies
+  `simple`), the fill model (`fill.model`), static-fire runs (`job.submit`),
+  fire import/analysis and adapt-by-fit.
 
 ## Motor by hand
 

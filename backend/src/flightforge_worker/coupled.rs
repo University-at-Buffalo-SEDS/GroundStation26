@@ -192,7 +192,91 @@ pub(crate) fn summary(result: &Value, basis: &Basis) -> Value {
         "track": {"time_s": thin(&track["time_s"]), "altitude_m": thin(&Value::Array(alt.cloned().unwrap_or_default()))},
         "model": result["model"],
         "warnings": result["warnings"],
+        // FlightForge's own Flight numbers, Phases, events and Weather flown.
+        "figures": result["flight"]["figures"],
+        "phases": result["flight"]["phases"],
+        "events": result["flight"]["events"],
+        "weather": if result["flight"]["weather"].is_null() { result["weather"].clone() } else { result["flight"]["weather"].clone() },
+        "notes": result["notes"],
+        "flight_model": result["flight"]["model"],
+        "landing": super::flight_form::landing_of(&result["flight"]),
+        "ground_track": super::flight_form::ground_track(&result["flight"], POINTS),
+        // A target's answer (targets.solve), its tries and limits.
+        "answer": result["answer"],
+        "limits": result["limits"],
+        "tries": result["tries"],
     })
+}
+
+/// How a run's motor is flown when the person chose (`coupled`): the
+/// package burnt in flight, or the run's pad curve with the reason.
+pub(crate) fn basis_for(worker: &Worker, run: &Value, coupled: bool) -> Basis {
+    match basis(worker, run) {
+        Basis::Coupled { .. } if !coupled => Basis::PadCurve {
+            reason:
+                "Thrust from Saved run: the run's pad thrust curve, burnt at the pad's pressure."
+                    .into(),
+        },
+        b => b,
+    }
+}
+
+/// Puts the checked New flight options into the params: the vehicle, rail,
+/// weather and wind profile the person chose, and the nozzle flow.
+pub(crate) fn with_checked(p: &mut Value, c: &super::flight_form::Checked) {
+    p["vehicle"] = c.vehicle.clone();
+    p["rail"] = c.rail.clone();
+    if let Some(cond) = &c.conditions {
+        p["conditions"] = cond.clone();
+    }
+    if !c.wind_profile.is_empty() {
+        p["wind_profile"] = json!(c.wind_profile);
+    }
+    match &c.nozzle_flow {
+        Some(n) if p.get("motor").is_some() => p["nozzle_flow"] = json!(n),
+        _ => {
+            if let Some(o) = p.as_object_mut() {
+                o.remove("nozzle_flow");
+            }
+        }
+    }
+}
+
+/// targets.solve params for a target goal: the package, the target, what is
+/// solved for, and the run's inputs without the solved quantities.
+pub(crate) fn target_params(
+    task: &str,
+    basis: &Basis,
+    c: &super::flight_form::Checked,
+    label: &str,
+) -> Option<Value> {
+    let (
+        Basis::Coupled { motor, inputs },
+        super::flight_form::Goal::Target {
+            apogee_m,
+            tolerance_m,
+            vary,
+        },
+    ) = (basis, &c.goal)
+    else {
+        return None;
+    };
+    let mut inputs = inputs.clone();
+    if let Some(o) = inputs.as_object_mut() {
+        if vary != "nitrogen" {
+            o.remove("oxidizer_mass_kg");
+        }
+        if vary != "fill" {
+            o.remove("nitrogen_to_psig");
+        }
+    }
+    let mut p = json!({"task": task, "motor": motor, "target_apogee_m": apogee_m, "vary": vary,
+        "inputs": inputs, "model": "simple", "label": label});
+    if let Some(t) = tolerance_m {
+        p["tolerance_m"] = json!(t);
+    }
+    with_checked(&mut p, c);
+    Some(p)
 }
 
 /// The flight.submit params for `basis` (`motor_blob` for the pad curve).
@@ -229,8 +313,7 @@ pub(crate) fn run_flight(
     worker: Arc<Worker>,
     mut doc: Value,
     run: Value,
-    nozzle_flow: Option<String>,
-    (vehicle, rail): (Value, Value),
+    checked: super::flight_form::Checked,
 ) {
     let dir = flights_dir(&state);
     let id = doc["id"].as_str().unwrap_or_default().to_owned();
@@ -252,7 +335,8 @@ pub(crate) fn run_flight(
         sim_progress::end(&progress, state, why, result);
         sim_progress::bump(List::Runs);
     };
-    let basis = basis(&worker, &run);
+    let basis = basis_for(&worker, &run, checked.coupled);
+    let target = matches!(checked.goal, super::flight_form::Goal::Target { .. });
     let blob = match &basis {
         Basis::PadCurve { .. } => {
             let Some(csv) = motor_csv(&run) else {
@@ -276,7 +360,9 @@ pub(crate) fn run_flight(
     sim_progress::progress(
         &progress,
         Step::stage(
-            if matches!(basis, Basis::Coupled { .. }) {
+            if target {
+                "Finding what reaches the target"
+            } else if matches!(basis, Basis::Coupled { .. }) {
                 "Burning the motor in flight"
             } else {
                 "Flying the pad thrust curve"
@@ -293,19 +379,23 @@ pub(crate) fn run_flight(
         "{} (station)",
         doc["run_name"].as_str().unwrap_or("Sim run")
     );
-    let params = submit_params(
-        &task,
-        &basis,
-        blob.as_deref(),
-        &vehicle,
-        &rail,
-        &label,
-        nozzle_flow.as_deref(),
-    );
-    let out = match worker
-        .conn
-        .call("flight.submit", params, Duration::from_secs(30))
-    {
+    let (method, params) = match target_params(&task, &basis, &checked, &label) {
+        Some(p) => ("targets.solve", p),
+        None => {
+            let mut p = submit_params(
+                &task,
+                &basis,
+                blob.as_deref(),
+                &checked.vehicle,
+                &checked.rail,
+                &label,
+                None,
+            );
+            with_checked(&mut p, &checked);
+            ("flight.submit", p)
+        }
+    };
+    let out = match worker.conn.call(method, params, Duration::from_secs(30)) {
         Ok(_) => {
             let _ = worker
                 .conn

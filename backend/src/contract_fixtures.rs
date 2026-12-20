@@ -43,6 +43,7 @@ use tower::ServiceExt;
 pub(crate) mod sd;
 
 mod device_pairing;
+mod flightforge;
 mod htfp;
 mod oscillation;
 mod launch_weather;
@@ -54,6 +55,7 @@ mod station;
 mod station_pairing;
 mod watch_labels;
 use device_pairing::*;
+use flightforge::*;
 use htfp::*;
 use oscillation::*;
 use launch_weather::*;

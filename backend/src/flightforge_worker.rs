@@ -14,6 +14,7 @@
 //! at Startup, Idle or Landed (or its data is simulated) and none otherwise,
 //! so a computation never competes with a fill, a launch or a flight.
 pub(crate) mod coupled;
+pub(crate) mod flight_form;
 pub(crate) mod refine;
 mod routes;
 pub(crate) mod rpc;
@@ -76,6 +77,18 @@ pub(crate) const FEATURES: &[Feature] = &[
         label: "Burn the motor in flight (thrust with the air pressure along the climb)",
         needs_minor: 10,
         needs_capabilities: &["tasks", "flight_simple", "coupled_flight"],
+    },
+    Feature {
+        id: "targets",
+        label: "Reach a target apogee (find the fill)",
+        needs_minor: 10,
+        needs_capabilities: &["tasks", "targets", "coupled_flight"],
+    },
+    Feature {
+        id: "target_vary",
+        label: "Solve a target for the nitrogen, or both",
+        needs_minor: 14,
+        needs_capabilities: &["tasks", "targets", "target_vary"],
     },
 ];
 

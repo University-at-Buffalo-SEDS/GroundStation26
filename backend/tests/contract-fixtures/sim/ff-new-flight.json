@@ -1,0 +1,258 @@
+{
+  "basis": "coupled",
+  "basis_reason": null,
+  "by": "operator",
+  "created_ms": 1767225600000,
+  "ended_ms": 1767225620000,
+  "error": null,
+  "format": "gs26.flightforge_flight",
+  "id": "ffflight-1767225600000",
+  "label": "Flight 7.50 kg in FlightForge",
+  "nozzle_flow": "attached",
+  "program": {
+    "api": "1.10",
+    "commit": "000000000000",
+    "program": "0.0.0-example"
+  },
+  "request": {
+    "conditions": {
+      "wind_m_s": {
+        "source": "station",
+        "time": "2027-01-16T15:00:00Z",
+        "value": 4.0
+      }
+    },
+    "goal": {
+      "kind": "fly"
+    },
+    "notes": [],
+    "nozzle_flow": "attached",
+    "rail": {
+      "angle_deg": 3.0,
+      "azimuth_deg": 230.0,
+      "length_m": 9.1
+    },
+    "refined_vehicle": "rocket",
+    "thrust_from": "motor_package",
+    "vehicle": {
+      "cd_scale": 1.0,
+      "diameter_m": 0.157,
+      "drogue_delay_s": 1.0,
+      "drogue_descent_m_s": 25.0,
+      "dry_mass_kg": 21.0,
+      "main_deploy_agl_m": 300.0,
+      "main_descent_m_s": 6.0
+    },
+    "weather": "station",
+    "weather_label": "The station's weather now (manual)",
+    "wind_profile_levels": 0
+  },
+  "result": {
+    "answer": null,
+    "apogee_m": 2300.0,
+    "basis": "coupled",
+    "basis_reason": null,
+    "coupled": {
+      "converged": true,
+      "last_change_m": 0.3,
+      "model": "simple",
+      "nozzle_flow": "attached",
+      "passes": 3,
+      "tolerance_m": 0.5,
+      "tries": [
+        {
+          "apogee_agl_m": 2280.0,
+          "impulse_ns": 9000.0,
+          "max_velocity_m_s": 255.0,
+          "pass": 1,
+          "peak_thrust_n": 2400.0
+        }
+      ]
+    },
+    "curves": {
+      "flight_thrust_n": [
+        0.0,
+        2420.0,
+        0.0
+      ],
+      "pad_thrust_n": [
+        0.0,
+        2400.0,
+        0.0
+      ],
+      "time_s": [
+        0.0,
+        2.0,
+        4.0
+      ]
+    },
+    "events": [
+      {
+        "at": {
+          "east_m": 80.0,
+          "north_m": 40.0,
+          "up_m": 2300.0
+        },
+        "label": "Apogee",
+        "name": "apogee",
+        "time_s": 15.0
+      }
+    ],
+    "figures": [
+      {
+        "high": null,
+        "key": "apogee",
+        "label": "Apogee",
+        "low": null,
+        "unit": "m",
+        "value": 2300.0
+      },
+      {
+        "high": null,
+        "key": "max_speed",
+        "label": "Max speed",
+        "low": null,
+        "unit": "m/s",
+        "value": 260.0
+      },
+      {
+        "high": null,
+        "key": "landing_distance",
+        "label": "Landing distance",
+        "low": null,
+        "unit": "m",
+        "value": 640.0
+      }
+    ],
+    "flight_model": {
+      "id": "simple",
+      "label": "Simple model",
+      "simulated": true
+    },
+    "ground_track": [
+      [
+        31.758,
+        -102.046
+      ],
+      [
+        31.7580899,
+        -102.0457885
+      ],
+      [
+        31.7582248,
+        -102.0454712
+      ],
+      [
+        31.7583597,
+        -102.0451539
+      ],
+      [
+        31.7588993,
+        -102.0438846
+      ],
+      [
+        31.7597986,
+        -102.0426154
+      ],
+      [
+        31.760698,
+        -102.0415578
+      ],
+      [
+        31.7612376,
+        -102.0407116
+      ],
+      [
+        31.7614174,
+        -102.0405001
+      ]
+    ],
+    "impulse_gain_ns": 80.0,
+    "impulse_gain_percent": 0.9,
+    "impulse_ns": 9080.0,
+    "landing": {
+      "bearing_deg": 53.8,
+      "distance_m": 644.0,
+      "east_m": 520.0,
+      "lat_deg": 31.7614174,
+      "lon_deg": -102.0405001,
+      "north_m": 380.0,
+      "pad": {
+        "lat_deg": 31.758,
+        "lon_deg": -102.046
+      }
+    },
+    "limits": null,
+    "model": "simple",
+    "notes": [
+      "The wind profile was flown: 6 levels."
+    ],
+    "pad_impulse_ns": 9000.0,
+    "pad_peak_thrust_n": 2400.0,
+    "peak_thrust_n": 2420.0,
+    "phases": [
+      {
+        "from_s": 0.0,
+        "label": "Powered",
+        "name": "powered",
+        "to_s": 4.0
+      },
+      {
+        "from_s": 4.0,
+        "label": "Coast",
+        "name": "coast",
+        "to_s": 15.0
+      },
+      {
+        "from_s": 15.0,
+        "label": "Under drogue",
+        "name": "drogue_descent",
+        "to_s": 40.0
+      }
+    ],
+    "track": {
+      "altitude_m": [
+        0.0,
+        900.0,
+        1800.0,
+        2300.0,
+        2000.0,
+        1500.0,
+        1000.0,
+        400.0,
+        0.0
+      ],
+      "time_s": [
+        0.0,
+        5.0,
+        10.0,
+        15.0,
+        20.0,
+        25.0,
+        30.0,
+        35.0,
+        40.0
+      ]
+    },
+    "tries": null,
+    "warnings": [
+      "Example warning."
+    ],
+    "weather": {
+      "pressure_pa": 91000.0,
+      "sources": {
+        "pressure": "station",
+        "temperature": "station",
+        "wind": "station"
+      },
+      "surface_wind_m_s": 4.0,
+      "temperature_c": 12.0,
+      "wind_from_deg": 230.0,
+      "wind_model": "profile"
+    }
+  },
+  "run_id": "sim-ff-1",
+  "run_name": "Flight 7.50 kg",
+  "simulated": true,
+  "state": "finished"
+}
