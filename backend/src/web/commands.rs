@@ -495,6 +495,12 @@ pub(super) async fn dispatch_command_inner(
         emit_notification_warning(&state, &message);
         return (StatusCode::CONFLICT, message);
     }
+    // An OTA update of the addressed board (firmware_update::interlock). The
+    // dispatch path enforces it again; this gives the reason at once.
+    if let Some(message) = crate::firmware_update::command_refusal(&state, &cmd) {
+        emit_notification_warning(&state, &message);
+        return (StatusCode::CONFLICT, message);
+    }
     if matches!(cmd, TelemetryCommand::RetractPlumbing)
         && let Err(message) =
             crate::actuator_plumbing::validate_motion_origin(&state, plumbing_origin)

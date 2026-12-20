@@ -119,6 +119,7 @@ async fn run_delta_job_with(
         accept_single_copy_risk: false,
         cancel,
         gate,
+        interlock: JobInterlock::detached(Arc::default()),
     };
     run_update(job, client.clone(), Source::parse(upload).unwrap()).await;
     lease.complete();

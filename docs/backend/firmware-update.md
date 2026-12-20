@@ -19,7 +19,8 @@ as `firmware`).
 
 Code: `backend/src/firmware_update.rs` (jobs and the stream exchange),
 `firmware_update/package.rs` (files), `firmware_update/plan.rs` (what to send,
-refusals), `firmware_update/gate.rs` (when OTA is refused at all). Routes:
+refusals), `firmware_update/gate.rs` (when OTA is refused at all),
+`firmware_update/interlock.rs` (what an update refuses while it runs). Routes:
 `backend/src/web/firmware_routes.rs`, listed in
 [api.md](../frontend/api.md#firmware-ota-endpoints) and
 [backend-contract.md](../backend-contract.md#firmware-ota).
@@ -131,12 +132,60 @@ and never FINISH; a GSE lock still held after the short retry counts as a refusa
 only reads state. Nothing in OTA starts on its own: every job and probe is one operator
 request. Cancel is never gated.
 
-**Do not actuate valves or start GSE sequences during an OTA.** The gate works
-one way only: it is polled before each chunk and before FINISH, and stops the
-update when something starts. It is not a reverse interlock, so nothing stops a
-valve command or a sequence while an update runs. FINISH reboots the board, and
-a board that reboots drops what it was doing (outputs go to their reset state).
-Keep the station idle until the job reports its end.
+## The interlock while an update runs
+
+The gate keeps an update from starting or going on while something runs; the
+interlock works the other way. From just before BEGIN until the job ends (done,
+failed, cancelled, refused, or the station gives up), the station refuses, for
+the board being updated:
+
+- the operator's valve and actuator commands to it: Pilot open, Vent close and
+  Dump close on the Valve Board; Nitrogen or Nitrous open, Igniter on, Igniter
+  sequence and Retract plumbing on the Actuator Board. Commands to other boards
+  pass.
+- every GSE/fill sequence start while the Valve Board or the Actuator Board
+  updates (the sequences command both): Fill, Continue fill sequence, Valve
+  self test, Nitrogen test, Supercharge and Auto cold flow.
+
+`POST /api/command` and the WebSocket answer 409 (or a notification) with
+"`<command>` refused: firmware update `<id>` to the `<board>` is running; ...".
+The controller fence (`gse::queue_controller_with_launch_revision`) refuses
+again at send time with the same reason, so a command admitted before the update
+began and dispatched after it is refused too.
+
+**Never refused**: ABORT, Launch, every flight-computer command, Pause and
+Cancel of a sequence, and the abort-safe directions (open Vent or Dump; close
+Pilot, Nitrogen or Nitrous; Igniter off; the Actuator Board abort). They never
+wait for the interlock. A safe direction sent to the board being updated, or an
+ABORT (requested, or the station Abort latched), **cancels the update**: before
+its next chunk and before FINISH the job sends ABORT to the receiver, never
+FINISH, and ends `cancelled` with the reason, so the board does not reset and
+keeps the safe outputs. With the station Abort latched, a new update is refused
+before BEGIN.
+
+**No window between the check and the send.** The interlock is set under the
+GSE dispatch gate (which every sequence start holds while it is admitted) and
+before the last gate check ahead of BEGIN: a sequence admitted before it is seen
+by that check, and one after it is refused. A valve command holds the
+interlock's lock from its check until its packet is queued, so it went out
+before the update began or is refused. The state stays set through FINISH, so
+nothing is admitted between the FINISH check and the FINISH send. A guard
+clears it on every end of the job, a panic or a dropped task included. Engaging
+waits at most 2 s for the dispatch gate (refused otherwise), and an Actuator
+Board update is refused while a plumbing retraction still moves.
+
+**Still not blocked:**
+
+- a valve opened before the update began stays open, and FINISH resets the
+  board (outputs go to their reset state): close what you opened first;
+- a safe direction or ABORT never waits, so one sent while FINISH is already on
+  its way cannot stop the reset; the job then still ends
+  `prepared_reboot_unverified` and its message and `notes` say so: check the
+  board and send the safe commands again;
+- flight-computer commands during an FC update, DAQ DAC commands, Actuator Board
+  plumbing-drive settings, and automatic station outputs (supply closes, the
+  overpressure relief) are not refused;
+- the Actions controls stay enabled; a press is refused with the reason.
 
 ## What a job reports
 

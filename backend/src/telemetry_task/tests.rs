@@ -128,6 +128,7 @@ async fn test_app_state_with_cmd_rx(
         )),
         board_recovery: Arc::new(crate::board_recovery::Runtime::default()),
         board_abort: Arc::new(crate::board_abort::Runtime::default()),
+        ota_interlock: Arc::default(),
         launch_dedup_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         board_abort_tx: broadcast::channel(16).0,
         latest_fill_mass_kg: Arc::new(crate::unpin::Mutex::new(None)),

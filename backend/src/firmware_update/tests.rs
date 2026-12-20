@@ -258,6 +258,7 @@ async fn transfers_firmware_over_a_routed_p2p_stream() {
         accept_single_copy_risk: false,
         cancel,
         gate: open_gate(),
+        interlock: JobInterlock::detached(Arc::default()),
     };
     let finished = run_update_inner(&job, &client, &Source::Delta(firmware.clone())).await;
     assert!(finished.is_ok(), "OTA transfer should complete");

@@ -807,11 +807,15 @@ fn recording_preflight(
     .map_err(PreparationError::Invalid)?;
     Ok(())
 }
+const OTA_REFUSAL: &str = "AutoColdFlow refused: a firmware update to the Valve Board or Actuator Board is running; cold flow waits until it ends";
 async fn start(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(_): Json<StartRequest>,
 ) -> Response {
+    if state.ota_interlock.sequence_refusal().is_some() {
+        return (StatusCode::CONFLICT, OTA_REFUSAL).into_response();
+    }
     let recording_origin = crate::fill_recording::Captured::capture(&state);
     let requested = LaunchAdmission::capture(&state);
     let principal = match authorized(&state, &headers, "AutoColdFlow").await {
@@ -908,6 +912,10 @@ async fn start(
                 return Err(PreparationError::Invalid(
                     crate::sequence_access::DISABLED_REASON,
                 ));
+            }
+            // Under the dispatch gate, as the OTA interlock is set.
+            if state.ota_interlock.sequence_refusal().is_some() {
+                return Err(PreparationError::Invalid(OTA_REFUSAL));
             }
             preparation_ownership(&state, requested)?;
             if matches!(

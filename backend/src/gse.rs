@@ -109,6 +109,24 @@ fn try_dispatch_gate() -> Option<std::sync::MutexGuard<'static, ()>> {
         Err(std::sync::TryLockError::WouldBlock) => None,
     }
 }
+/// Runs `f` under the dispatch gate, waiting at most `limit` for it (None if
+/// it stayed held). The OTA interlock is set this way, so a sequence start
+/// that holds the gate is either fully admitted first or sees the update.
+pub(crate) fn with_dispatch_gate_within<T>(
+    limit: std::time::Duration,
+    f: impl FnOnce() -> T,
+) -> Option<T> {
+    let started = Instant::now();
+    loop {
+        if let Some(_gate) = try_dispatch_gate() {
+            return Some(f());
+        }
+        if started.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
 
 const KEYS: [u8; 5] = [0, 1, 2, 9, 10];
 const OPEN: [u8; 5] = [0, 1, 2, 9, 10];
@@ -701,6 +719,15 @@ fn handle_command_inner(
         ));
         return true;
     }
+    // An OTA update of the VB or AB: checked under the dispatch gate, which
+    // also sets the update state, so a start is admitted or refused whole.
+    if let Some(reason) = crate::firmware_update::sequence_start_refusal(state, cmd) {
+        state.add_temporary_notification(format!(
+            "{} refused: {reason}",
+            crate::sequences::command_name(cmd)
+        ));
+        return true;
+    }
     if overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) == Some(false) {
         state.add_temporary_notification(
             "Blocked: a tank overpressure error holds dump and vent open; acknowledge it after pressure drops",
@@ -1107,6 +1134,8 @@ pub(crate) fn queue_controller_with_launch_revision(
     // Only the explicit hardware abort-safe directions bypass the fence.
     if abort_safe_control(kind, payload) {
         router.tx_queue(packet)?;
+        // Lock-free: an OTA update of this board cancels itself.
+        state.ota_interlock.note_safing(kind);
         return Ok(true);
     }
     if manual_stop_pending(state) {
@@ -1132,6 +1161,17 @@ pub(crate) fn queue_controller_with_launch_revision(
             )
         } else {
             None
+        };
+        // An OTA update of the addressed board refuses this command; the read
+        // lock is held until the packet is queued, so an update cannot begin
+        // in between. Launch-capable FC commands are not valve or actuator
+        // commands and never take it.
+        let ota = match state.ota_interlock.admit_controller(kind) {
+            Ok(admission) => admission,
+            Err(reason) => {
+                log::warn!("controller command refused: {reason}");
+                return Ok(false);
+            }
         };
         let attempt_packet = packet.clone();
         let offer = || {
@@ -1178,6 +1218,7 @@ pub(crate) fn queue_controller_with_launch_revision(
                 nonwaiting_admission_tests::launch_retry_boundary(state);
                 // No SDK owner exists. Sleep outside board/Stop locks and
                 // retry this exact original packet/ticket, never a new intent.
+                drop(ota);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Ok(result) => {

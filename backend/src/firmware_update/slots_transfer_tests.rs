@@ -115,6 +115,7 @@ pub(super) async fn run_job(
         accept_single_copy_risk: accept,
         cancel,
         gate,
+        interlock: JobInterlock::detached(Arc::default()),
     };
     run_update(job, client.clone(), Source::parse(upload).unwrap()).await;
     lease.complete();
@@ -284,6 +285,7 @@ async fn a_delta_receiver_refuses_packages_after_its_status_answer() {
         accept_single_copy_risk: true,
         cancel,
         gate: open_gate(),
+        interlock: JobInterlock::detached(Arc::default()),
     };
     run_update(job, client.clone(), Source::parse(upload).unwrap()).await;
     lease.complete();

@@ -175,6 +175,12 @@ pub(crate) async fn handle_ws_control_text_with_source(
                 );
                 return;
             }
+            if let Some(message) =
+                crate::firmware_update::command_refusal(&state_for_recv, &cmd.cmd)
+            {
+                emit_notification_warning(&state_for_recv, message);
+                return;
+            }
             let launch_hold = match admit_launch_press(&state_for_recv, &cmd.cmd) {
                 Ok(hold) => hold,
                 Err(message) => {

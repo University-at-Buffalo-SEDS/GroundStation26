@@ -648,6 +648,10 @@ start GSE sequences during an update: the gate stops the update, not the actuati
 - `GET /api/firmware/updates` returns recent jobs.
 - `GET /api/firmware/updates/{id}` returns progress for one job.
 - `POST /api/firmware/updates/{id}/cancel` aborts an active transfer and resets its stream (never refused by the gate).
+- While an update runs on the VB or AB, `POST /api/command` answers 409 for that board's valve/actuator commands and
+  for sequence starts, naming the update; ABORT, Launch, flight-computer commands and the safe directions always pass,
+  and a safe direction to that board or an ABORT cancels the update
+  ([firmware-update.md](../backend/firmware-update.md#the-interlock-while-an-update-runs)).
 
 Example:
 

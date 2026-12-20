@@ -552,6 +552,7 @@ async fn main() -> anyhow::Result<()> {
         launch_dedup_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         board_abort_tx: broadcast::channel(16).0,
         plumbing_drive: Arc::new(crate::actuator_plumbing::Runtime::default()),
+        ota_interlock: Arc::default(),
         latest_fill_mass_kg: Arc::new(crate::unpin::Mutex::new(None)),
         loadcell_processing: Arc::new(crate::loadcell_zero::Service::default()),
         network_traffic: Arc::new(crate::unpin::Mutex::new(

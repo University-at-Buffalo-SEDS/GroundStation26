@@ -206,11 +206,12 @@ pub(super) async fn start_firmware_update(
         accept_single_copy_risk,
     };
     let gate = firmware_update::gate_for_state(state.clone());
+    let interlock = firmware_update::JobInterlock::for_state(&state);
     let router = router.clone();
     let started = tokio::task::spawn_blocking(move || {
         let runtime = tokio::runtime::Handle::current();
         let _entered = runtime.enter();
-        firmware_update::start_update(router, request, gate)
+        firmware_update::start_update(router, request, gate, interlock)
     })
     .await
     .unwrap_or_else(|_| Err("the firmware update could not be admitted".into()));

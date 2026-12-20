@@ -780,6 +780,23 @@ const INTERLOCKS: &[Spec] = &[
         ],
         config_keys: &["station.checklist_enforcement_enabled"],
     },
+    Spec {
+        id: "ota-interlock",
+        title: "Firmware update interlock",
+        summary: "While a firmware update (OTA) runs on the Valve Board or Actuator Board, the station refuses the operator's valve and actuator commands to that board and every GSE/fill sequence start, from just before BEGIN until the job ends.",
+        details: &[
+            "Never refused: ABORT, Launch, flight-computer commands and the abort-safe directions (open Vent or Dump, close Pilot, Nitrogen or Nitrous, igniter off, the Actuator Board abort). A safe direction to the board being updated, or an ABORT, cancels the update before its next chunk and before FINISH, so the board does not reset.",
+            "Updates run only in Startup or Idle with no sequence, launch or abort under way (the OTA gate, checked before BEGIN, every chunk and FINISH).",
+        ],
+        modes: ALL,
+        enforced_in: &[
+            "backend/src/firmware_update/interlock.rs:command_refusal",
+            "backend/src/firmware_update/interlock.rs:sequence_start_refusal",
+            "backend/src/gse.rs:queue_controller_with_launch_revision",
+            "backend/src/firmware_update/gate.rs:ota_refusal",
+        ],
+        config_keys: &[],
+    },
 ];
 
 const SECTIONS: &[(&str, &str, &str, &[Spec])] = &[

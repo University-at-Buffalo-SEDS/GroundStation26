@@ -104,6 +104,7 @@ pub(crate) async fn test_app_state() -> Arc<AppState> {
         igniter_sense: Arc::new(Mutex::new(crate::igniter_sense::Tracker::default())),
         board_recovery: Arc::new(crate::board_recovery::Runtime::default()),
         board_abort: Arc::new(crate::board_abort::Runtime::default()),
+        ota_interlock: Arc::default(),
         launch_dedup_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         board_abort_tx: broadcast::channel(16).0,
         plumbing_drive: Arc::new(crate::actuator_plumbing::Runtime::default()),

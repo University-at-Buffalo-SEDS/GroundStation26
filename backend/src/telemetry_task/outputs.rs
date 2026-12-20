@@ -151,6 +151,12 @@ pub(super) fn queue_guarded_fill_command(
     match crate::gse::queue_controller_with_stop_fence(state, router, data_type, &[cmd_payload]) {
         Ok(true) => {}
         Ok(false) => {
+            let ota = crate::firmware_update::controller_board(data_type)
+                .and_then(|board| state.ota_interlock.refusal(board));
+            if let Some(reason) = ota {
+                emit_notification_warning(state, format!("{label} refused: {reason}"));
+                return;
+            }
             emit_notification_warning(
                 state,
                 if state.abort_indicator_latched() {

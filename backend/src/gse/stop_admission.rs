@@ -334,6 +334,13 @@ pub(crate) fn queue_plumbing_under_dispatch_with_stop_fence(
     if manual_stop_pending(state) {
         return Err("Manual Stop is pending; plumbing motion was not queued".into());
     }
+    // Under the dispatch gate, as the OTA interlock is set.
+    if let Some(reason) = state
+        .ota_interlock
+        .refusal(crate::types::Board::ActuatorBoard)
+    {
+        return Err(format!("RetractPlumbing refused: {reason}"));
+    }
     let ticket = LaunchAdmission::capture(state);
     crate::actuator_plumbing::schedule_motion_under_dispatch(state, router, origin, logged, ticket)
 }

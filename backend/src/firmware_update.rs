@@ -1,8 +1,12 @@
 mod gate;
+mod interlock;
 mod package;
 mod plan;
 
 pub(crate) use gate::{OtaGate, for_state as gate_for_state, ota_refusal};
+pub(crate) use interlock::{
+    JobInterlock, OtaInterlock, command_refusal, controller_board, sequence_start_refusal,
+};
 pub(crate) use package::Source;
 pub use plan::{KindAvailability, Receiver, SlotStatus, UpdateKind};
 pub(crate) use plan::{RISK_HEADER, RISK_VALUE};
@@ -384,6 +388,7 @@ pub(crate) fn start_update(
     router: Arc<Router>,
     request: UpdateRequest,
     gate: OtaGate,
+    interlock: JobInterlock,
 ) -> Result<FirmwareUpdateStatus, String> {
     let UpdateRequest {
         board,
@@ -443,6 +448,7 @@ pub(crate) fn start_update(
         accept_single_copy_risk,
         cancel,
         gate,
+        interlock,
     };
     tokio::spawn(run_owned_transfer(lease, run_update(job, router, source)));
 
@@ -555,6 +561,8 @@ struct Job {
     accept_single_copy_risk: bool,
     cancel: Arc<AtomicBool>,
     gate: OtaGate,
+    /// The reverse interlock: set from just before BEGIN until the job ends.
+    interlock: JobInterlock,
 }
 
 enum Stop {
@@ -574,7 +582,10 @@ async fn run_update(job: Job, router: Arc<Router>, source: Source) {
         let (phase, message) = match stop {
             _ if job.cancel.load(Ordering::Relaxed) => (
                 FirmwareUpdatePhase::Cancelled,
-                "firmware update cancelled".to_string(),
+                job.interlock.stopped().map_or_else(
+                    || "firmware update cancelled".to_string(),
+                    |reason| format!("firmware update cancelled: {reason}"),
+                ),
             ),
             Stop::Refused(message) => (FirmwareUpdatePhase::Refused, message),
             Stop::Failed(message) => (FirmwareUpdatePhase::Failed, message),
@@ -693,12 +704,34 @@ async fn run_update_inner(job: &Job, router: &Arc<Router>, source: &Source) -> R
     );
     let mut link = OtaLink::open(router, job.board).await?;
     let mut began = false;
-    let result = transfer(job, &mut link, source, &mut began).await;
+    // Set just before BEGIN; held until ABORT and the close are done, and
+    // cleared on every exit (a panic or a dropped task included).
+    let mut engaged = None;
+    let result = transfer(job, &mut link, source, &mut began, &mut engaged).await;
     if result.is_err() && began {
         link.abort();
     }
     link.close(result.is_ok());
+    drop(engaged);
     result
+}
+
+/// Sets the reverse interlock for the job's board (off the async workers: it
+/// waits briefly for the GSE dispatch gate).
+async fn engage(job: &Job) -> Result<interlock::Engaged, String> {
+    let interlock = job.interlock.clone();
+    let (id, board) = (job.id, job.board);
+    tokio::task::spawn_blocking(move || interlock.engage(id, board))
+        .await
+        .unwrap_or_else(|_| Err("the OTA interlock could not be set".into()))
+}
+
+/// Once BEGIN may have gone out: a safe direction to the board or an ABORT
+/// cancels the job (its cancel flag), so it sends ABORT and never FINISH.
+fn cancel_on_stop(job: &Job) {
+    if job.interlock.stop_reason(job.board).is_some() {
+        job.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 async fn transfer(
@@ -706,6 +739,7 @@ async fn transfer(
     link: &mut OtaLink<'_>,
     source: &Source,
     began: &mut bool,
+    engaged: &mut Option<interlock::Engaged>,
 ) -> Result<(), Stop> {
     let id = job.id;
     check_cancel(&job.cancel)?;
@@ -749,17 +783,36 @@ async fn transfer(
         status.notes = plan.notes.clone();
     });
     check_cancel(&job.cancel)?;
+    // The interlock is set before the last gate check: a sequence admitted
+    // before it is seen by the check, and one after it is refused.
+    *engaged = Some(engage(job).await.map_err(Stop::Refused)?);
+    if let Some(reason) = job.interlock.stop_reason(job.board) {
+        return Err(Stop::Refused(format!(
+            "stopped before the board committed anything: {reason}"
+        )));
+    }
     gate::check(&job.gate).await.map_err(Stop::Refused)?;
     send_plan(job, link, &plan, &receiver, began).await?;
     let firmware_len = plan.bytes.len();
     // FINISH OK certifies preparation only. No transaction-correlated
     // boot/image identity is observed here; Launch can suppress the reset.
+    let mut message = "Patch prepared; reset requested, but reboot and running image are not verified. Launch may prevent reset. Verify the board before another explicit update.".to_string();
+    // A safe direction or ABORT never waits for the update, so one can go out
+    // while FINISH is already on its way; the reset then drops its effect.
+    if let Some(reason) = job.interlock.stop_reason(job.board) {
+        message = format!(
+            "{message} Warning: {reason} while FINISH was committing; the board resets and its outputs go to their reset state. Check it and send the safe commands again."
+        );
+        MANAGER.amend(id, |status| {
+            status.notes.push(format!("{reason} during FINISH"))
+        });
+    }
     MANAGER.update(
         id,
         FirmwareUpdatePhase::PreparedRebootUnverified,
         firmware_len,
         None,
-        "Patch prepared; reset requested, but reboot and running image are not verified. Launch may prevent reset. Verify the board before another explicit update.",
+        message,
     );
     Ok(())
 }
@@ -841,6 +894,7 @@ async fn send_plan(
 
     let mut offset = 0_usize;
     while offset < firmware.len() {
+        cancel_on_stop(job);
         if job.cancel.load(Ordering::Relaxed) {
             MANAGER.update(
                 id,
@@ -877,8 +931,12 @@ async fn send_plan(
         );
     }
 
+    cancel_on_stop(job);
     check_cancel(&job.cancel)?;
     gate::check(&job.gate).await?;
+    // Checked again after the gate (which may wait briefly for the GSE lock).
+    cancel_on_stop(job);
+    check_cancel(&job.cancel)?;
     MANAGER.update(
         id,
         FirmwareUpdatePhase::Finishing,
@@ -1146,6 +1204,8 @@ pub fn parse_board_target(raw: &str) -> Option<Board> {
 
 #[cfg(test)]
 mod gate_transfer_tests;
+#[cfg(test)]
+mod interlock_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

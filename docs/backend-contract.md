@@ -463,3 +463,7 @@ Full description: [backend/firmware-update.md](backend/firmware-update.md); rout
   listed Valve Board that has not reported one), an FC phase past Idle, AB/VB latched in Launch, a board reporting
   Abort, a GSE sequence, turbocharge or cold flow; checked again before every chunk. The app shows the reasons the station gives and never decides availability
   itself.
+- While an update runs on the VB or AB, `POST /api/command` answers 409 for that board's operator valve/actuator
+  commands and for sequence starts ("`<command>` refused: firmware update `<id>` to the `<board>` is running; ...").
+  ABORT, Launch, flight-computer commands and the safe directions always pass; a safe direction to the board or an
+  ABORT cancels the update (phase `cancelled`, message with the reason).

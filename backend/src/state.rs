@@ -282,6 +282,9 @@ pub struct AppState {
     pub(crate) launch_dedup_revision: Arc<AtomicU64>,
     pub(crate) board_abort_tx: broadcast::Sender<crate::board_abort::Snapshot>,
     pub(crate) plumbing_drive: Arc<crate::actuator_plumbing::Runtime>,
+    /// The board an OTA update runs on: its valve and sequence commands are
+    /// refused meanwhile (`firmware_update::interlock`).
+    pub(crate) ota_interlock: Arc<crate::firmware_update::OtaInterlock>,
 
     /// Latest calibrated fill-mass estimate from 1000kg loadcell.
     pub latest_fill_mass_kg: Arc<Mutex<Option<f32>>>,
