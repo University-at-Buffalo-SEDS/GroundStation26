@@ -1,22 +1,26 @@
-//! The live FlightForge flight on the pad (docs/flightforge-worker.md, "Live
-//! flight on the pad"): with the Simulator setting "Live FlightForge flight on
-//! the pad" on, FlightForge burns the station's motor package in flight for
-//! the measured fill, tank pressure and N2O temperature with the launch-site
-//! weather, and again whenever they move. One flight at a time, always from
-//! the newest values: values that change while one flies leave one more
-//! flight from the values at its end, never a queue.
+//! The live FlightForge flight (docs/flightforge-worker.md, "Live flight"):
+//! with the Simulator setting "Live FlightForge flight" on, FlightForge flies
+//! the rocket again whenever what the station measures moves. One flight at a
+//! time, always from the newest values: values that change while one flies
+//! leave one more flight from the values at its end, never a queue.
 //!
-//! Its burn at the pad's pressure becomes the live in-flight predictor's
-//! motor (`live_prediction::set_refined_motor`), so the burn the station flies
-//! in flight is FlightForge's for the loaded fill; the predictor adds the
-//! thrust gained with altitude itself. When the values move past the last
-//! flight's, the motor goes back to the station's own until the next one ends.
+//! - **On the pad** (Startup, Idle, the fill, Armed): the station's motor
+//!   package burnt in flight for the measured fill, tank pressure and N2O
+//!   temperature with the launch-site weather. Its burn at the pad's pressure
+//!   becomes the live in-flight predictor's motor
+//!   (`live_prediction::set_refined_motor`); when the values move past the
+//!   last flight's, the motor goes back to the station's own until the next
+//!   one ends. The predictor adds the thrust gained with altitude itself.
+//! - **In flight and after landing**: flown again with the measured inputs
+//!   beside the built-in predictor (`live_measured`).
+//! - **Paused** during Launch (the launch exchange) and after an abort: no new
+//!   flight starts and the worker gets no core, so the launch path has the
+//!   computer to itself; a flight already running waits and goes on after.
 //!
-//! Advisory only: it reads telemetry and settings and changes only
-//! predictions. It runs on the pad only (Startup, Idle and the fill), never
-//! armed or in flight, and FlightForge gets its one core during the fill only
-//! while this flight is the only FlightForge task (`allowance`).
-use super::flight_form;
+//! The worker runs at the lowest priority on one core (`limits`), so the
+//! station's own work always comes first. Advisory only: it reads telemetry
+//! and settings and changes only predictions.
+use super::{flight_form, live_measured};
 use crate::sim_progress::{self, List, ResultRef, Source, Step, TaskState};
 use crate::state::AppState;
 use crate::types::NetworkFlightState as N;
@@ -73,17 +77,34 @@ impl Inputs {
     }
 }
 
+/// What one live flight flies: the pad's measured fill, or the measured flight.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Job {
+    Pad(Inputs),
+    Measured(live_measured::Key),
+}
+
+impl Job {
+    pub(crate) fn moved(&self, other: &Job) -> bool {
+        match (self, other) {
+            (Job::Pad(a), Job::Pad(b)) => a.moved(b),
+            (Job::Measured(a), Job::Measured(b)) => a.moved(b),
+            _ => true,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     /// The inputs of the flight running now.
-    running: Option<Inputs>,
+    running: Option<Job>,
     /// The inputs of the newest finished flight, and its record.
-    done: Option<Inputs>,
+    done: Option<Job>,
     flights: VecDeque<Value>,
     /// Why there is no live flight now (plain words), when there is none.
     idle_reason: Option<String>,
     /// The newest values seen (what a new flight would fly).
-    seen: Option<Inputs>,
+    seen: Option<Job>,
 }
 
 fn rt() -> &'static Mutex<Inner> {
@@ -91,10 +112,26 @@ fn rt() -> &'static Mutex<Inner> {
     RT.get_or_init(|| Mutex::new(Inner::default()))
 }
 
-/// Whether the station is on the pad for a live flight: Startup, Idle or the
-/// fill; never armed, launching, in flight or aborted.
+/// Whether the station is on the pad for a live flight: Startup, Idle, the
+/// fill or Armed (the fill as measured; nothing new starts during Launch).
 pub(crate) fn on_pad(n: N) -> bool {
-    matches!(n, N::Startup | N::Idle | N::Fill)
+    matches!(n, N::Startup | N::Idle | N::Fill | N::Armed)
+}
+
+/// Whether live flights run in this phase: every phase but Launch (the
+/// launch exchange) and Aborted.
+pub(crate) fn runs_in(n: N) -> bool {
+    !matches!(n, N::Launch | N::Aborted)
+}
+
+/// Why a live flight is paused in a phase it does not run in.
+fn paused_reason(n: N) -> String {
+    match n {
+        N::Launch => {
+            "Paused during the launch exchange: the launch path has the computer to itself.".into()
+        }
+        _ => "Paused after an abort.".into(),
+    }
 }
 
 /// The measured values now, or why there are none.
@@ -135,9 +172,11 @@ pub(crate) fn view(state: &AppState) -> Value {
     json!({
         "enabled": enabled, "setting": crate::sim_weather::LIVE_FLIGHTFORGE,
         "state": if !enabled { "off" } else if inner.running.is_some() { "running" } else if inner.idle_reason.is_some() { "idle" } else { "ready" },
-        "reason": if enabled { inner.idle_reason.clone() } else { Some("Turn on \"Live FlightForge flight on the pad\" in the Simulator settings.".into()) },
+        "reason": if enabled { inner.idle_reason.clone() } else { Some("Turn on \"Live FlightForge flight\" in the Simulator settings.".into()) },
         "pending": match (&inner.seen, &inner.done) { (Some(s), Some(d)) => s.moved(d), (Some(_), None) => true, _ => false },
         "latest": inner.flights.front(), "flights": inner.flights.iter().skip(1).take(KEEP - 1).collect::<Vec<_>>(),
+        "mode": match state.local_flight_state_snapshot().network() { n if on_pad(n) => "pad", N::InFlight => "in_flight", N::Landed => "landed", _ => "paused" },
+        "limits": {"cores": 1, "nice": super::limits::NICE, "cpu": super::limits::worker_cpu()},
         "label": "SIMULATION", "advisory": true,
     })
 }
@@ -188,28 +227,32 @@ pub(crate) fn tick(state: &Arc<AppState>) {
     if !enabled {
         return idle(None);
     }
-    if !on_pad(n) {
-        // Off the pad the burn keeps the motor it had at launch.
-        return idle(Some(
-            "Not on the pad: live flights run before arming only.".into(),
-        ));
+    if !runs_in(n) {
+        return idle(Some(paused_reason(n)));
     }
-    let now_in = match inputs_now(state) {
-        Ok(i) => i,
-        Err(why) => return idle(Some(why)),
+    let (job, measured) = if on_pad(n) {
+        match inputs_now(state) {
+            Ok(i) => (Job::Pad(i), None),
+            Err(why) => return idle(Some(why)),
+        }
+    } else {
+        match crate::live_prediction::measured() {
+            Some(m) => (Job::Measured(live_measured::Key::of(&m)), Some(m)),
+            None => return idle(Some("The in-flight predictor has no flight yet.".into())),
+        }
     };
     let start = {
         let mut inner = rt().lock().unwrap();
-        inner.seen = Some(now_in.clone());
+        inner.seen = Some(job.clone());
         inner.idle_reason = None;
-        let fresh = inner.done.as_ref().is_none_or(|d| d.moved(&now_in));
-        if fresh && inner.done.is_some() {
+        let fresh = inner.done.as_ref().is_none_or(|d| d.moved(&job));
+        if fresh && matches!(inner.done, Some(Job::Pad(_))) && on_pad(n) && n != N::Armed {
             // The last flight no longer fits the values: the station's own motor until the next one.
             crate::live_prediction::clear_refined_motor(super::LIVE_LABEL_PREFIX);
         }
         let start = inner.running.is_none() && fresh;
         if start {
-            inner.running = Some(now_in.clone());
+            inner.running = Some(job.clone());
         }
         start
     };
@@ -220,11 +263,15 @@ pub(crate) fn tick(state: &Arc<AppState>) {
     std::thread::Builder::new()
         .name("flightforge-live".into())
         .spawn(move || {
-            let doc = fly(&st, &now_in);
+            let doc = match (&job, measured) {
+                (Job::Pad(i), _) => fly(&st, i),
+                (Job::Measured(k), Some(m)) => fly_measured(&st, k, &m),
+                _ => None,
+            };
             let mut inner = rt().lock().unwrap();
             inner.running = None;
             // Finished, failed or no worker: the next flight waits for the values to move.
-            inner.done = Some(now_in);
+            inner.done = Some(job);
             if let Some(doc) = doc {
                 inner.flights.push_front(doc);
                 inner.flights.truncate(KEEP);
@@ -265,7 +312,7 @@ fn fly(state: &Arc<AppState>, i: &Inputs) -> Option<Value> {
         None,
     );
     sim_progress::progress(&progress, Step::stage("Burning the motor in flight", 0.1));
-    let mut doc = json!({"format": "gs26.flightforge_live_flight", "id": id, "label": name, "advisory": true,
+    let mut doc = json!({"format": "gs26.flightforge_live_flight", "id": id, "label": name, "advisory": true, "mode": "pad",
         "created_ms": now, "inputs": {"motor": i.motor, "fill_kg": i.fill_kg, "tank_psig": i.tank_psig, "tank_c": i.tank_c,
             "sources": i.sources, "weather": i.weather},
         "state": "running", "error": null, "ended_ms": null, "result": null, "used_for_burn": false});
@@ -342,7 +389,7 @@ fn fly(state: &Arc<AppState>, i: &Inputs) -> Option<Value> {
                     .unwrap()
                     .seen
                     .as_ref()
-                    .is_none_or(|s| !s.moved(i));
+                    .is_none_or(|s| !s.moved(&Job::Pad(i.clone())));
                 if fits && on_pad(state.local_flight_state_snapshot().network()) {
                     crate::live_prediction::set_refined_motor(m, &name);
                     doc["used_for_burn"] = json!(true);
@@ -374,6 +421,172 @@ fn fly(state: &Arc<AppState>, i: &Inputs) -> Option<Value> {
     Some(doc)
 }
 
+/// Flies the flight again with the measured inputs (blocking); the record, or
+/// None without a worker.
+fn fly_measured(
+    state: &Arc<AppState>,
+    key: &live_measured::Key,
+    m: &crate::live_prediction::Measured,
+) -> Option<Value> {
+    let worker = match super::for_feature("progress") {
+        Ok(w) => w,
+        Err(why) => {
+            rt().lock().unwrap().idle_reason = Some(why);
+            return None;
+        }
+    };
+    let now = super::refine::now_ms();
+    let id = format!("{ID_PREFIX}{now}");
+    let progress = super::progress_id(&id);
+    let name = format!(
+        "{} (measured): thrust ×{:.3}{}, {} wind layers",
+        super::LIVE_LABEL_PREFIX,
+        key.factor,
+        key.burnout_s
+            .map(|b| format!(", burnout {b:.2} s"))
+            .unwrap_or_default(),
+        key.winds.len()
+    );
+    sim_progress::start(
+        &progress,
+        Source::Flightforge,
+        "live_flight",
+        &name,
+        None,
+        None,
+    );
+    sim_progress::progress(
+        &progress,
+        Step::stage("Flying with the measured inputs", 0.1),
+    );
+    let mut doc = json!({"format": "gs26.flightforge_live_flight", "id": id, "label": name, "advisory": true, "mode": "measured",
+        "created_ms": now, "inputs": {"motor_label": key.motor_label, "thrust_factor": key.factor, "burnout_s": key.burnout_s,
+            "wind_layers": key.winds.len(), "weather_rev": key.weather_rev},
+        "state": "running", "error": null, "ended_ms": null, "result": null, "comparison": null, "used_for_burn": false});
+    let fail = |doc: &mut Value, why: String| {
+        doc["state"] = json!("failed");
+        doc["error"] = json!(why.clone());
+        sim_progress::end(&progress, TaskState::Failed, Some(why), None);
+    };
+    let checked = flight_form::craft_of(state).and_then(|craft| {
+        let req = flight_form::Request {
+            weather: Some(flight_form::default_weather(state).to_owned()),
+            ..Default::default()
+        };
+        flight_form::check(
+            state,
+            &req,
+            Err(String::new()),
+            craft,
+            Err(String::new()),
+            Err(String::new()),
+            now,
+        )
+    });
+    let (checked, csv) = match (checked, live_measured::motor_csv(m)) {
+        (Ok(c), Some(csv)) => (c, csv),
+        (Err(why), _) => {
+            fail(&mut doc, why);
+            return Some(doc);
+        }
+        (_, None) => {
+            fail(
+                &mut doc,
+                "The in-flight predictor's motor has no thrust.".into(),
+            );
+            return Some(doc);
+        }
+    };
+    let blob = match super::put_blob(&worker, &format!("{id}-motor"), csv.as_bytes()) {
+        Ok(b) => b,
+        Err(p) => {
+            fail(&mut doc, p.text);
+            return Some(doc);
+        }
+    };
+    let task = super::task_id("live");
+    let basis = super::coupled::Basis::PadCurve {
+        reason: "The in-flight predictor's motor, scaled to the measured thrust and cut at the measured burnout.".into(),
+    };
+    let mut params = super::coupled::submit_params(
+        &task,
+        &basis,
+        Some(&blob),
+        &checked.vehicle,
+        &checked.rail,
+        &name,
+        None,
+    );
+    super::coupled::with_checked(&mut params, &checked);
+    params["wind_profile"] = json!(live_measured::wind_profile(key, &checked.wind_profile));
+    let events = worker.conn.watch(&task);
+    super::track(state, &task, &progress);
+    let out = match worker
+        .conn
+        .call("flight.submit", params, Duration::from_secs(30))
+    {
+        Ok(_) => {
+            let _ = worker
+                .conn
+                .call("task.watch", json!({"task": task}), Duration::from_secs(30));
+            super::wait_task(&worker, &task, &events, TASK_LIMIT).map_err(|(s, p)| (s, p.text))
+        }
+        Err(p) => Err((TaskState::Failed, p.text)),
+    };
+    worker.conn.unwatch(&task);
+    super::untrack(&task);
+    doc["ended_ms"] = json!(super::refine::now_ms());
+    match out {
+        Ok(result) => {
+            let mut summary = super::coupled::summary(&result, &basis);
+            if let Some(o) = summary.as_object_mut() {
+                o.remove("track");
+                o.remove("curves");
+            }
+            doc["comparison"] = live_measured::comparison(&summary, m);
+            doc["result"] = summary;
+            doc["state"] = json!("finished");
+            sim_progress::end(
+                &progress,
+                TaskState::Finished,
+                None,
+                Some(ResultRef {
+                    kind: "ff_live_flight",
+                    id: id.clone(),
+                }),
+            );
+        }
+        Err((s, why)) => {
+            doc["state"] = json!(if s == TaskState::Cancelled {
+                "cancelled"
+            } else {
+                "failed"
+            });
+            doc["error"] = json!(why);
+            sim_progress::end(&progress, s, Some(why), None);
+        }
+    }
+    sim_progress::bump(List::Runs);
+    Some(doc)
+}
+
+/// The newest finished measured flight's landing (for the landing trace).
+pub(crate) fn latest_measured_landing() -> Option<(i64, f64, f64)> {
+    let inner = rt().lock().unwrap();
+    inner
+        .flights
+        .iter()
+        .find(|f| f["mode"] == "measured" && f["state"] == "finished")
+        .and_then(|f| {
+            let l = &f["result"]["landing"];
+            Some((
+                f["ended_ms"].as_i64()?,
+                l["lat_deg"].as_f64()?,
+                l["lon_deg"].as_f64()?,
+            ))
+        })
+}
+
 fn thin(v: &Value) -> Value {
     let Some(a) = v.as_array() else {
         return Value::Null;
@@ -389,6 +602,9 @@ pub(crate) fn spawn(state: Arc<AppState>) {
         .spawn(move || {
             loop {
                 tick(&state);
+                crate::live_prediction::recovery::sample(
+                    state.local_flight_state_snapshot().network(),
+                );
                 std::thread::sleep(TICK);
             }
         })
@@ -399,7 +615,7 @@ pub(crate) fn spawn(state: Arc<AppState>) {
 /// (invented values; the motor name is made up).
 #[cfg(test)]
 pub(crate) fn contract_example(t0: i64) -> Value {
-    let flight = json!({"format": "gs26.flightforge_live_flight", "id": format!("{ID_PREFIX}{}", t0 - 60_000),
+    let flight = json!({"format": "gs26.flightforge_live_flight", "mode": "pad", "id": format!("{ID_PREFIX}{}", t0 - 60_000),
         "label": format!("{}: 7.50 kg, 700 psig, 15.0 °C", super::LIVE_LABEL_PREFIX), "advisory": true,
         "created_ms": t0 - 60_000, "ended_ms": t0 - 52_000, "state": "finished", "error": null, "used_for_burn": true,
         "inputs": {"motor": "example-motor", "fill_kg": 7.5, "tank_psig": 700.0, "tank_c": 15.0, "weather": "station",
@@ -409,7 +625,8 @@ pub(crate) fn contract_example(t0: i64) -> Value {
         "result": {"apogee_m": 3050.0, "max_speed_m_s": 280.0, "landing": {"lat_deg": 31.004, "lon_deg": -101.997, "distance_m": 520.0, "bearing_deg": 40.0},
             "burn": {"time_s": [0.0, 1.0, 5.0, 6.0], "pad_thrust_n": [0.0, 2400.0, 1800.0, 0.0], "flight_thrust_n": [0.0, 2450.0, 1880.0, 0.0]}}});
     json!({"enabled": true, "setting": crate::sim_weather::LIVE_FLIGHTFORGE, "state": "ready", "reason": null, "pending": false,
-        "latest": flight, "flights": [], "label": "SIMULATION", "advisory": true})
+        "latest": flight, "flights": [], "mode": "pad", "limits": {"cores": 1, "nice": super::limits::NICE, "cpu": 3},
+        "label": "SIMULATION", "advisory": true})
 }
 
 /// Forgets every live flight (tests).

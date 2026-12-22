@@ -44,7 +44,7 @@ mod inputs;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
-pub(crate) use burn::clear_refined_motor;
+pub(crate) use burn::{Measured, clear_refined_motor, measured};
 pub(crate) use inputs::Live;
 
 /// Map layer ids (the UI's map layers toggles).
@@ -499,7 +499,7 @@ pub(crate) fn ground_tick(state: &AppState) {
                 &model,
                 json!(i),
                 collected,
-                json!(out),
+                recovery::with_trace(json!(out), inner.landing.as_ref()),
             );
             store(&mut inner, &r);
         }

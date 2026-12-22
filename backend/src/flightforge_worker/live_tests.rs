@@ -37,11 +37,30 @@ fn a_new_flight_waits_for_the_values_to_move() {
 }
 
 #[test]
-fn only_the_pad_runs_live_flights() {
-    assert!(on_pad(N::Startup) && on_pad(N::Idle) && on_pad(N::Fill));
-    for n in [N::Armed, N::Launch, N::InFlight, N::Landed, N::Aborted] {
-        assert!(!on_pad(n), "{n:?}");
+fn live_flights_run_in_every_phase_but_launch_and_abort() {
+    for n in [N::Startup, N::Idle, N::Fill, N::Armed] {
+        assert!(on_pad(n) && runs_in(n), "{n:?} flies the pad's fill");
     }
+    for n in [N::InFlight, N::Landed] {
+        assert!(!on_pad(n) && runs_in(n), "{n:?} flies the measured flight");
+    }
+    for n in [N::Launch, N::Aborted] {
+        assert!(!runs_in(n), "{n:?} is paused");
+        assert!(!paused_reason(n).is_empty());
+    }
+    let a = Job::Pad(inputs(7.5, 700.0));
+    assert!(!a.moved(&Job::Pad(inputs(7.51, 700.0))));
+    let key = crate::flightforge_worker::live_measured::Key {
+        motor_label: "m".into(),
+        factor: 1.0,
+        burnout_s: None,
+        winds: vec![],
+        weather_rev: 0,
+    };
+    assert!(
+        a.moved(&Job::Measured(key)),
+        "a new kind of flight is always new"
+    );
 }
 
 #[test]

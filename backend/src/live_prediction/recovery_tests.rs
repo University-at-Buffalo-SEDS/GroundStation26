@@ -104,3 +104,39 @@ fn inside_needs_a_polygon() {
     assert_eq!(inside(&square(0.0, 0.0, 1.0), (0.5, 0.5)), Some(true));
     assert_eq!(inside(&square(0.0, 0.0, 1.0), (1.5, 0.5)), Some(false));
 }
+
+#[test]
+fn the_landing_trace_keeps_each_estimate_and_its_error_once_landed() {
+    clear_trace();
+    let e = |source: &str, t: i64, lat: f64| json!({"source": source, "label": source, "t_ms": t, "lat_deg": lat, "lon_deg": -102.0});
+    push(e("in_flight_estimate", 1_000, 31.01));
+    push(e("in_flight_estimate", 1_000, 31.01));
+    push(e("in_flight_estimate", 3_000, 31.0000001));
+    push(e("in_flight_estimate", 5_000, 31.005));
+    push(e("post_landing", 9_000, 31.0));
+    let before = trace_json(None);
+    assert_eq!(before["entries"].as_array().unwrap().len(), 4, "{before}");
+    assert!(before["actual"].is_null() && before["entries"][0]["error_m"].is_null());
+    // The rocket's GPS on the ground: each estimate's error from it.
+    let landed =
+        json!({"area": {"source": "rocket_gps", "estimate": {"lat_deg": 31.0, "lon_deg": -102.0}}});
+    let after = trace_json(Some(&landed));
+    let errors: Vec<f64> = after["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["error_m"].as_f64().unwrap())
+        .collect();
+    assert!(
+        (errors[0] - 1112.0).abs() < 5.0 && errors[3] == 0.0,
+        "{errors:?}"
+    );
+    assert_eq!(
+        with_trace(json!({}), Some(&landed))["landing_trace"]["actual"]["lat_deg"],
+        31.0
+    );
+    // A drift estimate is not where it came down.
+    let drifting = json!({"area": {"source": "predicted_drift", "estimate": {"lat_deg": 31.0, "lon_deg": -102.0}}});
+    assert!(trace_json(Some(&drifting))["actual"].is_null());
+    clear_trace();
+}

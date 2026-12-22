@@ -1291,6 +1291,7 @@
         "weather_label": "Station weather (example)"
       },
       "label": "Live FlightForge flight: 7.50 kg, 700 psig, 15.0 °C",
+      "mode": "pad",
       "result": {
         "apogee_m": 3050.0,
         "burn": {
@@ -1324,6 +1325,12 @@
       "state": "finished",
       "used_for_burn": true
     },
+    "limits": {
+      "cores": 1,
+      "cpu": 3,
+      "nice": 19
+    },
+    "mode": "pad",
     "pending": false,
     "reason": null,
     "setting": "live_flightforge",
@@ -10041,6 +10048,53 @@
       "lon_deg": -102.02,
       "radius_m": 22.0,
       "source": "Predicted drift (since 4m 00s ago, from last fix 4m 00s ago)"
+    },
+    "landing_trace": {
+      "actual": {
+        "lat_deg": 31.79,
+        "lon_deg": -102.02,
+        "source": "rocket GPS on the ground"
+      },
+      "entries": [
+        {
+          "error_bearing_deg": 233.0,
+          "error_m": 701.0,
+          "label": "Live estimate (measured winds)",
+          "lat_deg": 31.7861,
+          "lon_deg": -102.0262,
+          "source": "in_flight_estimate",
+          "t_ms": 1767225730000
+        },
+        {
+          "error_bearing_deg": 236.0,
+          "error_m": 355.0,
+          "label": "FlightForge (measured inputs)",
+          "lat_deg": 31.7882,
+          "lon_deg": -102.0231,
+          "source": "flightforge",
+          "t_ms": 1767225760000
+        },
+        {
+          "error_bearing_deg": 249.0,
+          "error_m": 213.0,
+          "label": "Live estimate (measured winds)",
+          "lat_deg": 31.7893,
+          "lon_deg": -102.0221,
+          "source": "in_flight_estimate",
+          "t_ms": 1767226120000
+        },
+        {
+          "error_bearing_deg": 0.0,
+          "error_m": 0.0,
+          "label": "After landing (last fix, latest winds)",
+          "lat_deg": 31.79,
+          "lon_deg": -102.02,
+          "source": "post_landing",
+          "t_ms": 1767226500000
+        }
+      ],
+      "label": "SIMULATION",
+      "note": "Each landing estimate as it came; the error is from where the rocket came down (rocket GPS) to the estimate."
     },
     "note": "Distances are from the prediction (or the station) to where the rocket came down; bearings are from north.",
     "preflight": {

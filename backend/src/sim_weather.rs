@@ -51,7 +51,7 @@ pub const BARO_T_INDEX: &str = "ground_baro_temperature_index";
 pub const BARO_MAX_AGE_S: &str = "ground_baro_max_age_s";
 /// What the Simulator puts first (`motor_prediction`): display only.
 pub const RUN_KIND: &str = "run_kind";
-/// The live FlightForge flight on the pad (flightforge_worker::live): advisory only.
+/// The live FlightForge flight (flightforge_worker::live): advisory only.
 pub const LIVE_FLIGHTFORGE: &str = "live_flightforge";
 
 const SOURCES_GROUP: &str = "Weather sources";
@@ -242,7 +242,7 @@ pub const DEFINITIONS: &[Definition] = &[
     },
     Definition {
         id: LIVE_FLIGHTFORGE,
-        label: "Live FlightForge flight on the pad",
+        label: "Live FlightForge flight",
         group: RUN_GROUP,
         kind: Kind::Bool,
         unit: "",
@@ -250,7 +250,7 @@ pub const DEFINITIONS: &[Definition] = &[
         max: 1.0,
         step: 1.0,
         default: DefaultValue::Bool(false),
-        help: "While the vehicle is on the pad (Startup, Idle and the fill, never armed or in flight), FlightForge burns its motor in flight for the measured fill, tank pressure and N2O temperature with the launch-site weather, again whenever they move (newest values, no queue), using one processor core. Its burn then gives the live in-flight prediction its motor. Advisory only: nothing it computes changes a fill target, a setting or a command. Off: FlightForge computes nothing during the fill.",
+        help: "FlightForge flies the rocket again whenever what the station measures moves (newest values, one flight at a time, no queue). On the pad (Startup, Idle, the fill, Armed): the motor burnt in flight for the measured fill, tank pressure and N2O temperature with the launch-site weather; its burn then gives the live in-flight prediction its motor. In flight and after landing: flown again with the measured thrust, burnout and winds, beside the built-in prediction. Paused during Launch and after an abort. FlightForge runs at the lowest priority on one processor core, so the station always comes first. Advisory only: nothing it computes changes a fill target, a setting or a command. Off: FlightForge computes nothing during the fill or the flight.",
     },
 ];
 
@@ -495,7 +495,7 @@ pub(crate) fn run_kind_setting(state: &AppState) -> String {
         .to_string()
 }
 
-/// Whether the live FlightForge flight on the pad is on (off by default).
+/// Whether the live FlightForge flight is on (off by default).
 pub(crate) fn live_flightforge(state: &AppState) -> bool {
     let file = rt(state).inner.lock().unwrap().file.clone();
     value_of(state, &file, LIVE_FLIGHTFORGE)

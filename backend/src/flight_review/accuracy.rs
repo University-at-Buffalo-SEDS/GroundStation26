@@ -70,6 +70,10 @@ pub struct PredictionAccuracy {
     /// The live apogee per in-flight update against the actual apogee.
     pub apogee_convergence: ApogeeConvergence,
     pub landing_plot: LandingPlot,
+    /// Every landing estimate as it came against the actual landing
+    /// (`landing_trace::convergence`, docs/apogee-planner.md); left out when the records hold none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing_convergence: Option<Value>,
     pub motor: Option<MotorAccuracy>,
     pub notes: Vec<String>,
 }
@@ -648,6 +652,7 @@ pub(crate) fn flight(
         z,
         &out.time_zero_label,
     );
+    out.landing_convergence = super::landing_trace::convergence(&records, z);
     let last = |s: &str| rows.iter().rfind(|r| r.stage == s).cloned();
     let in_flight: Vec<StageRow> = rows
         .iter()

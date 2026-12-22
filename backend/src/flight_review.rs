@@ -48,6 +48,7 @@ pub(crate) mod data;
 pub(crate) mod export;
 pub(crate) mod flight;
 pub(crate) mod labels;
+pub(crate) mod landing_trace;
 pub(crate) mod motor;
 pub(crate) mod offline;
 pub(crate) mod oscillation;

@@ -965,7 +965,7 @@ recorded" or "not predicted by this stage") and `landing` (`predicted_lat_deg`,
 `predicted_lon_deg`, `distance_m`, `bearing_deg`, `note`); `apogee_chart` (`title`,
 `unit`, `x_label`, `points` {`t_s`, `value`, `stage`, `label`, `before_launch`},
 `actual` (the reference line, `null`: not recorded), `actual_label`);
-`apogee_convergence` (how the live apogee converged, docs/live-prediction.md "Live
+`landing_convergence` (left out when the records hold none; how the landing estimate converged, docs/live-prediction.md "Landing trace": from the newest post-landing record's `output.landing_trace`, `actual`, `points` {`t_s` from the time zero, `source`, `label`, `lat_deg`, `lon_deg`, `error_m`}, `last_by_source` {source: {`label`, `t_s`, `error_m`}}, `note`); `apogee_convergence` (how the live apogee converged, docs/live-prediction.md "Live
 apogee": `title`, `unit`, `x_label`, `confidence` (0.9), `points` (every in-flight
 update from the records' `apogee_trace` after liftoff, evenly thinned to at most 600,
 the last kept: `seq`, `t_s` (from the data time each update was made from,

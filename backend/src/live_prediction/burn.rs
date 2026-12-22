@@ -214,6 +214,47 @@ impl Mover {
     }
 }
 
+/// What the in-flight predictor flies now, for the live FlightForge flight
+/// in flight and after landing (flightforge_worker::live): its motor, the
+/// measured thrust factor and burnout, the winds measured along the track,
+/// the weather revision, and its own apogee and landing for the comparison.
+#[derive(Clone, Debug)]
+pub(crate) struct Measured {
+    pub motor: flight_predictor::flight::Motor,
+    pub motor_label: String,
+    pub thrust_factor: f64,
+    pub burnout_s: Option<f64>,
+    pub winds: Vec<flight_predictor::winds::WindLayer>,
+    pub weather_rev: u64,
+    pub builtin_apogee_m: Option<f64>,
+    pub builtin_landing: Option<(f64, f64)>,
+}
+
+/// [`Measured`] while the predictor has a flight (None before liftoff's predictor).
+pub(crate) fn measured() -> Option<Measured> {
+    let inner = super::rt().lock().unwrap();
+    let p = inner.predictor.as_ref()?;
+    let (motor, label) = p.motor();
+    let path = inner.path.as_ref();
+    let landing = path.and_then(|v| {
+        v["prediction"]["events"]
+            .as_array()?
+            .iter()
+            .rfind(|e| e["kind"] == "landing")
+            .and_then(|e| Some((e["lat_deg"].as_f64()?, e["lon_deg"].as_f64()?)))
+    });
+    Some(Measured {
+        motor: motor.clone(),
+        motor_label: label.to_owned(),
+        thrust_factor: inner.boost.status().thrust_factor.unwrap_or(1.0),
+        burnout_s: inner.burn_watch.burnout_s(),
+        winds: inner.flight_winds.layers(),
+        weather_rev: inner.weather_rev,
+        builtin_apogee_m: path.and_then(|v| v["apogee"]["apogee_m_agl"].as_f64()),
+        builtin_landing: landing,
+    })
+}
+
 /// Drops the refined motor when its label starts with `prefix` (the live
 /// FlightForge flight no longer fits the measured values): the burn flies
 /// the station's own motor again from the next predictor.

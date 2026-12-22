@@ -437,6 +437,20 @@ flight may have been dropped (the review then says there is no matching history)
 
   Bearings are from north. It is advisory only: map layers and text, never an
   input to recovery firing or any command.
+- **Landing trace (drift over time).** Every 5 s, from launch until the next
+  fill or arming, the station keeps each landing estimate as it comes, with
+  `source`, `label`, `t_ms`, `lat_deg` and `lon_deg`. The sources are:
+  - `in_flight_estimate`: the live estimate from the measured winds;
+  - `flightforge`: the live FlightForge flight with the measured inputs;
+  - `post_landing`: re-run from the last fix with the latest winds.
+
+  An unchanged estimate is kept again only after 60 s; at most 600 entries are
+  kept. Once the rocket's GPS fixes it on the ground, each entry gets
+  `error_m` and `error_bearing_deg` from the actual landing.
+  `recovery.landing_trace` holds {`actual`, `entries`, `note`, `label`}.
+  Every post-landing history record carries it as `output.landing_trace`, so
+  the flight review's `landing_convergence` shows how the estimate converged
+  (docs/apogee-planner.md, prediction accuracy).
 
 ## API
 

@@ -17,7 +17,11 @@
 //! default): during the fill it gets one core while it is the only task.
 pub(crate) mod coupled;
 pub(crate) mod flight_form;
+pub(crate) mod limits;
 pub(crate) mod live;
+pub(crate) mod live_measured;
+#[cfg(test)]
+mod load_bench;
 pub(crate) mod refine;
 mod routes;
 pub(crate) mod rpc;
@@ -290,6 +294,7 @@ fn start_real() -> Result<Worker, String> {
     let mut command = Command::new(&cfg.program);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    limits::apply(&mut command);
     let mut child = command
         .args(&args)
         .stdin(Stdio::piped())
@@ -422,10 +427,14 @@ pub(crate) fn allowance(state: &AppState) -> (u64, Option<&'static str>) {
     if crate::firmware_sim_mode::data_simulated() {
         return (1, None);
     }
-    match state.local_flight_state_snapshot().network() {
+    let n = state.local_flight_state_snapshot().network();
+    // The live flight (its setting on, the only task): one low-priority core
+    // in every phase it runs in (docs/flightforge-worker.md, "Live flight").
+    if live::runs_in(n) && only_live_tasks() && crate::sim_weather::live_flightforge(state) {
+        return (1, None);
+    }
+    match n {
         N::Startup | N::Idle | N::Landed => (1, None),
-        // The live flight on the pad, when it is the only task (docs/flightforge-worker.md).
-        N::Fill if only_live_tasks() && crate::sim_weather::live_flightforge(state) => (1, None),
         N::Fill => (0, Some("The station is filling.")),
         N::Armed | N::Launch => (0, Some("The vehicle is armed for launch.")),
         N::InFlight => (0, Some("The vehicle is in flight.")),
@@ -433,7 +442,7 @@ pub(crate) fn allowance(state: &AppState) -> (u64, Option<&'static str>) {
     }
 }
 
-/// Whether every FlightForge task in progress is a live flight on the pad.
+/// Whether every FlightForge task in progress is a live flight.
 fn only_live_tasks() -> bool {
     let s = lock();
     let live = progress_id(live::ID_PREFIX);

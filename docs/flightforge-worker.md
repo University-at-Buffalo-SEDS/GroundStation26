@@ -41,49 +41,106 @@ when the station's flight state is Startup, Idle or Landed, or its data is
 simulated; no cores, with the reason ("The station is filling.", "The vehicle
 is armed for launch.", "The vehicle is in flight."), otherwise. A refine
 started before a fill therefore waits until the station is idle again. The one
-exception is the live flight on the pad (below): during the fill it gets one
-core while it is the only FlightForge task and its setting is on. Armed,
-Launch, InFlight and Aborted always get none.
+exception is the live flight (below). While its setting is on and it is the
+only FlightForge task, it gets one core in every phase it runs in: Startup,
+Idle, Fill, Armed, InFlight and Landed. Launch and Aborted always get none.
 
-## Live flight on the pad
+## One core, lowest priority
 
-`backend/src/flightforge_worker/live.rs`. The Simulator setting **Live
-FlightForge flight on the pad** (`live_flightforge`, Run group, off by
-default) turns it on. While the flight state is Startup, Idle or Fill, every
-5 s the station reads the measured values: the loaded fill, the tank pressure
-and the N2O temperature (the motor prediction's basis, each with its source),
-the FlightForge motor chosen for the motor provider, and the launch-site
-weather (as New flight's default). When one of them moves (fill 0.05 kg, tank
-pressure 10 psi, temperature 0.5 °C, wind 1 m/s, motor or weather source) and
-no live flight is running, FlightForge flies one (`flight.submit` coupled with
-the motor package and those inputs, the rocket's vehicle and rail). Only one
-flight runs at a time and it always flies the newest values. Values that move
-while it flies start one more flight from the values at its end. Nothing
-queues. A flight that fails waits for the values to move again.
+`backend/src/flightforge_worker/limits.rs`. The worker, and everything it
+starts (OpenRocket's Java), runs at nice 19, the lowest priority. It is held
+to one CPU: the last one the station may use. The station's own threads
+(telemetry ingress, the command path, the WebSocket) keep the other cores and
+win any contest for that one. `system.allow` never offers more than one core
+either. The live flight's view gives `limits` {`cores`, `nice`, `cpu`}.
 
-The finished flight's burn at the pad's pressure (`curves.pad_thrust_n`)
-becomes the live in-flight predictor's motor (`live_prediction::set_refined_motor`,
-labelled "Live FlightForge flight: …"), but only while the values still match
-and the station is still on the pad. The predictor adds the thrust gained with
-altitude itself, so the in-flight curve is not used, which would count it
-twice. When the values move past the last flight's, the station's own motor
-comes back until the next flight ends. Off the pad nothing new flies, and the
-burn keeps the motor it had at arming.
+The responsiveness bench (`flightforge_worker/load_bench.rs`, run by hand
+with `cargo test -p groundstation_backend load_bench -- --ignored
+--nocapture`) holds itself to 4 CPUs, like a Raspberry Pi. It then measures
+three things: ingress (a reader thread's sample reaching an async task),
+timer (an async 1 ms sleep, how late) and broadcast (one value reaching four
+async subscribers, like the WebSocket fan-out). It runs them with no load,
+with 4 busy processes as an uncapped worker would run them, and with the same
+4 processes capped. Measured on the development workstation (2026-12-22),
+p99 / max in ms:
+
+| Load | Ingress | Timer late | Broadcast |
+|---|---|---|---|
+| None | 0.014 / 0.42 | 1.120 / 1.15 | 0.052 / 0.13 |
+| Uncapped (nice 0, any core) | 0.012 / 0.02 | 1.685 / 1.83 | 1.209 / 1.66 |
+| Capped (nice 19, one core) | 0.020 / 0.60 | 1.123 / 2.40 | 0.051 / 0.35 |
+
+The timer's floor near 1 ms is tokio's millisecond timer. Capped, the p99s
+stay at the no-load values. Uncapped, the timer and the broadcast p99s grow
+by about 0.6 ms and 1.2 ms.
+
+## Live flight
+
+`backend/src/flightforge_worker/live.rs` and `live_measured.rs`. The
+Simulator setting **Live FlightForge flight** (`live_flightforge`, Run group,
+off by default) turns it on. Every 5 s the station reads what it measures.
+When something has moved and no live flight is running, FlightForge flies
+one. Only one flight runs at a time and it always flies the newest values.
+Values that move while it flies start one more flight from the values at its
+end. Nothing queues. A flight that fails waits for the values to move again.
+Each flight appears in Simulation progress (kind `live_flight`).
+
+- **On the pad** (Startup, Idle, Fill, Armed; `mode` `pad`). The station
+  reads the loaded fill, the tank pressure and the N2O temperature (the motor
+  prediction's basis, each with its source), the FlightForge motor chosen for
+  the motor provider, and the launch-site weather (as New flight's default).
+  A new flight starts when one of them moves: fill 0.05 kg, tank pressure
+  10 psi, temperature 0.5 °C, wind 1 m/s, or a different motor or weather
+  source. FlightForge flies it with `flight.submit`, coupled with the motor
+  package and those inputs, and the rocket's vehicle and rail.
+  - The finished flight's burn at the pad's pressure (`curves.pad_thrust_n`)
+    becomes the live in-flight predictor's motor
+    (`live_prediction::set_refined_motor`, labelled "Live FlightForge flight:
+    …"), but only while the values still match and the station is still on
+    the pad. The predictor adds the thrust gained with altitude itself, so the
+    in-flight curve is not used; using it would count that gain twice.
+  - When the values move past the last flight's, the station's own motor
+    comes back until the next flight ends. Armed never changes the motor back.
+- **In flight and after landing** (InFlight, Landed; `mode` `in_flight`,
+  `landed`). FlightForge flies the flight again with what the built-in
+  in-flight predictor flies: its motor (FlightForge's pad burn when the pad
+  flight gave it), scaled by the measured thrust factor and cut at the
+  burnout measured from the accelerometer, sent as a `time_s,thrust_n` motor
+  file. The winds measured along the track replace the forecast below the
+  highest measured layer.
+  - A new flight starts when the factor moves 0.01, the burnout is measured,
+    a wind layer changes by 1 m/s, a layer is added, or the weather is
+    re-resolved. After landing the final winds give one more landing estimate.
+  - Its record (`mode` `measured`) carries `comparison`: FlightForge's apogee
+    and landing beside the built-in predictor's, the apogee difference and how
+    far apart the two landings are, each labelled.
+  - FlightForge's API cannot start a flight from a state in the air (there is
+    no position or velocity input), so the flight is flown from the pad with
+    the measured inputs. This is listed under "Not on the station yet".
+- **Paused** during Launch (the launch exchange) and Aborted. No new flight
+  starts and the worker gets no core, so the launch path has the computer to
+  itself. A flight already running waits, and goes on after Launch. The
+  station's fill, Armed and launch logic never read anything from this.
 
 `GET /api/live_prediction` carries `flightforge_live`: `enabled`, `setting`,
-`state` (`off`, `ready`, `running`, `idle` with `reason`), `pending` (the
-values moved since the last flight), `latest` (the newest flight:
-`format` `gs26.flightforge_live_flight`, `id`, `label`, `created_ms`,
-`ended_ms`, `state`, `error`, `inputs` {`motor`, `fill_kg`, `tank_psig`,
-`tank_c`, `sources`, `weather`, `weather_label`}, `result` (the flights
-summary without `track`, plus `burn` {`time_s`, `pad_thrust_n`,
-`flight_thrust_n`}), `used_for_burn`), `flights` (older ones, at most 19),
-`label` `SIMULATION`, `advisory` true. Each flight also appears in Simulation
-progress (kind `live_flight`).
+`state` (`off`, `ready`, `running`, `idle` with `reason`, which also says why
+it is paused), `mode` (`pad`, `in_flight`, `landed`, `paused`), `limits`,
+`pending` (the values moved since the last flight), `latest` and `flights`
+(older ones, at most 19). Each flight record holds:
+- `format` `gs26.flightforge_live_flight`, `mode` (`pad` or `measured`),
+  `id`, `label`, `created_ms`, `ended_ms`, `state`, `error`;
+- `inputs`: on the pad {`motor`, `fill_kg`, `tank_psig`, `tank_c`,
+  `sources`, `weather`, `weather_label`}; measured {`motor_label`,
+  `thrust_factor`, `burnout_s`, `wind_layers`, `weather_rev`};
+- `result`: the flights summary without `track`; on the pad plus `burn`
+  {`time_s`, `pad_thrust_n`, `flight_thrust_n`};
+- `comparison` (measured flights only) and `used_for_burn`.
+
+The view also has `label` `SIMULATION` and `advisory` true.
 
 It is advisory only. It reads telemetry and settings and changes only the
-prediction's motor. It is no input to a fill target, Launch, ABORT,
-deployment, valves or recovery, and it sends no radio traffic.
+prediction's motor (on the pad). It is no input to a fill target, Launch,
+ABORT, deployment, valves or recovery, and it sends no radio traffic.
 
 ## Refine
 
