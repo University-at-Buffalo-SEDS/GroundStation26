@@ -265,10 +265,10 @@
       "sha256": "a95dd70b2b879cd0cb80d56d515afd660b2d89d0e47081d7983099a5cff3c30e"
     },
     {
-      "bytes": 21337,
+      "bytes": 21888,
       "media_type": "application/json",
       "path": "derived/review_inputs.json",
-      "sha256": "4963e0f8b581553edb2d78007fd8cfa1ae6b691b08cc0bb7386d025198e04573"
+      "sha256": "cdef4d8c1aac20500b356a64b1184ce8106d95e9352dcdad5966e11a7ebbb65d"
     }
   ],
   "format": "gsreplay",

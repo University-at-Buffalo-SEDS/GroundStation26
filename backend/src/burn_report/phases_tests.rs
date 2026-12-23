@@ -43,6 +43,7 @@ pub(crate) fn fire_1031_report() -> BurnReport {
         mode: "test_fire".into(),
         simulated: false,
         created_ms: 0,
+        motor_setup: None,
     };
     compute(&inputs, meta).unwrap()
 }

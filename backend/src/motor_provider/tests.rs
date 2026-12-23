@@ -277,6 +277,11 @@ fn no_grain_and_no_default_refuses_instead_of_guessing() {
     assert!(!requests(&cfg).contains("predict_burn"));
 }
 
+/// The motor a prediction uses, for the station mode in force now.
+fn resolve_motor<'a>(offer: &'a Offer, setting: Option<&str>) -> Result<&'a OfferedMotor, String> {
+    resolve_motor_for(offer, setting, Purpose::now()).map(|(m, _)| m)
+}
+
 #[test]
 fn several_motors_need_the_motor_setting_and_a_broken_one_says_why() {
     let cfg = answering("motors", "MotorsMotor");

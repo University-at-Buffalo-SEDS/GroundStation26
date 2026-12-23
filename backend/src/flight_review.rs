@@ -180,6 +180,7 @@ fn archive_report(
     record: &crate::fire_archive::FireRecord,
     curve: Vec<[f64; 2]>,
     t0: i64,
+    purpose: crate::motor_provider::Purpose,
 ) -> BurnReport {
     let rerun = match record.fill_kg {
         Some(fill) => {
@@ -188,7 +189,7 @@ fn archive_report(
                 record.supercharge_psi,
                 record.ambient_c,
             );
-            burn_report::predict_for(fill, tank_c, sc, record.grain.as_deref(), 99_000.0)
+            burn_report::predict_for(fill, tank_c, sc, record.grain.as_deref(), 99_000.0, purpose)
         }
         None => Err("The record has no fill reading for a prediction.".to_owned()),
     };
@@ -292,6 +293,8 @@ pub(crate) struct SourceContext {
     /// The rolling segments the capture was copied from (its manifest's
     /// `source_segments`): the prediction history's `flight_id`s.
     pub segments: Vec<String>,
+    /// The capture's motor setup stamp (`details.motor_setup`), if it has one.
+    pub motor_setup: Option<crate::motor_provider::Setup>,
 }
 
 pub(crate) async fn source_context(root: &std::path::Path, source: &Source) -> SourceContext {
@@ -305,6 +308,7 @@ pub(crate) async fn source_context(root: &std::path::Path, source: &Source) -> S
         out.provenance = manifest.provenance.clone();
         out.simulated = manifest.simulated;
         out.segments = manifest.source_segments.clone();
+        out.motor_setup = crate::motor_provider::stamped(&manifest.details);
         out.plan = manifest
             .details
             .get("apogee_plan")
@@ -400,6 +404,7 @@ pub(crate) async fn load(
                     &record,
                     curve,
                     sources::fire_t0(root, &record),
+                    crate::motor_provider::review_purpose(review.mode.as_deref(), None),
                 ));
             }
         }
@@ -428,6 +433,7 @@ pub(crate) async fn load(
             plan: plan.as_ref(),
             extra_daq: extra_daq.clone(),
             archive,
+            motor_setup: context.motor_setup,
         },
     );
     review.flight = flight::compute(&data, review.provenance.as_deref());
@@ -891,6 +897,7 @@ pub(crate) fn live_review(state: &AppState, now_ms: i64) -> LiveReview {
                 plan: plan.as_ref(),
                 extra_daq: Vec::new(),
                 archive: None,
+                motor_setup: crate::motor_provider::stamped(&capture.details),
             },
         )
         .map(|mut m| {

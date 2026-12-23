@@ -39,6 +39,7 @@
 //! fires on real hardware are real reports.
 use crate::auth::Permission;
 use crate::chamber_source;
+use crate::motor_provider::Purpose;
 use crate::recording_store::{CAPTURE_FILE, EventKind, MANIFEST_FILE, Manifest};
 use crate::state::AppState;
 use crate::tank_source;
@@ -65,6 +66,8 @@ pub(crate) mod phases;
 #[cfg(test)]
 pub(crate) mod phases_tests;
 mod routes;
+#[cfg(test)]
+mod setup_tests;
 mod store;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -204,8 +207,8 @@ pub struct BurnReport {
     /// Why there is no prediction (no fill reading, no grain, FlightForge refused, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predicted_unavailable: Option<String>,
-    /// The motor setup (provider, motor file, grain) stamped into the capture at its start, or configured when
-    /// the report was computed (docs/motor-provider.md).
+    /// The motor setup (provider, motor file, grain) stamped into the capture at its start, or (no stamp) the one
+    /// configured when the report was computed for the recording's purpose (docs/motor-provider.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motor_setup: Option<crate::motor_provider::Setup>,
     /// A thrust load cell was over range (beyond the ADC's full scale) for
@@ -433,14 +436,20 @@ pub struct Predicted {
     pub grain_source: Option<String>,
 }
 
-/// The provider's burn for a fill reading and an ignition tank pressure (saturated N2O), or why there is none.
-pub(crate) fn predict(fill_kg: f64, tank_psig: f64, ambient_pa: f64) -> Result<Predicted, String> {
+/// The provider's burn for a fill reading and an ignition tank pressure (saturated N2O) with the motor for
+/// `purpose` (the recording's), or why there is none.
+pub(crate) fn predict(
+    fill_kg: f64,
+    tank_psig: f64,
+    ambient_pa: f64,
+    purpose: Purpose,
+) -> Result<Predicted, String> {
     use crate::apogee_planner::hybrid;
     if !(tank_psig > 20.0) {
         return Err("No tank pressure at ignition for a prediction.".into());
     }
     let tank_c = hybrid::tsat((tank_psig + 14.696) * hybrid::PSI) - 273.15;
-    predict_for(fill_kg, tank_c, 0.0, None, ambient_pa)
+    predict_for(fill_kg, tank_c, 0.0, None, ambient_pa, purpose)
 }
 
 /// The provider's burn for archived conditions: fill reading, tank temperature, supercharge and the grain the
@@ -452,14 +461,16 @@ pub(crate) fn predict_for(
     supercharge_psig: f64,
     grain: Option<&str>,
     ambient_pa: f64,
+    purpose: Purpose,
 ) -> Result<Predicted, String> {
-    crate::motor_provider::predict(&crate::motor_provider::BurnQuery {
+    let q = crate::motor_provider::BurnQuery {
         fill_kg,
         tank_c,
         supercharge_psig,
         ambient_pa,
         record_grain: grain.map(str::to_owned),
-    })
+    };
+    crate::motor_provider::predict_for_purpose(&q, purpose)
 }
 
 /// 0.1 s bin medians of (t, value) from 0 to `end` s.
@@ -883,10 +894,15 @@ pub(crate) struct Meta {
     pub mode: String,
     pub simulated: bool,
     pub created_ms: i64,
+    /// The capture's motor setup stamp (None: no capture, or one from before stamps).
+    pub motor_setup: Option<crate::motor_provider::Setup>,
 }
 
-/// Computes a report from the merged channels.
-pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String> {
+/// Computes a report from the merged channels; the prediction and `motor_setup` follow the recording's purpose
+/// and stamp (`motor_provider::review_purpose`, `review_setup`), never the station's mode now.
+pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, String> {
+    let stamp = meta.motor_setup.take();
+    let purpose = crate::motor_provider::review_purpose(Some(&meta.mode), stamp.as_ref());
     let resolved;
     let inputs = if inputs.htfp_live.is_empty() {
         inputs
@@ -1159,7 +1175,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
     // The stand's ambient is not measured here: a standard 99 kPa site (the spec's test_ambient_pa).
     let prediction = match tank_at {
         _ if kg50_absent => Err("No fill reading (no 50 kg cell) for a prediction.".to_owned()),
-        Some(p) => predict(thrust.kg50_pre_kg, p, 99_000.0),
+        Some(p) => predict(thrust.kg50_pre_kg, p, 99_000.0, purpose),
         None => Err("No tank pressure at ignition for a prediction.".to_owned()),
     };
     let (predicted, predicted_unavailable) = match prediction {
@@ -1352,7 +1368,7 @@ pub(crate) fn compute(inputs: &Inputs, meta: Meta) -> Result<BurnReport, String>
         channels: channel_records,
         samples_csv,
     }
-    .with_motor_setup(crate::motor_provider::current_setup())
+    .with_motor_setup(crate::motor_provider::review_setup(stamp, purpose))
     .with_comparison())
 }
 

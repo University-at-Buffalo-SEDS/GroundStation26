@@ -553,10 +553,16 @@ pub(super) async fn review_windows(
             "{id}: a bundle's entries are reproducible"
         );
         assert!(bundle == again, "{id}: a bundle is reproducible");
-        assert!(
-            zip_entry(&bundle, crate::flight_review::offline::INPUTS_PATH).is_some(),
-            "{id}: the bundle carries the review inputs"
-        );
+        let inputs = zip_entry(&bundle, crate::flight_review::offline::INPUTS_PATH)
+            .expect("the bundle carries the review inputs");
+        let inputs: Value = serde_json::from_slice(&inputs).unwrap();
+        // No stamp in these captures: the station's setup for the recording's mode.
+        let purpose = if file.contains("test_fire") {
+            "static_fire"
+        } else {
+            "flight"
+        };
+        assert_eq!(inputs["motor_setup"]["purpose"], purpose, "{id}");
         binary_fixture(&format!("replay-bundle/{file}"), &bundle);
         let without = crate::recording_bundle::Options {
             review: Some(false),

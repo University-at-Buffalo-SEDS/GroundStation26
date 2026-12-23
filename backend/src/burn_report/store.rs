@@ -200,16 +200,13 @@ pub(super) fn live_tick(state: &Arc<AppState>, now: i64, compute: Compute) {
             // The capture's provenance holds the sim switches it opened under.
             simulated: provenance_is_simulated(capture.provenance.as_deref()),
             created_ms: now,
+            motor_setup: crate::motor_provider::stamped(&capture.details),
         };
         let state = state.clone();
         let serial = capture.serial;
         let label = capture.label.clone();
-        let setup = crate::motor_provider::stamped(&capture.details);
         tokio::task::spawn_blocking(move || match compute(&inputs, meta) {
-            Ok(mut report) => {
-                if let Some(setup) = setup {
-                    report = report.with_motor_setup(setup);
-                }
+            Ok(report) => {
                 let mut rt = RUNTIME.lock().unwrap();
                 if rt.saved.contains(&serial) {
                     return; // the saved capture's report replaces it
@@ -297,6 +294,7 @@ pub(crate) fn meta_for(manifest: &Manifest, folder_name: &str, now_ms: i64) -> M
         mode: manifest.station_mode.clone(),
         simulated: manifest.simulated || provenance_is_simulated(manifest.provenance.as_deref()),
         created_ms: now_ms,
+        motor_setup: crate::motor_provider::stamped(&manifest.details),
     }
 }
 
@@ -344,9 +342,6 @@ pub(crate) async fn recompute_folder_in(
             return Ok(None);
         }
     };
-    if let Some(setup) = crate::motor_provider::stamped(&manifest.details) {
-        report = report.with_motor_setup(setup);
-    }
     let previous = read_report(folder);
     if previous.as_ref().is_some_and(|p| p.status == Status::Final)
         && report.status == Status::Provisional

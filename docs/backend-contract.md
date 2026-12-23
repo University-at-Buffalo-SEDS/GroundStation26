@@ -68,7 +68,18 @@ Full description: [motor-provider.md](motor-provider.md).
   `motor_file_default`); the report adds `predicted_unavailable` (why there is
   no prediction) and `motor_setup` (the capture's stamp); a prediction made
   with another provider, motor file version or grain than the stamp has the
-  warning flag `motor_setup_mismatch`.
+  warning flag `motor_setup_mismatch`. Every report, a custom-window review's
+  included, takes the stamp and the purpose (the motor the prediction
+  resolves) from the recording: its recorded station mode, else the stamp's
+  `purpose`; without a stamp `motor_setup` is the station's setup for that
+  purpose, and with neither a mode nor a stamp the station's mode now
+  (docs/motor-provider.md, "Stamps and the mismatch flag").
+- Replay bundles: `derived/review_inputs.json` adds `motor_setup` (what a
+  review of the recording stamps: the capture's stamp, else the station's
+  setup at export for the recording's purpose) and `prediction_refusal` (why
+  the station's provider could not predict for that purpose at export; null
+  when it could). The app's offline custom-window review uses both
+  (docs/backend/replay-bundle.md).
 - Live prediction: the motor prediction block adds `provider_burn`
   `{key, predicted, reason, computed_ms, computing}` and `motor_setup`.
 - Captures: `details.motor_setup` holds the setup at the capture's start.

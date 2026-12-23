@@ -8,6 +8,11 @@
 //!   of a plain capture, and the capture's manifest context (label, mode,
 //!   provenance, applied plan and the planner's motor for it). A client
 //!   clips them to the window (`Data::clip`) and runs the same review.
+//! - in it, `motor_setup`: the setup a review of the recording stamps into its
+//!   burn report (the capture's stamp, else the station's setup at export for
+//!   the recording's purpose, `motor_provider::review_setup`), and
+//!   `prediction_refusal`: why the station's motor provider could not predict
+//!   for that purpose at export (null when it could).
 //! The hybrid motor model's data files are private and never go into a bundle
 //! or an export, installed or not (docs/motor-data.md). A burn's predicted
 //! curve therefore comes from the station: offline, the bundle's own review and
@@ -85,6 +90,15 @@ pub(crate) fn document(
         })
         .collect();
     let plan = context.plan.clone();
+    // The recording's purpose, as `load` takes its mode (the data's, else the manifest's).
+    let mode = super::flight::context(data)
+        .0
+        .or_else(|| context.mode.clone());
+    let purpose =
+        crate::motor_provider::review_purpose(mode.as_deref(), context.motor_setup.as_ref());
+    let station = crate::motor_provider::review_setup(None, purpose);
+    let refusal = station.refusal.clone();
+    let setup = context.motor_setup.clone().unwrap_or(station);
     json!({
         "format": FORMAT,
         "version": 1,
@@ -96,6 +110,8 @@ pub(crate) fn document(
         "simulated": context.simulated,
         "plan": plan,
         "planner_prediction": plan.as_ref().and_then(motor::planner_prediction),
+        "motor_setup": setup,
+        "prediction_refusal": refusal,
         "station_software": format!("groundstation_backend {}", env!("CARGO_PKG_VERSION")),
         "types": names(&types),
         "senders": names(&senders),

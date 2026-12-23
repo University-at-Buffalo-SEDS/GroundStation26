@@ -175,6 +175,19 @@ impl Purpose {
     pub fn now() -> Self {
         Self::for_mode(crate::station_mode::local_mode())
     }
+    /// The purpose of a recorded station mode (`test_fire`, `normal`, ...);
+    /// None for an empty or unknown one.
+    pub fn recorded(mode: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(mode.into()))
+            .ok()
+            .map(Self::for_mode)
+    }
+    /// The purpose a `setup.purpose` key names.
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::StaticFire, Self::Flight]
+            .into_iter()
+            .find(|p| p.key() == key)
+    }
     /// Its key in [`DEFAULTS_FILE`] and in `setup.purpose`.
     pub fn key(self) -> &'static str {
         match self {
@@ -456,15 +469,6 @@ pub const MOTOR_FROM_SETTING: &str = "setting";
 pub const MOTOR_FROM_DEFAULT: &str = "station_default";
 pub const MOTOR_FROM_ONLY: &str = "only_motor";
 
-/// The motor a prediction uses, for the station mode in force now
-/// ([`resolve_motor_for`]).
-pub fn resolve_motor<'a>(
-    offer: &'a Offer,
-    setting: Option<&str>,
-) -> Result<&'a OfferedMotor, String> {
-    resolve_motor_for(offer, setting, Purpose::now()).map(|(m, _)| m)
-}
-
 /// The motor a prediction uses and where it came from: the FlightForge
 /// motor setting when it is set (it always wins), else the station's default
 /// for this purpose ([`DEFAULTS_FILE`]), else the only usable motor. A default
@@ -636,10 +640,28 @@ pub fn setup_for_purpose(
     s
 }
 
-/// The setup a prediction would use now (may run FlightForge's describe once
-/// every 30 s).
+/// The setup a prediction would use now, for the station mode in force now
+/// (may run FlightForge's describe once every 30 s). Live work uses it; a
+/// recording's report uses [`review_setup`].
 pub fn current_setup() -> Setup {
     setup_for(&status(), &settings::chosen(), None)
+}
+
+/// The purpose of a recording's burn report: its recorded station mode, else
+/// the purpose in the capture's stamp; a recording with neither (from before
+/// both were kept) gets the station mode in force now.
+pub fn review_purpose(mode: Option<&str>, stamp: Option<&Setup>) -> Purpose {
+    mode.and_then(Purpose::recorded)
+        .or_else(|| stamp?.purpose.as_deref().and_then(Purpose::from_key))
+        .unwrap_or_else(Purpose::now)
+}
+
+/// The setup a recording's burn report carries: the capture's stamp; without
+/// one (a capture from before stamps, a plain recording) the setup the
+/// station uses now for the recording's purpose, so `motor_setup_mismatch`
+/// cannot fire. May run FlightForge's describe once every 30 s.
+pub fn review_setup(stamp: Option<Setup>, purpose: Purpose) -> Setup {
+    stamp.unwrap_or_else(|| setup_for_purpose(&status(), &settings::chosen(), None, purpose))
 }
 
 /// The setup stamped into a capture's details (`motor_setup`), if any.
@@ -713,13 +735,16 @@ fn record_failure(key: &str, why: &str) {
     }
 }
 
-/// The burn for these conditions with the station's provider, motor and
-/// grain, or why there is none. May run FlightForge (bounded by its timeout).
-pub fn predict(q: &BurnQuery) -> Result<Predicted, String> {
-    predict_with(&Config::from_env(), &status(), &settings::chosen(), q, None)
+/// The burn for these conditions with the station's provider, its motor for
+/// `purpose` (a recording's, not the mode in force now) and grain, or why
+/// there is none. May run FlightForge (bounded by its timeout).
+pub fn predict_for_purpose(q: &BurnQuery, purpose: Purpose) -> Result<Predicted, String> {
+    let (cfg, chosen) = (Config::from_env(), settings::chosen());
+    predict_with_purpose(&cfg, &status(), &chosen, q, purpose, None)
 }
 
-/// [`predict`] that stops (and kills a FlightForge run) when `cancel` is set.
+/// The burn for the station mode in force now ([`predict_for_purpose`]),
+/// stopped (and a FlightForge run killed) when `cancel` is set.
 pub fn predict_cancellable(
     q: &BurnQuery,
     cancel: &std::sync::atomic::AtomicBool,
@@ -733,13 +758,25 @@ pub fn predict_cancellable(
     )
 }
 
-/// [`predict`] with an explicit configuration, offer and settings; `cancel`
+/// [`predict_cancellable`] with an explicit configuration, offer and settings; `cancel`
 /// stops a FlightForge run (its process is killed).
 pub fn predict_with(
     cfg: &Config,
     offer: &Offer,
     chosen: &settings::Chosen,
     q: &BurnQuery,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Predicted, String> {
+    predict_with_purpose(cfg, offer, chosen, q, Purpose::now(), cancel)
+}
+
+/// [`predict_with`] with the motor for `purpose`.
+pub fn predict_with_purpose(
+    cfg: &Config,
+    offer: &Offer,
+    chosen: &settings::Chosen,
+    q: &BurnQuery,
+    purpose: Purpose,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Predicted, String> {
     if !(q.fill_kg > 0.1 && q.tank_c.is_finite() && q.ambient_pa > 0.0) {
@@ -752,7 +789,7 @@ pub fn predict_with(
     {
         return Err(why.clone());
     }
-    let motor = resolve_motor(offer, chosen.flightforge_motor.as_deref())?;
+    let (motor, _) = resolve_motor_for(offer, chosen.flightforge_motor.as_deref(), purpose)?;
     let (grain, from) = resolve_grain(motor, q.record_grain.as_deref(), chosen.grain.as_deref())?;
     let key = format!(
         "{}|{}|{}|{grain}|{}",

@@ -1288,7 +1288,7 @@
         "motor_source": null,
         "provider": "built-in",
         "provider_label": "Built-in model",
-        "purpose": "flight",
+        "purpose": "static_fire",
         "refusal": "Motor model unavailable: hybrid_motor.json is missing in /station/data/motor_data. Copy the motor data files into that folder and restart (docs/motor-data.md)."
       },
       "of_ratio": null,

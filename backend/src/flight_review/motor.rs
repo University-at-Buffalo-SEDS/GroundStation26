@@ -217,6 +217,7 @@ pub(crate) fn hybrid_model_prediction(report: &BurnReport) -> Option<Predicted> 
             report.fill_at_ignition_kg?,
             report.tank_psi_at_ignition?,
             99_000.0,
+            crate::motor_provider::review_purpose(Some(&report.mode), report.motor_setup.as_ref()),
         )
         .ok()
     })?;
@@ -308,6 +309,8 @@ pub(crate) struct Context<'a> {
     pub plan: Option<&'a serde_json::Value>,
     pub extra_daq: Vec<(Channel, Sample)>,
     pub archive: Option<serde_json::Value>,
+    /// The capture's motor setup stamp (`SourceContext::motor_setup`).
+    pub motor_setup: Option<crate::motor_provider::Setup>,
 }
 
 /// Builds the motor view; `None` when the data has no motor channels at all.
@@ -334,6 +337,7 @@ pub(crate) fn view(data: &Data, ctx: Context<'_>) -> Option<MotorView> {
             mode: ctx.mode.clone(),
             simulated: ctx.simulated,
             created_ms: ctx.created_ms,
+            motor_setup: ctx.motor_setup,
         },
     );
     let report = match (ctx.saved, computed) {

@@ -1100,6 +1100,7 @@ fn a_burn_in_progress_shows_the_raw_channels_before_its_report() {
             plan: None,
             extra_daq: vec![],
             archive: None,
+            motor_setup: None,
         },
     )
     .unwrap();

@@ -130,6 +130,7 @@ fn report() -> BurnReport {
         mode: "test_fire".into(),
         simulated: false,
         created_ms: 0,
+        motor_setup: None,
     };
     compute(&inputs_with_sd(), meta).unwrap()
 }

@@ -364,7 +364,18 @@ no default, leaves the fire out with the reason instead of fitting it with anoth
   motor_reason, refusal}` (from the last provider check and the saved
   settings; it never runs FlightForge).
 - A burn report carries `motor_setup` (the capture's stamp, or the setup when it was computed) and
-  `predicted_unavailable` (why there is no prediction). When the prediction used another provider,
+  `predicted_unavailable` (why there is no prediction). Saved, live and review reports, a custom window's
+  included, take both from the recording, never from the station now (`motor_provider::review_purpose`,
+  `review_setup`):
+  - the **purpose** (the default motor the prediction resolves, `setup.purpose`) is the one of the
+    recording's station mode (its `GS_STATION_MODE` row, else the capture manifest's `station_mode`;
+    a saved report's `mode`), else the stamp's `purpose`;
+  - `motor_setup` is the capture's stamp.
+
+  Fallback for recordings from before stamps or recorded modes: no stamp gives the setup the station
+  uses now for the recording's purpose (so `motor_setup_mismatch` cannot fire); neither a recorded mode
+  nor a stamp with a purpose gives the station mode in force now (the behaviour before).
+- When the prediction used another provider,
   motor file, motor file version or grain than the stamp, the report has the warning flag
   `motor_setup_mismatch` with both values, e.g. "The prediction does not use the motor setup of the
   capture: grain star at the capture, round for the prediction."

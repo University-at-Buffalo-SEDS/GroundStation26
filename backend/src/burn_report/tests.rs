@@ -754,6 +754,20 @@ fn saved_flight_captures_queue_a_report_in_every_mode() {
 
 /// The 2026-11-16 fire as a report computed from the committed window (valve open at t = 0).
 pub(crate) fn real_fire_report() -> BurnReport {
+    let meta = Meta {
+        id: "fire".into(),
+        capture_id: None,
+        capture_label: "fire".into(),
+        mode: "test_fire".into(),
+        simulated: false,
+        created_ms: 0,
+        motor_setup: None,
+    };
+    compute(&real_fire_inputs(), meta).unwrap()
+}
+
+/// The committed window of the 2026-11-16 fire as report inputs.
+pub(crate) fn real_fire_inputs() -> Inputs {
     let t0 = 1_800_000_000_000i64;
     let mut inputs = Inputs {
         valve_open_ms: vec![t0],
@@ -768,15 +782,7 @@ pub(crate) fn real_fire_report() -> BurnReport {
             inputs.push_gs(t0 + (t * 1000.0).round() as i64, ty, sender, &[Some(v)]);
         }
     }
-    let meta = Meta {
-        id: "fire".into(),
-        capture_id: None,
-        capture_label: "fire".into(),
-        mode: "test_fire".into(),
-        simulated: false,
-        created_ms: 0,
-    };
-    compute(&inputs, meta).unwrap()
+    inputs
 }
 
 #[test]
@@ -851,6 +857,7 @@ fn an_earlier_valve_self_test_opening_is_not_the_ignition() {
         mode: "test_fire".into(),
         simulated: true,
         created_ms: 0,
+        motor_setup: None,
     };
     let r = compute(&inputs, meta).unwrap();
     assert_eq!(r.ignition_ms, t0);
@@ -901,6 +908,7 @@ fn no_burn_means_no_report() {
         mode: "normal".into(),
         simulated: false,
         created_ms: 0,
+        motor_setup: None,
     };
     assert!(compute(&inputs, meta).is_err());
 }
@@ -968,6 +976,7 @@ fn over_range_thrust_samples_are_bridged_or_reported_never_integrated() {
             mode: "test_fire".into(),
             simulated: false,
             created_ms: 0,
+            motor_setup: None,
         };
         compute(&inputs, meta).unwrap()
     };
@@ -1404,6 +1413,7 @@ async fn an_htfp_chamber_pt_is_the_chamber_source_when_the_daq_has_none() {
         mode: "test_fire".into(),
         simulated: false,
         created_ms: 0,
+        motor_setup: None,
     };
     let report = compute(&inputs, meta).unwrap();
     let source = report.chamber_pressure_source.unwrap();

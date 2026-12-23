@@ -92,7 +92,14 @@ resource:
     their payload), the message log and station flight states, the DAQ
     launch file rows of a plain event capture, and the capture manifest's
     label, mode, provenance, simulated flag, applied plan and the planner's
-    motor for it (`planner_prediction`).
+    motor for it (`planner_prediction`), `motor_setup` (the setup a review
+    of the recording stamps into its burn report: the capture's
+    `details.motor_setup`, else the station's setup at export for the
+    recording's purpose; docs/motor-provider.md) and `prediction_refusal`
+    (why the station's motor provider could not predict for that purpose at
+    export, null when it could). Offline, a custom window's burn report
+    carries that `motor_setup` and, without a model, gives
+    `prediction_refusal` as `predicted_unavailable`.
 
 A bundle never carries the hybrid motor model's files: they are private
 (docs/motor-data.md). Bundles of earlier versions had them under

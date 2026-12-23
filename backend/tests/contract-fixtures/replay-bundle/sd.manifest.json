@@ -277,10 +277,10 @@
       "sha256": "f4fab39ed16e16e6309876181b07f5f9f29a8953e0e98923cca128531efed999"
     },
     {
-      "bytes": 1579,
+      "bytes": 2130,
       "media_type": "application/json",
       "path": "derived/review_inputs.json",
-      "sha256": "060246f7936b637a79c9e443864f32823a5ad4f8cba95bc70fa7658f7e8eaff8"
+      "sha256": "f31f3404e290d1fa92ee93a10aef4281264935815b108095da0a1e48fe094477"
     },
     {
       "bytes": 2909,

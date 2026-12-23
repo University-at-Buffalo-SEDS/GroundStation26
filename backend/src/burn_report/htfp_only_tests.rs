@@ -569,6 +569,7 @@ fn the_motor_review_reads_the_htfp_and_not_the_fed_chamber_rows() {
             mode: "test_fire".into(),
             simulated: false,
             created_ms: 0,
+            motor_setup: None,
         },
     )
     .unwrap();
