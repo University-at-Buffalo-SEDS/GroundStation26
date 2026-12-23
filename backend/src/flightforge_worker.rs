@@ -330,6 +330,7 @@ pub(crate) fn hello(conn: &Connection) -> Result<Hello, String> {
 }
 
 /// Wraps an already connected worker (tests' made-up one).
+#[cfg(test)]
 pub(crate) fn connected(conn: Arc<Connection>) -> Result<Worker, String> {
     let hello = hello(&conn)?;
     Ok(Worker {
