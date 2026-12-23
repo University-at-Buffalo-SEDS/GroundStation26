@@ -57,6 +57,12 @@ the existing launch gate keeps refusing Launch (in HITL, Launch is refused
 during the hold by the existing "a GSE sequence is running" rule). Nothing
 records the Armed milestone while a test runs, in any state.
 
+In HITL, after a Launch and until Reset all boards completes, Start fill and
+dump test and Open Dump and Vent are on the HITL valve warning list
+(`hitl_launch_reset.commands`, to-do 697): the app shows the notice and, after
+the press, its alert. A warning only: the press is admitted and sent exactly
+as without it ([station-modes.md](station-modes.md)).
+
 ## Other sequences while a test runs
 
 While a test is in any non-final state (Closing, Starting fill, Filling,

@@ -744,7 +744,8 @@ Frontend expectations:
   completes; it survives a station restart (`backend/data/hitl-launch-not-reset.json`,
   `GS_HITL_LAUNCH_WATCH_STATE`). The boards may still be in the launch state. The app
   shows `message` while it is present and again, as an alert, when one of `commands`
-  (the manual valves, both directions) is pressed. Presentation only: it never
+  is pressed: the manual valves (both directions) and the fill and dump test's
+  `StartFillDumpTest` and `OpenDumpForTest` (to-do 697; `EndFillDumpTest` is not listed). Presentation only: it never
   enables, refuses, holds or changes a command, and nothing in admission, Launch or
   ABORT reads it (`backend/src/hitl_launch_watch.rs`, to-do 413).
 

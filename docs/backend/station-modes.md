@@ -222,8 +222,9 @@ replaying a flight from its SD card after Launch. The contract is
 
 - HITL valve warning (to-do 413): after the station saw a Launch in HITL and
   until a Reset all boards completes, the action policy carries
-  `hitl_launch_reset` and the app warns at every manual valve press that the
-  boards may still be in the launch state. A warning only: no command is held,
+  `hitl_launch_reset` and the app warns at every manual valve press, and at
+  Start fill and dump test and Open Dump and Vent (to-do 697), that the boards
+  may still be in the launch state. A warning only: no command is held,
   refused or changed ([frontend/api.md](../frontend/api.md), `GET /api/action_policy`).
 
 ## What stays fixed at start

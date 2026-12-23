@@ -20,8 +20,11 @@ use std::sync::{Arc, Mutex};
 /// The warning text the app shows.
 pub const MESSAGE: &str = "A Launch was sent in HITL and Reset all boards has not been used since. The boards may still be in the launch state: a valve press may be ignored or act differently than shown. Use Reset all boards before using the valves.";
 
-/// The manual valve commands the warning is shown for (both directions).
-pub const VALVE_COMMANDS: [&str; 7] = [
+/// The commands the warning is shown for: the manual valves (both
+/// directions) and the fill and dump test's two valve-moving presses (Start,
+/// Open Dump and Vent; to-do 697). Only the notice and the post-press alert
+/// read this list; what each command sends is unchanged.
+pub const VALVE_COMMANDS: [&str; 9] = [
     "Dump",
     "NormallyOpen",
     "Pilot",
@@ -29,6 +32,8 @@ pub const VALVE_COMMANDS: [&str; 7] = [
     "NitrogenClose",
     "Nitrous",
     "NitrousClose",
+    "StartFillDumpTest",
+    "OpenDumpForTest",
 ];
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(200);

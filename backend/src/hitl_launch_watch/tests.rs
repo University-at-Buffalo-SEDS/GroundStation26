@@ -142,3 +142,37 @@ async fn other_modes_never_publish_it() {
     let json = serde_json::to_value(state.action_policy_snapshot()).unwrap();
     assert!(json.get("hitl_launch_reset").is_none());
 }
+
+#[test]
+fn the_fill_and_dump_test_presses_are_warned_too() {
+    // Q11 on job 413 (to-do 697): Start fill and dump test and Open Dump and
+    // Vent move valves, so they get the notice and the post-press alert.
+    use crate::sequences::command_name;
+    use crate::types::TelemetryCommand;
+    for cmd in [
+        TelemetryCommand::StartFillDumpTest,
+        TelemetryCommand::OpenDumpForTest,
+    ] {
+        assert!(VALVE_COMMANDS.contains(&command_name(&cmd)), "{cmd:?}");
+    }
+    // Every listed name is a HITL client command, spelled as the app sends it.
+    let hitl = crate::types::client_command_names(Mode::Hitl);
+    for listed in VALVE_COMMANDS {
+        assert!(hitl.contains(&listed), "{listed}");
+    }
+    // Still only valve presses: ending the test, ABORT and Launch stay off it.
+    for cmd in [
+        "EndFillDumpTest",
+        "Abort",
+        "Launch",
+        "StartFill",
+        "CancelFill",
+    ] {
+        assert!(!VALVE_COMMANDS.contains(&cmd), "{cmd}");
+    }
+    let watch = Watch::default();
+    assert!(watch.observe(true, true, FlightState::Launch, 3));
+    let commands = watch.warning(true).unwrap().commands;
+    assert!(commands.iter().any(|c| c == "StartFillDumpTest"));
+    assert!(commands.iter().any(|c| c == "OpenDumpForTest"));
+}
