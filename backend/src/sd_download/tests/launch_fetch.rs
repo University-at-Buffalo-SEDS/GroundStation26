@@ -267,3 +267,53 @@ async fn a_card_without_the_capture_file_fetches_nothing_and_says_so() {
     running.store(false, Ordering::Relaxed);
     task.await.unwrap();
 }
+
+/// A launch-file job reads Complete only after its file was attached: the
+/// launch fetch waits for the job to leave its active phase and then asks
+/// whether the capture is still owed (the 1-in-5 "nothing owed any more"
+/// flake was Complete published before the attach).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_file_job_is_complete_only_once_its_file_is_attached() {
+    let data = TestDirectory::new();
+    let folder = hitl_capture(&data.0).await;
+    let (gs, daq) = link();
+    let card = Arc::new(MockCard::new(vec![(0, NEW, rows(NEW_MS, NEW_MS + 30_000))]));
+    serve(&daq, card.clone());
+    let (running, task) = pump(gs.clone(), daq);
+    let manager: &'static Manager = Box::leak(Box::new(Manager::default()));
+    let job = start_job(
+        manager,
+        gs.clone(),
+        Board::DaqBoard,
+        DIRECTORIES[0],
+        NEW,
+        data.0.join("sd-downloads"),
+        open_gate(),
+    )
+    .unwrap();
+    // Watch every phase change as closely as the runtime allows; the first
+    // inactive phase seen must already have the capture attached.
+    let phase = loop {
+        let status = manager.get(job.id).unwrap();
+        if !status.phase.is_active() {
+            break status.phase;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(phase, Phase::Complete);
+    assert!(
+        owed_captures(&data.0, START + 600_000).is_empty(),
+        "Complete was visible before the attach"
+    );
+    let manifest = crate::recording_store::read_manifest(&folder).unwrap();
+    assert_eq!(
+        manifest
+            .board_sd
+            .iter()
+            .map(|e| e.file.as_str())
+            .collect::<Vec<_>>(),
+        [NEW]
+    );
+    running.store(false, Ordering::Relaxed);
+    task.await.unwrap();
+}

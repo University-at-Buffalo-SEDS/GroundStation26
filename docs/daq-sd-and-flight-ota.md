@@ -61,7 +61,11 @@ its rows do not cover the window or the download did not finish) or
 `none_matching` ("No DAQ launch file for this launch", naming the files the card
 lists). While a capture is still owed, the station lists the card again every
 60 s, at most 5 rounds within an hour. `GET /api/sd_download` shows the last
-state as `launch_fetch`.
+state as `launch_fetch`. A download job shows `complete` only after its file
+was offered to its capture, so the round that fetched it records `attached`
+at once (until to-do 700 a round could see `complete` a moment before the
+attach and record `not_attached`, then list the card again; on the last round
+that wrong verdict stayed).
 
 At the 2026-12-13 16:22 fire the DAQ (d4ac670) listed only the first file of
 each folder, so the station saw only the refused 13:53 launch's file and

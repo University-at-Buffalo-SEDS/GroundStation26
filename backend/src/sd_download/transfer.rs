@@ -166,14 +166,11 @@ pub(super) async fn transfer(
     tokio::fs::rename(&part_path, &final_path)
         .await
         .map_err(|e| format!("cannot finalize download: {e}"))?;
-    manager.update(req.id, |s| {
-        s.phase = Phase::Complete;
-        s.bytes_done = have;
-        s.total_bytes = have;
-        s.message = "downloaded and SHA-256 verified; ready to import".into();
-    });
     // A board launch file follows its GS launch capture; an ordinary file can
-    // supply the lead-up of one already attached.
+    // supply the lead-up of one already attached. This runs before the job
+    // reads Complete: the launch fetch waits for the job to leave its active
+    // phase and then checks whether the capture is still owed, so a Complete
+    // published before the attach made it report an attached file as missing.
     if req.attach
         && let Some(data_root) = req.root.parent().map(FsPath::to_path_buf)
     {
@@ -190,6 +187,12 @@ pub(super) async fn transfer(
         })
         .await;
     }
+    manager.update(req.id, |s| {
+        s.phase = Phase::Complete;
+        s.bytes_done = have;
+        s.total_bytes = have;
+        s.message = "downloaded and SHA-256 verified; ready to import".into();
+    });
     Ok(())
 }
 pub(super) static LAUNCH_FETCH: AtomicBool = AtomicBool::new(false);
