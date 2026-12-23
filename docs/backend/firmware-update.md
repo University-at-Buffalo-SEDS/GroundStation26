@@ -247,11 +247,11 @@ resumes (`resumed at byte N`). Cancel (`/api/firmware/updates/{id}/cancel`)
 and Abort send ABORT, which discards the Pico's copy.
 
 **Install** (`POST /api/firmware/targets/PICOFI/install`): STATUS first; with
-nothing staged it is refused and INSTALL is never sent. Then every connected
-Valve and Actuator Board is asked to hold its link-loss abort
-([link-hold.md](link-hold.md)); INSTALL goes only once every one holds,
-otherwise Install is refused with the board's reason and the holds already
-given are cancelled. INSTALL is sent once
+nothing staged it is refused and INSTALL is never sent. Then every Valve and
+Actuator Board in the topology must confirm by its own state that it is at rest
+(the link hold, [link-hold.md](link-hold.md)); INSTALL goes only once every one
+holds, read twice 200 ms apart, otherwise Install is refused with the board's
+reason and the other holds are cancelled. INSTALL is sent once
 (never resent: a lost reply can mean the Pico is already restarting). The job
 ends `prepared_reboot_unverified`: the Pico restarts about 0.5 s after the
 reply, the bootloader swaps the firmware (estimated 20 to 60 s, not measured)

@@ -28,7 +28,7 @@ pub(crate) fn fake_boards(
     let present: Vec<Board> = boards.iter().map(|(b, _)| *b).collect();
     let holder = Holder::new(
         key,
-        Arc::new(move || present.clone()),
+        Arc::new(move || Ok(present.clone())),
         Arc::new(move |board, code| {
             log.lock().unwrap().push((board, code));
             let behaviour = boards.iter().find(|(b, _)| *b == board).map(|(_, f)| *f);
@@ -82,7 +82,7 @@ async fn every_connected_board_answers_held() {
 }
 
 #[tokio::test]
-async fn a_refusal_refuses_with_the_boards_reason_and_cancels_the_rest() {
+async fn a_refusal_refuses_with_the_boards_reason_and_cancels_only_the_others() {
     let key = fresh_key();
     let (holder, sent) = fake_boards(
         key,
@@ -102,11 +102,13 @@ async fn a_refusal_refuses_with_the_boards_reason_and_cancels_the_rest() {
             (Board::ValveBoard, HOLD),
             (Board::ActuatorBoard, HOLD),
             (Board::ValveBoard, CANCEL),
-            (Board::ActuatorBoard, CANCEL),
         ]
     );
+    // The refusing board gets no cancel; its reason stays shown.
     let snapshot = snapshot_key(key);
     assert!(snapshot.iter().all(|h| !h.active));
+    let ab = snapshot.iter().find(|h| h.board == "AB").unwrap();
+    assert_eq!((ab.state, ab.code), ("refused", 18));
 }
 
 #[tokio::test]
@@ -139,6 +141,11 @@ async fn silence_refuses_after_the_answer_time_and_cancels() {
     assert!(started.elapsed() >= ANSWER);
     assert!(err.contains("Actuator Board did not answer"), "{err}");
     assert_eq!(sent.lock().unwrap().len(), 4, "two holds, then two cancels");
+    assert!(
+        sent.lock()
+            .unwrap()
+            .contains(&(Board::ActuatorBoard, CANCEL))
+    );
 }
 
 #[tokio::test]
@@ -201,4 +208,63 @@ async fn hold_reports_are_taken_out_of_the_umbilical_stream() {
     assert!(!observe_packet(&state, &packet("VB", [0, 1])));
     assert!(!observe_packet(&state, &packet("AB", [9, 0])));
     assert_eq!(snapshot(&state).len(), 1);
+}
+
+#[tokio::test]
+async fn an_end_right_before_install_is_caught_by_the_second_read() {
+    let key = fresh_key();
+    let (holder, _) = fake_boards(key, vec![(Board::ValveBoard, Fake::Answers(HELD))]);
+    let held = holder.hold().await.unwrap();
+    assert!(holder.confirm(&held).await.is_ok());
+    // An end (here: a link gap) that arrives within the 200 ms refuses.
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        observe(key, Board::ValveBoard, 2);
+    });
+    let err = holder.confirm(&held).await.unwrap_err();
+    assert!(err.contains("ended: the station link returned"), "{err}");
+    assert!(Holder::none().confirm(&[]).await.is_ok());
+}
+
+#[test]
+fn every_board_in_the_topology_is_asked_and_a_silent_one_refuses() {
+    use Board::{ActuatorBoard as AB, ValveBoard as VB};
+    let all = |_| true;
+    assert_eq!(known_boards(all, all, |_| Some(1)).unwrap(), vec![VB, AB]);
+    // Not in the topology: not asked.
+    assert_eq!(known_boards(|b| b == VB, all, |_| None).unwrap(), vec![VB]);
+    let err = known_boards(all, |b| b == VB, |_| Some(31_400)).unwrap_err();
+    assert!(
+        err.starts_with("the Actuator Board is in the station's topology but not heard for 31 s"),
+        "{err}"
+    );
+    let err = known_boards(all, |b| b == AB, |_| None).unwrap_err();
+    assert!(
+        err.contains("Valve Board is in the station's topology but has not been heard"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_board_list_refusal_sends_nothing() {
+    let sent = Arc::new(Mutex::new(0));
+    let log = sent.clone();
+    let holder = Holder::new(
+        fresh_key(),
+        Arc::new(|| {
+            Err("the Valve Board is in the station's topology but not heard for 40 s".into())
+        }),
+        Arc::new(move |_, _| {
+            *log.lock().unwrap() += 1;
+            Ok(())
+        }),
+    );
+    assert!(
+        holder
+            .hold()
+            .await
+            .unwrap_err()
+            .contains("not heard for 40 s")
+    );
+    assert_eq!(*sent.lock().unwrap(), 0);
 }

@@ -547,6 +547,33 @@ async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
     assert_eq!(installs(), 0);
     assert!(sent.lock().unwrap().contains(&(VB, CANCEL)));
 
+    // A hold that ends right before INSTALL (within the 200 ms re-read) refuses.
+    let k = key();
+    let ends = crate::link_hold::Holder::new(
+        k,
+        Arc::new(|| Ok(vec![VB])),
+        Arc::new(move |board, code| {
+            crate::link_hold::observe(k, board, if code == HOLD { HELD } else { 0 });
+            if code == HOLD {
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    crate::link_hold::observe(k, board, 4);
+                });
+            }
+            Ok(())
+        }),
+    );
+    let done = install_holding(port.clone(), open_gate(), ends)
+        .await
+        .unwrap();
+    assert_eq!(done.phase, FirmwareUpdatePhase::Refused);
+    assert!(
+        done.message.contains("no longer holds") && done.message.contains("left rest"),
+        "{}",
+        done.message
+    );
+    assert_eq!(installs(), 0);
+
     // A board that does not answer refuses too.
     let (holds, _) = fake_boards(key(), vec![(VB, Fake::Answers(HELD)), (AB, Fake::Silent)]);
     let done = install_holding(port.clone(), open_gate(), holds)
@@ -569,7 +596,7 @@ async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
     let seen = order.clone();
     let watched = crate::link_hold::Holder::new(
         k,
-        Arc::new(move || vec![VB, AB]),
+        Arc::new(move || Ok(vec![VB, AB])),
         Arc::new(move |board, code| {
             let installed = fake
                 .lock()
@@ -610,7 +637,7 @@ async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
         done.notes
     );
     assert!(
-        done.message.contains("hold their link-loss abort"),
+        done.message.contains("confirmed it is at rest"),
         "{}",
         done.message
     );

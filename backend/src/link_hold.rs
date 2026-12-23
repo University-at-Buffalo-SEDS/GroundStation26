@@ -2,20 +2,23 @@
 //!
 //! Before the station takes the fill link down on purpose (today: a Pico-Fi
 //! Install, which restarts the bridge for an estimated 20 to 60 s), it asks
-//! every connected board that has a link-loss abort (Valve Board, Actuator
-//! Board) to hold that abort. The request is one byte in the board's existing
-//! command message: `VALVE_COMMAND` / `ACTUATOR_COMMAND` 18 holds, 19
-//! cancels. The board alone decides: it accepts only at rest by its own state
-//! (Startup or Idle, no Abort, no Launch or sequence, outputs in their rest
-//! positions) and answers with `UMBILICAL_STATUS` `[18, code]`. The hold is
-//! never stored; it ends when the station link returns, after 20 minutes,
-//! on any reset, when the board leaves rest, or when the station cancels it.
-//! ABORT, the Valve Board's continuity abort and overpressure are never held.
+//! every Valve and Actuator Board in its topology (the boards with a link-loss
+//! abort) to confirm that it is at rest and hold that abort. The request is
+//! one byte in the board's existing command message: `VALVE_COMMAND` /
+//! `ACTUATOR_COMMAND` 18 holds, 19 cancels. The board alone decides: it
+//! accepts only at rest by its own state (Startup or Idle, no Abort, no Launch
+//! or sequence, nothing queued, outputs in their rest positions) and answers
+//! with `UMBILICAL_STATUS` `[18, code]`.
+//!
+//! What it really is: at rest the boards do not trip on a link loss anyway, so
+//! the hold changes no board rule or output. It is each board's own "I am at
+//! rest" confirmation, which Install requires, plus a defined end and its
+//! reports. It is never stored; it ends when the station link returns, after
+//! 20 minutes, on any reset, when the board leaves rest, or on cancel.
 //!
 //! The station sends the request once per board (SEDSnet delivers it), waits
-//! for every answer and lets the restart go only when every connected board
-//! holds; otherwise it cancels the holds it got and refuses with the board's
-//! reason.
+//! for every answer and lets the restart go only when every board holds;
+//! otherwise it cancels the holds it got and refuses with the board's reason.
 use crate::state::AppState;
 use crate::types::Board;
 use serde::Serialize;
@@ -42,6 +45,9 @@ pub(crate) const HELD: u8 = 1;
 const ANSWER: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const ANSWER: Duration = Duration::from_millis(500);
+/// Right before INSTALL the holds are read twice, this far apart, so an end
+/// already on its way (the board left rest, a link gap) gets in first.
+const CONFIRM: Duration = Duration::from_millis(200);
 
 /// Operator text for a board's hold report code.
 pub(crate) fn describe(code: u8) -> &'static str {
@@ -181,7 +187,35 @@ pub(crate) fn snapshot(state: &AppState) -> Vec<BoardHold> {
     snapshot_key(key(state))
 }
 
-type Boards = Arc<dyn Fn() -> Vec<Board> + Send + Sync>;
+type Boards = Arc<dyn Fn() -> Result<Vec<Board>, String> + Send + Sync>;
+/// The boards to ask: every Valve and Actuator Board the station knows in its
+/// topology. One that is known but not heard recently refuses the hold, with
+/// how long it has been silent.
+fn known_boards(
+    known: impl Fn(Board) -> bool,
+    recent: impl Fn(Board) -> bool,
+    age_ms: impl Fn(Board) -> Option<u64>,
+) -> Result<Vec<Board>, String> {
+    let mut boards = Vec::new();
+    for board in BOARDS.into_iter().filter(|board| known(*board)) {
+        if !recent(board) {
+            return Err(match age_ms(board) {
+                Some(age) => format!(
+                    "the {} is in the station's topology but not heard for {} s; every Valve and Actuator Board must answer the link hold",
+                    board.as_str(),
+                    age / 1000
+                ),
+                None => format!(
+                    "the {} is in the station's topology but has not been heard; every Valve and Actuator Board must answer the link hold",
+                    board.as_str()
+                ),
+            });
+        }
+        boards.push(board);
+    }
+    Ok(boards)
+}
+
 type Sender = Arc<dyn Fn(Board, u8) -> Result<(), String> + Send + Sync>;
 
 /// Who to hold and how to reach them.
@@ -195,28 +229,37 @@ pub(crate) struct Holder {
 impl Holder {
     /// No board to hold (tests of other parts, no hardware router).
     pub(crate) fn none() -> Self {
-        Self::new(0, Arc::new(Vec::new), Arc::new(|_, _| Ok(())))
+        Self::new(0, Arc::new(|| Ok(Vec::new())), Arc::new(|_, _| Ok(())))
     }
 
     pub(crate) fn new(key: usize, boards: Boards, send: Sender) -> Self {
         Self { key, boards, send }
     }
 
-    /// The connected Valve and Actuator Boards on this station's hardware
-    /// router. The RRLS and a station without the router hold nothing.
+    /// Every Valve and Actuator Board in this station's topology; each must
+    /// have been heard within `BOARD_SEEN_TIMEOUT_MS`. The RRLS and a station
+    /// without the hardware router hold nothing.
     pub(crate) fn for_state(state: Arc<AppState>) -> Self {
         let key = key(&state);
         let seen = state.clone();
         let boards: Boards = Arc::new(move || {
-            if crate::rrls::is_rrls() || seen.topology_router.get().is_none() {
-                return Vec::new();
+            if crate::rrls::is_rrls() {
+                return Ok(Vec::new());
             }
-            BOARDS
-                .into_iter()
-                .filter(|board| {
-                    seen.operational_board_recent(*board, crate::state::BOARD_SEEN_TIMEOUT_MS)
-                })
-                .collect()
+            let Some(router) = seen.topology_router.get() else {
+                return Ok(Vec::new());
+            };
+            known_boards(
+                |board| router.resolve_hostname(board.sender_id()).is_some(),
+                |board| seen.operational_board_recent(board, crate::state::BOARD_SEEN_TIMEOUT_MS),
+                |board| {
+                    seen.board_status_snapshot(now_ms())
+                        .boards
+                        .iter()
+                        .find(|status| status.board == board)
+                        .and_then(|status| status.age_ms)
+                },
+            )
         });
         let send: Sender = Arc::new(move |board, code| {
             let router = state
@@ -246,7 +289,7 @@ impl Holder {
     /// Ok with the boards that hold (possibly none); Err with the reason,
     /// after cancelling the holds already asked for.
     pub(crate) async fn hold(&self) -> Result<Vec<Board>, String> {
-        let boards = (self.boards)();
+        let boards = (self.boards)()?;
         let asked_at = Instant::now();
         let mut asked = Vec::new();
         for board in &boards {
@@ -266,7 +309,7 @@ impl Holder {
                 match self.latest(*board).filter(|e| e.at >= asked_at) {
                     Some(entry) if entry.code == HELD => {}
                     Some(entry) => {
-                        self.cancel(&boards);
+                        self.cancel_open(&boards, asked_at);
                         return Err(format!(
                             "the {} did not hold its link-loss abort ({})",
                             board.as_str(),
@@ -280,7 +323,7 @@ impl Holder {
                 return Ok(boards);
             };
             if Instant::now() >= deadline {
-                self.cancel(&boards);
+                self.cancel_open(&boards, asked_at);
                 return Err(format!(
                     "the {} did not answer the link hold within {} s",
                     board.as_str(),
@@ -304,6 +347,33 @@ impl Holder {
             }
         }
         Ok(())
+    }
+
+    /// Right before INSTALL: every hold is still reported, and again
+    /// `CONFIRM` later.
+    pub(crate) async fn confirm(&self, boards: &[Board]) -> Result<(), String> {
+        self.still_held(boards)?;
+        if boards.is_empty() {
+            return Ok(());
+        }
+        tokio::time::sleep(CONFIRM).await;
+        self.still_held(boards)
+    }
+
+    /// After a refusal or silence: cancels the boards that hold or did not
+    /// answer, never the one that refused (its reason stays shown, and it
+    /// gets no second packet).
+    fn cancel_open(&self, boards: &[Board], asked_at: Instant) {
+        let open: Vec<Board> = boards
+            .iter()
+            .copied()
+            .filter(|board| {
+                self.latest(*board)
+                    .filter(|entry| entry.at >= asked_at)
+                    .is_none_or(|entry| entry.code == HELD)
+            })
+            .collect();
+        self.cancel(&open);
     }
 
     /// Ends the holds now (best effort: a board also ends it by itself).

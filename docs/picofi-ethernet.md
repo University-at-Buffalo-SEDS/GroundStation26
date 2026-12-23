@@ -123,7 +123,7 @@ The station can update the Pico-Fi itself over this link, in both modes
 upload a signed `.pfw` with `POST /api/firmware/flash/PICOFI`, then press
 Install (`POST /api/firmware/targets/PICOFI/install`). Both are refused
 whenever board OTA is. The link is down while the Pico swaps its firmware;
-before it goes, the Valve and Actuator Boards must each hold their link-loss
-abort ([link-hold.md](backend/link-hold.md)).
+before it goes, the Valve and Actuator Boards must each confirm they are at
+rest ([link-hold.md](backend/link-hold.md)).
 See [firmware-update.md](backend/firmware-update.md#pico-fi-bridge-updates).
 

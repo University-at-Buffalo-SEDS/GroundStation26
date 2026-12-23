@@ -15,9 +15,9 @@
 //! data, which the socket worker always sends before an update frame.
 //!
 //! Install takes the bridge, and every board behind it, away from the station.
-//! Right before INSTALL the connected Valve and Actuator Boards are asked to
-//! hold their link-loss abort (`crate::link_hold`); INSTALL goes only once
-//! every one of them holds.
+//! Right before INSTALL every Valve and Actuator Board in the topology must
+//! confirm by its own state that it is at rest (the link hold,
+//! `crate::link_hold`); INSTALL goes only once every one of them holds.
 use super::{
     FirmwareUpdatePhase, FirmwareUpdateStatus, MANAGER, OtaGate, TransferLease, gate, now_ms,
     run_owned_transfer,
@@ -628,7 +628,7 @@ pub(crate) async fn install_holding(
 }
 
 /// What an Install does to the link, for the job message.
-pub const INSTALL_NOTICE: &str = "The Pico-Fi restarts in about 0.5 s and the bootloader swaps the firmware (estimated 20 to 60 s, not measured); the bridge link and every board behind it are away from the station until the new firmware reconnects. The Valve and Actuator Boards hold their link-loss abort until the link returns, for at most 20 minutes. The new firmware runs on trial and confirms itself once it has booted and is responsive; otherwise the bootloader rolls back.";
+pub const INSTALL_NOTICE: &str = "The Pico-Fi restarts in about 0.5 s and the bootloader swaps the firmware (estimated 20 to 60 s, not measured); the bridge link and every board behind it are away from the station until the new firmware reconnects. Every Valve and Actuator Board confirmed it is at rest (where it does not trip on a link loss) and holds that confirmation until the link returns, for at most 20 minutes. The new firmware runs on trial and confirms itself once it has booted and is responsive; otherwise the bootloader rolls back.";
 
 async fn run_install(job: &PicoJob, holds: &LinkHold) {
     let id = job.id;
@@ -685,10 +685,10 @@ async fn install_inner(job: &PicoJob, holds: &LinkHold) -> Result<String, Stop> 
         .await
         .map_err(|reason| Stop::Refused(format!("install refused: {reason}")))?;
     MANAGER.amend(job.id, |s| s.notes.extend(holds.notes(&held)));
-    // The gate and the holds once more, right before the restart.
-    let last = match gate_refusal(&job.gate).await {
-        Some(reason) => Err(reason),
-        None => holds.still_held(&held),
+    // The holds twice 200 ms apart, then the gate, right before the restart.
+    let last = match holds.confirm(&held).await {
+        Err(reason) => Err(reason),
+        Ok(()) => gate_refusal(&job.gate).await.map_or(Ok(()), Err),
     };
     if let Err(reason) = last {
         holds.cancel(&held);

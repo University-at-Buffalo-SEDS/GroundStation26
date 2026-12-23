@@ -681,9 +681,10 @@ The Pico-Fi bridge is a target of the same routes
   `202` with a job that ends `staged` (nothing restarts). The same bundle again resumes where the Pico stopped. 400
   for a file that is not a Pico-Fi bundle, 503 when the Pico is not on the link.
 - `POST /api/firmware/targets/PICOFI/install`: restarts the Pico into the staged update. Returns the job: `200` with
-  `prepared_reboot_unverified`, `409` refused (gate, nothing staged, a Valve or Actuator Board did not hold its
-  link-loss abort, the Pico refused), `502` no reply. The fill link is down while the Pico swaps (estimated 20 to
-  60 s); the boards hold their link-loss abort until it returns, at most 20 minutes. The job's `notes` list the holds.
+  `prepared_reboot_unverified`, `409` refused (gate, nothing staged, a Valve or Actuator Board in the topology did
+  not confirm it is at rest or is not heard, the Pico refused), `502` no reply. The fill link is down while the Pico
+  swaps (estimated 20 to 60 s); the boards' at-rest holds end when it returns, at most after 20 minutes. The job's
+  `notes` list the holds.
 - `POST /api/firmware/targets/PICOFI/abort`: discards the upload or the staged update (cancels a running Pico-Fi
   upload); `POST /api/firmware/targets/PICOFI/confirm`: confirms a firmware on trial. Both answer
   `{board, picofi}`. For any other board these three routes answer 400.

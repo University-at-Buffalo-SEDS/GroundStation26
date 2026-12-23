@@ -8,17 +8,20 @@ Rylan (December 2026): "add a mode so the boards downstream know about the
 connection drop and put a temporary hold on the connection abort until it
 reconnects or 20 minutes go by then it should rearm connection abort".
 
-## Why
+## What it is
 
 A Pico-Fi Install restarts the bridge (estimated 20 to 60 s), and with it the
 link to every board behind the gateway. The Valve and Actuator Boards have a
 link-loss abort; the other boards only flag the loss (FC) or turn a test output
-off (DAQ DAC lease). With today's board rules a board at rest in Startup or
-Idle does not trip on a link loss, so at rest the hold changes no output. What
-it adds is that each board confirms, by its own state, that it is at rest
-before the station restarts the bridge, and a defined end: the station's
-OTA gate cannot see, for example, a manual fill at Idle, but the boards refuse
-the hold then.
+off (DAQ DAC lease).
+
+With today's board rules a board at rest in Startup or Idle does not trip on a
+link loss, and a board accepts the hold only at rest. So the hold changes no
+board rule and no output: it is each board's own "I am at rest" confirmation,
+which the station requires from every board before it restarts the bridge,
+plus a defined end and its reports. The station's OTA gate cannot see, for
+example, a manual fill at Idle or a command still queued on the board; the
+board refuses the hold then.
 
 ## Messages
 
@@ -38,30 +41,44 @@ No schema change: the existing one-byte board command and valve report.
 | 16 | `refused` | Not in Startup or Idle |
 | 17 | `refused` | Abort latched |
 | 18 | `refused` | A valve or output is not in its rest position |
-| 19 | `refused` | A Launch, sequence, test, overpressure window or recovery is under way |
+| 19 | `refused` | A Launch, sequence, test, overpressure window or recovery is under way, or a command is still queued on the board |
 
 These reports are taken out of the valve report stream at ingress (they are no
-valve state and no parse error).
+valve state and no parse error). A HOLD must pass the board's usual command
+stamp check and be newer than the last CANCEL; a stale one gets no answer.
 
 ## Pico-Fi Install
 
 After STATUS (something staged), the OTA gate and the cancel check, the station
-sends the request to every connected Valve and Actuator Board (seen within the
-last 12 s) and waits up to 5 s for every answer. It sends INSTALL only when
-every one holds; then it checks the OTA gate and every hold once more right
-before INSTALL. A refusal, a missing answer or a hold that ended refuses the
-Install (409) with the board's reason, and the station cancels the holds it
-got. With no connected board nothing is sent. If the Pico refuses INSTALL the
+asks every Valve and Actuator Board in its topology. One that is in the
+topology but not heard within the last 12 s refuses the Install before anything
+is sent ("the Valve Board is in the station's topology but not heard for N s").
+It waits up to 5 s for every answer. It sends INSTALL only when every one
+holds; right before INSTALL it reads every hold twice, 200 ms apart (so an end
+already on its way gets in), then checks the OTA gate once more. A refusal, a
+missing answer or a hold that ended refuses the Install (409) with the board's
+reason. The station then cancels the boards that hold or did not answer, never
+the one that refused (its reason stays in `link_hold`, and it gets no second
+packet). With no board in the topology nothing is sent.
+
+A station link gap of 1.5 s or more between the answer and INSTALL ends the
+boards' holds (code 2), so the Install is refused: a flaky link fails safe. If the Pico refuses INSTALL the
 holds are cancelled; if the INSTALL reply is lost (the Pico may already be
 restarting) they stay, and each board ends its own when the link returns.
 
-## What the hold does on a board
+## On a board
 
-While held, the board's link-loss abort does not run. ABORT acts at once; the
-Valve Board's continuity abort, overpressure and thermal protections are never
-held. Any change away from rest ends it. It ends when the link returns (the
-link-loss timers count from the new heartbeat), 20 minutes after it started
-(normal rules at once), on any reset (never stored), or on cancel.
+Nothing changes while held: the board is at rest, where its link-loss abort
+does not trip, and no abort code has a hold gate. ABORT, the Valve Board's
+continuity abort, overpressure and thermal protections work as before. Any
+change away from rest ends the hold (code 4). It ends when the link returns,
+20 minutes after the last heartbeat before the request, on any reset (never
+stored), or on cancel.
+
+The boards' millisecond clock is the 32-bit ThreadX tick (wraps after 49.7
+days of uptime). A hold across the wrap no longer ends by time or link return,
+only by leaving rest, cancel or reset; since the board is at rest, no output
+changes.
 
 ## Status
 
