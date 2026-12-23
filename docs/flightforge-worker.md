@@ -36,14 +36,23 @@ makes. Nothing is relayed from the app to the worker.
 ## When the worker may compute
 
 The station profile computes nothing without `system.allow`. While a
-FlightForge task runs the station sends it every 4 s (valid 10 s): one core
-when the station's flight state is Startup, Idle or Landed, or its data is
-simulated; no cores, with the reason ("The station is filling.", "The vehicle
-is armed for launch.", "The vehicle is in flight."), otherwise. A refine
-started before a fill therefore waits until the station is idle again. The one
-exception is the live flight (below). While its setting is on and it is the
-only FlightForge task, it gets one core in every phase it runs in: Startup,
-Idle, Fill, Armed, InFlight and Landed. Launch and Aborted always get none.
+FlightForge task runs the station sends it every 4 s (valid 10 s).
+
+- **Launch and Aborted: no core for any task**, with the reason ("The vehicle
+  is launching.", "The station is aborted."). This comes first: simulated
+  data, the FlightSim runtime and the live flight do not change it, so a
+  station on real hardware never runs FlightForge during the launch exchange
+  or an abort. A task already running waits.
+- Otherwise one core when the data is simulated, or for the live flight
+  (below) while its setting is on and it is the only FlightForge task: in
+  Startup, Idle, Fill, Armed, InFlight and Landed.
+- Otherwise one core in Startup, Idle and Landed, and none with the reason in
+  Fill ("The station is filling."), Armed ("The vehicle is armed for
+  launch.") and InFlight ("The vehicle is in flight."). A refine started
+  before a fill therefore waits until the station is idle again.
+
+`flightforge_worker::allowance_for` holds the rule; its test covers Launch and
+Aborted with simulated data and the live flight.
 
 ## One core, lowest priority
 

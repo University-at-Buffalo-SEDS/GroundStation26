@@ -1,4 +1,5 @@
 //! The worker's priority and core (a stand-in child process, never FlightForge).
+#[cfg(target_os = "linux")]
 use super::*;
 
 #[cfg(target_os = "linux")]

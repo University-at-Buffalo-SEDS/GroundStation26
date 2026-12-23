@@ -424,22 +424,31 @@ pub(crate) fn status_doc() -> Value {
 
 /// Whether the station lets the worker compute now: (cores, reason when none).
 pub(crate) fn allowance(state: &AppState) -> (u64, Option<&'static str>) {
-    use crate::types::NetworkFlightState as N;
-    if crate::firmware_sim_mode::data_simulated() {
-        return (1, None);
-    }
     let n = state.local_flight_state_snapshot().network();
-    // The live flight (its setting on, the only task): one low-priority core
-    // in every phase it runs in (docs/flightforge-worker.md, "Live flight").
-    if live::runs_in(n) && only_live_tasks() && crate::sim_weather::live_flightforge(state) {
-        return (1, None);
-    }
+    let live_only = only_live_tasks() && crate::sim_weather::live_flightforge(state);
+    allowance_for(n, crate::firmware_sim_mode::data_simulated(), live_only)
+}
+
+/// The decision behind [`allowance`]: Launch and Aborted get no core for any
+/// FlightForge task, whatever the data (simulated data, the FlightSim
+/// runtime, the live flight). Otherwise simulated data gets one core, and
+/// the live flight (its setting on, the only task) one low-priority core in
+/// every phase it runs in (docs/flightforge-worker.md, "Live flight").
+fn allowance_for(
+    n: crate::types::NetworkFlightState,
+    simulated: bool,
+    live_only: bool,
+) -> (u64, Option<&'static str>) {
+    use crate::types::NetworkFlightState as N;
     match n {
+        // First, before any exception below.
+        N::Launch => (0, Some("The vehicle is launching.")),
+        N::Aborted => (0, Some("The station is aborted.")),
+        _ if simulated || (live::runs_in(n) && live_only) => (1, None),
         N::Startup | N::Idle | N::Landed => (1, None),
         N::Fill => (0, Some("The station is filling.")),
-        N::Armed | N::Launch => (0, Some("The vehicle is armed for launch.")),
+        N::Armed => (0, Some("The vehicle is armed for launch.")),
         N::InFlight => (0, Some("The vehicle is in flight.")),
-        N::Aborted => (0, Some("The station is aborted.")),
     }
 }
 

@@ -598,3 +598,35 @@ async fn a_motor_burnt_by_hand_passes_only_the_typed_factors() {
         "nothing is fitted"
     );
 }
+
+#[test]
+fn launch_and_abort_pause_every_task_even_with_simulated_data() {
+    use crate::types::NetworkFlightState as N;
+    // A real-hardware station with the FlightSim runtime on reads as
+    // simulated data; the launch exchange and an abort still get no core,
+    // for the live flight as for any other task.
+    for live_only in [false, true] {
+        for simulated in [false, true] {
+            assert_eq!(super::allowance_for(N::Launch, simulated, live_only).0, 0);
+            assert_eq!(super::allowance_for(N::Aborted, simulated, live_only).0, 0);
+        }
+    }
+    assert_eq!(
+        super::allowance_for(N::Launch, true, true).1,
+        Some("The vehicle is launching.")
+    );
+    // Elsewhere simulated data and the live flight still get their one core.
+    for n in [
+        N::Startup,
+        N::Idle,
+        N::Fill,
+        N::Armed,
+        N::InFlight,
+        N::Landed,
+    ] {
+        assert_eq!(super::allowance_for(n, true, false), (1, None), "{n:?}");
+        assert_eq!(super::allowance_for(n, false, true), (1, None), "{n:?}");
+    }
+    assert_eq!(super::allowance_for(N::Fill, false, false).0, 0);
+    assert_eq!(super::allowance_for(N::Idle, false, false), (1, None));
+}
