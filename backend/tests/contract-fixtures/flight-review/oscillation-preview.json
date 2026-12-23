@@ -39,13 +39,13 @@
         "Notch 20.0 Hz (Q 5)",
         "Low-pass 60.0 Hz"
       ],
-      "gaps": 399,
+      "gaps": 400,
       "key": "kg1000",
       "label": "Thrust load cell (KG1000)",
-      "max_gap_s": 0.055,
+      "max_gap_s": 0.025,
       "notes": [
         "Uneven timestamps: resampled onto a uniform 200.0 Hz grid by linear interpolation (this softens content near 100 Hz).",
-        "399 gap(s) in the samples (longest 0.055 s) are bridged by straight lines.",
+        "400 gap(s) in the samples (longest 0.025 s) are bridged by straight lines.",
         "Samples come from more than one source; stretches filled from telemetry hold no content above their own lower rate.",
         "No peak stands 14 dB above the local median between 3 Hz and 95 Hz."
       ],
@@ -628,13 +628,13 @@
         "Notch 20.0 Hz (Q 5)",
         "Low-pass 60.0 Hz"
       ],
-      "gaps": 399,
+      "gaps": 400,
       "key": "kg50",
       "label": "Fill load cell (KG50)",
-      "max_gap_s": 0.055,
+      "max_gap_s": 0.025,
       "notes": [
         "Uneven timestamps: resampled onto a uniform 200.0 Hz grid by linear interpolation (this softens content near 100 Hz).",
-        "399 gap(s) in the samples (longest 0.055 s) are bridged by straight lines.",
+        "400 gap(s) in the samples (longest 0.025 s) are bridged by straight lines.",
         "Samples come from more than one source; stretches filled from telemetry hold no content above their own lower rate.",
         "No peak stands 14 dB above the local median between 3 Hz and 95 Hz."
       ],
@@ -1266,7 +1266,7 @@
             "label": "SD and network, merged",
             "reason": null,
             "sample_rate_hz": 200.0,
-            "samples": 3399,
+            "samples": 3401,
             "to_s": 20.0
           },
           {
@@ -1303,7 +1303,7 @@
             "label": "SD and network, merged",
             "reason": null,
             "sample_rate_hz": 200.0,
-            "samples": 3399,
+            "samples": 3401,
             "to_s": 20.0
           },
           {

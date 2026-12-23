@@ -483,6 +483,58 @@
       "section": "mission"
     },
     {
+      "affects": "When every user's fill and dump test counts the tank as empty.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:fill_dump_empty_mass_kg",
+      "label": "Empty: mass at or below",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "affects": "When every user's fill and dump test counts the tank as empty.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:fill_dump_empty_pressure_psi",
+      "label": "Empty: tank pressure at or below",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "affects": "When every user's fill and dump test counts the tank as empty.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:fill_dump_empty_hold_s",
+      "label": "Empty: held for",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
+      "affects": "When every user's fill and dump test reports a load-cell fault.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:fill_dump_fault_mass_kg",
+      "label": "Sensor fault: mass below",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "mission"
+    },
+    {
       "affects": "The rocket heading every user's maps and watches show.",
       "confirm": "required",
       "editable": false,

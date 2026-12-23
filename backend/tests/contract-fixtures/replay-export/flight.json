@@ -17474,6 +17474,21 @@
       },
       {
         "class": "Data",
+        "doc": "DAQ SD write statistics v1, every 5 s: raw records lost by cause, dropped scalar rows, refused VB pressure records, write/DMA errors and recoveries, raw backlog and block peaks, syncs done/deferred, longest f_write/f_sync/file open, six-bucket f_write and f_sync latency histograms (<10, 10-25, 25-50, 50-100, 100-250, >=250 ms), last mount ms, uptime ms when logging first became ready (UINT32_MAX never), raw records lost while no card was mounted. DAQ-Board sd_write_stats.h.",
+        "element": {
+          "count": 35,
+          "data_type": "UInt32",
+          "kind": "Static"
+        },
+        "endpoints": [
+          "GROUND_STATION"
+        ],
+        "name": "DAQ_SD_WRITE_STATS",
+        "priority": 0,
+        "reliable": "Off"
+      },
+      {
+        "class": "Data",
         "doc": "One-shot nonzero manual SD reinitialization token; never a retained variable or a format request.",
         "element": {
           "count": 1,
