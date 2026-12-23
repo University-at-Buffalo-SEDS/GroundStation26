@@ -177,6 +177,9 @@ async fn the_options_are_checked_and_each_off_choice_says_why() {
     );
 }
 
+// The serial lock is a std Mutex held for the whole test on purpose: these
+// tests share one process-wide slot and must not overlap.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_target_solves_through_flightforge_and_keeps_the_landing() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -106,7 +106,7 @@ pub(crate) fn thin(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
 /// The time thrust first reaches [`IGNITION_FRACTION`] of its peak.
 pub(crate) fn ignition_s(curve: &[[f64; 2]]) -> Option<f64> {
     let peak = curve.iter().map(|p| p[1]).fold(f64::NAN, f64::max);
-    if !(peak > 0.0) {
+    if peak.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     curve
@@ -122,7 +122,7 @@ fn shift(points: &[[f64; 2]], t0: f64) -> Vec<[f64; 2]> {
 /// Impulse (trapezoid), peak and burn (above the ignition fraction) of a curve.
 pub(crate) fn burn_figures(curve: &[[f64; 2]]) -> Vec<(&'static str, f64)> {
     let peak = curve.iter().map(|p| p[1]).fold(f64::NAN, f64::max);
-    if !(peak > 0.0) {
+    if peak.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return Vec::new();
     }
     let impulse: f64 = curve

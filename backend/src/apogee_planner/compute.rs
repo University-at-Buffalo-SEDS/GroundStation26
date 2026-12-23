@@ -144,14 +144,16 @@ fn prepare_inner(
     let manual_pressure =
         snapshot.provider == "manual" && settings.manual_weather.surface_pressure_hpa.is_some();
     // The pad barometer reads now and here, not at the launch plan's hour and place.
-    if settings.use_station_pressure && !manual_pressure && launch_plan.is_none() {
-        if let Some((pa, age_s)) = station_pa {
-            snapshot.surface_pressure_pa = Some(pa);
-            snapshot.pressure_source = Some(format!(
-                "FC barometer on the pad, {:.1} hPa, {age_s:.0} s old",
-                pa / 100.0
-            ));
-        }
+    if settings.use_station_pressure
+        && !manual_pressure
+        && launch_plan.is_none()
+        && let Some((pa, age_s)) = station_pa
+    {
+        snapshot.surface_pressure_pa = Some(pa);
+        snapshot.pressure_source = Some(format!(
+            "FC barometer on the pad, {:.1} hPa, {age_s:.0} s old",
+            pa / 100.0
+        ));
     }
     let mut cfg = flight::Config::reference();
     let vehicle_source = match &inner.vehicle {

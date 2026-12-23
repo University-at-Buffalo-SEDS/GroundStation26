@@ -243,6 +243,9 @@ fn igt_csv(name: &str) -> Vec<Vec<f64>> {
 /// every 100 ms: the live apogee and its band come out, every update is kept
 /// and recorded, and nothing operational moves: no command, no flight state,
 /// no mode, no fill target.
+// The serial lock is a std Mutex held for the whole test on purpose: these
+// tests share one process-wide slot and must not overlap.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn in_flight_the_live_apogee_comes_from_every_source_and_changes_nothing() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -372,6 +375,9 @@ fn a_prediction_goes_stale_when_no_fresh_data_comes() {
 /// replayed through the station from the pad to after apogee, the status at
 /// moments of the boost and coast, after apogee, and the convergence the
 /// flight review computes from the history it wrote.
+// The serial lock is a std Mutex held for the whole test on purpose: these
+// tests share one process-wide slot and must not overlap.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 #[ignore]
 async fn dump_live_apogee_frames() {

@@ -232,6 +232,9 @@ fn inputs() -> Inputs {
     }
 }
 
+// The serial lock is a std Mutex held for the whole test on purpose: these
+// tests share one process-wide slot and must not overlap.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refine_reports_progress_saves_its_fit_and_uses_only_the_needed_calls() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -472,6 +475,9 @@ fn coupled_flight_and_motor_by_hand_need_their_worker_versions() {
     assert!(coupled::checked_values(&json!({})).is_err());
 }
 
+// The serial lock is a std Mutex held for the whole test on purpose: these
+// tests share one process-wide slot and must not overlap.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_coupled_flight_needs_no_pad_curve_and_keeps_both_impulses() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -560,6 +566,9 @@ async fn a_coupled_flight_needs_no_pad_curve_and_keeps_both_impulses() {
     assert!(submit["params"].get("motor").is_none());
 }
 
+// The serial lock is a std Mutex held for the whole test on purpose: these
+// tests share one process-wide slot and must not overlap.
+#[allow(clippy::await_holding_lock)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_motor_burnt_by_hand_passes_only_the_typed_factors() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

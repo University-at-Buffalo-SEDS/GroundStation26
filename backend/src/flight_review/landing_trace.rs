@@ -10,12 +10,11 @@ pub(crate) fn convergence(records: &[Value], zero: Option<i64>) -> Option<Value>
         .iter()
         .filter(|r| r["stage"] == "post_landing")
         .filter_map(|r| r["output"]["landing_trace"].as_object())
-        .filter(|t| {
+        .rfind(|t| {
             t.get("entries")
                 .and_then(Value::as_array)
                 .is_some_and(|e| !e.is_empty())
-        })
-        .last()?;
+        })?;
     let entries = trace.get("entries")?.as_array()?;
     let z = zero.or_else(|| entries.first().and_then(|e| e["t_ms"].as_i64()));
     let points: Vec<Value> = entries
