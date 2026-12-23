@@ -311,7 +311,7 @@ impl Holder {
                     Some(entry) => {
                         self.cancel_open(&boards, asked_at);
                         return Err(format!(
-                            "the {} did not hold its link-loss abort ({})",
+                            "the {} did not confirm rest for the link hold ({})",
                             board.as_str(),
                             describe(entry.code)
                         ));
@@ -340,7 +340,7 @@ impl Holder {
             let code = self.latest(*board).map_or(NONE, |e| e.code);
             if code != HELD {
                 return Err(format!(
-                    "the {} no longer holds its link-loss abort ({})",
+                    "the {} no longer confirms rest for the link hold ({})",
                     board.as_str(),
                     describe(code)
                 ));
@@ -393,7 +393,7 @@ impl Holder {
             .filter(|hold| boards.iter().any(|b| b.sender_id() == hold.board))
             .map(|hold| match hold.expires_at_ms {
                 Some(end) => format!(
-                    "link hold: {} holds its link-loss abort for at most {} s more (until {end} ms)",
+                    "link hold: {} confirms rest for at most {} s more (until {end} ms)",
                     hold.board,
                     end.saturating_sub(now) / 1000
                 ),

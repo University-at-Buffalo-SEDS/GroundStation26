@@ -87,7 +87,7 @@ per board report: `{board, state, code, reason, reported_at_ms, expires_at_ms,
 active}`. `expires_at_ms` is the latest time the board's own limit ends it
 (first `held` report + 20 min; the board counts from its last heartbeat before
 the request, so it ends at or before that). The Install job's `notes` list each
-board's hold (`link hold: VB holds its link-loss abort for at most N s more`).
+board's hold (`link hold: VB confirms rest for at most N s more`).
 
 ## Not covered (yet)
 

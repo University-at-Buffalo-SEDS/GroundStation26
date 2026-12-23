@@ -495,11 +495,11 @@ async fn upload_and_install_use_the_board_ota_gate_itself() {
     );
 }
 
-/// Install asks the connected Valve and Actuator Boards to hold their
-/// link-loss abort first and sends INSTALL only once every one holds
-/// (`crate::link_hold`); a refusal or silence refuses Install with the reason.
+/// Install first asks the Valve and Actuator Boards to confirm they are at
+/// rest (the link hold, `crate::link_hold`) and sends INSTALL only once every
+/// one holds; a refusal or silence refuses Install with the reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
+async fn install_waits_for_every_board_to_confirm_rest() {
     use crate::link_hold::tests::{Fake, fake_boards};
     use crate::link_hold::{CANCEL, HELD, HOLD};
     use crate::types::Board::{ActuatorBoard as AB, ValveBoard as VB};
@@ -539,7 +539,7 @@ async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
     assert_eq!(done.phase, FirmwareUpdatePhase::Refused);
     assert!(
         done.message
-            .contains("install refused: the Actuator Board did not hold")
+            .contains("install refused: the Actuator Board did not confirm rest")
             && done.message.contains("rest position"),
         "{}",
         done.message
@@ -568,7 +568,7 @@ async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
         .unwrap();
     assert_eq!(done.phase, FirmwareUpdatePhase::Refused);
     assert!(
-        done.message.contains("no longer holds") && done.message.contains("left rest"),
+        done.message.contains("no longer confirms rest") && done.message.contains("left rest"),
         "{}",
         done.message
     );
@@ -625,14 +625,14 @@ async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
     assert!(
         done.notes
             .iter()
-            .any(|n| n.starts_with("link hold: VB holds")),
+            .any(|n| n.starts_with("link hold: VB confirms rest")),
         "{:?}",
         done.notes
     );
     assert!(
         done.notes
             .iter()
-            .any(|n| n.starts_with("link hold: AB holds")),
+            .any(|n| n.starts_with("link hold: AB confirms rest")),
         "{:?}",
         done.notes
     );

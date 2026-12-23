@@ -671,14 +671,14 @@ async fn install_inner(job: &PicoJob, holds: &LinkHold) -> Result<String, Stop> 
     if job.cancel.load(Ordering::Relaxed) {
         return Err(Stop::Refused("install cancelled before it was sent".into()));
     }
-    // The boards behind the bridge hold their link-loss abort, each by its
+    // The boards behind the bridge confirm they are at rest, each by its
     // own judgement that it is at rest; any refusal or silence refuses here.
     MANAGER.update(
         job.id,
         FirmwareUpdatePhase::Connecting,
         0,
         None,
-        "asking the Valve and Actuator Boards to hold their link-loss abort",
+        "asking the Valve and Actuator Boards to confirm they are at rest (link hold)",
     );
     let held = holds
         .hold()

@@ -78,7 +78,7 @@ async fn every_connected_board_answers_held() {
         let end = hold.expires_at_ms.unwrap();
         assert_eq!(end, hold.reported_at_ms + LIMIT_MS);
     }
-    assert!(holder.notes(&held)[0].starts_with("link hold: VB holds"));
+    assert!(holder.notes(&held)[0].starts_with("link hold: VB confirms rest"));
 }
 
 #[tokio::test]
@@ -94,7 +94,7 @@ async fn a_refusal_refuses_with_the_boards_reason_and_cancels_only_the_others() 
     let err = holder.hold().await.unwrap_err();
     assert_eq!(
         err,
-        "the Actuator Board did not hold its link-loss abort (refused: a valve or output is not in its rest position)"
+        "the Actuator Board did not confirm rest for the link hold (refused: a valve or output is not in its rest position)"
     );
     assert_eq!(
         *sent.lock().unwrap(),
