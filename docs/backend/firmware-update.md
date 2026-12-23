@@ -247,7 +247,11 @@ resumes (`resumed at byte N`). Cancel (`/api/firmware/updates/{id}/cancel`)
 and Abort send ABORT, which discards the Pico's copy.
 
 **Install** (`POST /api/firmware/targets/PICOFI/install`): STATUS first; with
-nothing staged it is refused and INSTALL is never sent. INSTALL is sent once
+nothing staged it is refused and INSTALL is never sent. Then every connected
+Valve and Actuator Board is asked to hold its link-loss abort
+([link-hold.md](link-hold.md)); INSTALL goes only once every one holds,
+otherwise Install is refused with the board's reason and the holds already
+given are cancelled. INSTALL is sent once
 (never resent: a lost reply can mean the Pico is already restarting). The job
 ends `prepared_reboot_unverified`: the Pico restarts about 0.5 s after the
 reply, the bootloader swaps the firmware (estimated 20 to 60 s, not measured)
@@ -261,7 +265,8 @@ itself (`gate::for_state`, the same `ota_refusal` function, not a copy):
 whenever a board update would be refused, so are they, with the same reason
 (Rylan: "the install should be blocked by the gs whenever other ota updates
 are blocked"). The gate is checked at admission, before every chunk, before
-END, and again right before INSTALL. A gate stop during an upload leaves the
+END, before the boards are asked to hold, and again right before INSTALL
+(with the holds). A gate stop during an upload leaves the
 Pico's copy for a later resume (no ABORT: nothing restarts without Install).
 Only one OTA job or probe runs at a time, boards and Pico-Fi together. Abort,
 Confirm and Cancel are never gated: none restarts the Pico.

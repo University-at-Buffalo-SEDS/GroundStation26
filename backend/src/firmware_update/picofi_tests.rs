@@ -494,3 +494,126 @@ async fn upload_and_install_use_the_board_ota_gate_itself() {
             .all(|(op, _)| *op == OP_STATUS)
     );
 }
+
+/// Install asks the connected Valve and Actuator Boards to hold their
+/// link-loss abort first and sends INSTALL only once every one holds
+/// (`crate::link_hold`); a refusal or silence refuses Install with the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_waits_for_every_board_to_hold_its_link_loss_abort() {
+    use crate::link_hold::tests::{Fake, fake_boards};
+    use crate::link_hold::{CANCEL, HELD, HOLD};
+    use crate::types::Board::{ActuatorBoard as AB, ValveBoard as VB};
+    let _serial = TRANSFER_TESTS.lock().await;
+    let link = station_server(Instant::now());
+    let port = connected(&link).await;
+    let up = start_upload(
+        port.clone(),
+        "pico.pfw",
+        bundle(4096, "0.2.0+hold"),
+        open_gate(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(finish(up.id).await.phase, FirmwareUpdatePhase::Staged);
+    let installs = || {
+        link.fake
+            .state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|(op, _)| *op == OP_INSTALL)
+            .count()
+    };
+    static KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x6000_0000);
+    let key = || KEY.fetch_add(1, Ordering::Relaxed);
+
+    // A board refuses (an output away from rest): no INSTALL, the other's hold is cancelled.
+    let (holds, sent) = fake_boards(
+        key(),
+        vec![(VB, Fake::Answers(HELD)), (AB, Fake::Answers(18))],
+    );
+    let done = install_holding(port.clone(), open_gate(), holds)
+        .await
+        .unwrap();
+    assert_eq!(done.phase, FirmwareUpdatePhase::Refused);
+    assert!(
+        done.message
+            .contains("install refused: the Actuator Board did not hold")
+            && done.message.contains("rest position"),
+        "{}",
+        done.message
+    );
+    assert_eq!(installs(), 0);
+    assert!(sent.lock().unwrap().contains(&(VB, CANCEL)));
+
+    // A board that does not answer refuses too.
+    let (holds, _) = fake_boards(key(), vec![(VB, Fake::Answers(HELD)), (AB, Fake::Silent)]);
+    let done = install_holding(port.clone(), open_gate(), holds)
+        .await
+        .unwrap();
+    assert_eq!(done.phase, FirmwareUpdatePhase::Refused);
+    assert!(done.message.contains("did not answer"), "{}", done.message);
+    assert_eq!(installs(), 0);
+
+    // The OTA gate refuses before any board is asked.
+    let (holds, sent) = fake_boards(key(), vec![(VB, Fake::Answers(HELD))]);
+    let closed: OtaGate = Arc::new(|| Some("the station is in Armed".into()));
+    assert!(install_holding(port.clone(), closed, holds).await.is_err());
+    assert!(sent.lock().unwrap().is_empty());
+
+    // Both hold: the holds go before INSTALL, then INSTALL once; the job shows them.
+    let k = key();
+    let fake = link.fake.state.clone();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let seen = order.clone();
+    let watched = crate::link_hold::Holder::new(
+        k,
+        Arc::new(move || vec![VB, AB]),
+        Arc::new(move |board, code| {
+            let installed = fake
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .any(|(op, _)| *op == OP_INSTALL);
+            seen.lock().unwrap().push((board, code, installed));
+            // The fake boards answer as the firmware does.
+            crate::link_hold::observe(k, board, if code == HOLD { HELD } else { 0 });
+            Ok(())
+        }),
+    );
+    let done = install_holding(port, open_gate(), watched).await.unwrap();
+    assert_eq!(
+        done.phase,
+        FirmwareUpdatePhase::PreparedRebootUnverified,
+        "{}",
+        done.message
+    );
+    assert_eq!(installs(), 1);
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec![(VB, HOLD, false), (AB, HOLD, false)]
+    );
+    assert!(
+        done.notes
+            .iter()
+            .any(|n| n.starts_with("link hold: VB holds")),
+        "{:?}",
+        done.notes
+    );
+    assert!(
+        done.notes
+            .iter()
+            .any(|n| n.starts_with("link hold: AB holds")),
+        "{:?}",
+        done.notes
+    );
+    assert!(
+        done.message.contains("hold their link-loss abort"),
+        "{}",
+        done.message
+    );
+    let shown = crate::link_hold::snapshot_key(k);
+    assert!(shown.iter().all(|h| h.active && h.expires_at_ms.is_some()));
+}

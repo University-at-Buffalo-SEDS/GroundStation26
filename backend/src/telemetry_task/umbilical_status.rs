@@ -107,7 +107,10 @@ pub(crate) fn capture_umbilical_status_at_ingress(
                     );
                 }
             }
-            report_parse_error(state, &sender_id, &pkt.data_type().as_str(), detail);
+            // A board's link-hold report shares the type; it is no valve report.
+            if !crate::link_hold::observe_packet(state, pkt) {
+                report_parse_error(state, &sender_id, &pkt.data_type().as_str(), detail);
+            }
             let row = TelemetryRow {
                 timestamp_ms: get_current_timestamp_ms() as i64,
                 data_type: pkt.data_type().as_str().to_string(),

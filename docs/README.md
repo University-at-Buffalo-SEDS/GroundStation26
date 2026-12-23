@@ -126,6 +126,7 @@ independently.
 - [Recovery search coverage](backend/recovery-search.md): opt-in searcher tracks, swath coverage of the predicted landing area, uncovered spots.
 - [Optional RRLS radio voice](rrls-radio-voice.md): opt-in push-to-talk and radio budget.
 - [Pico-Fi over Ethernet](picofi-ethernet.md): TCP client/server setup.
+- [Planned link outage hold](backend/link-hold.md): the Valve and Actuator Boards hold their link-loss abort while a Pico-Fi Install restarts the bridge.
 
 - [Flight command controls](flight-command-controls.md): the FC operator command set, wire bytes and retired bytes.
 

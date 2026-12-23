@@ -672,15 +672,18 @@ The Pico-Fi bridge is a target of the same routes
 
 - `GET /api/firmware/targets` ends with `{board: "PICOFI", board_label: "Pico-Fi", workflow: "picofi_bridge",
   artifact_kind: "picofi_bundle", discovered, supported, update_kinds, ota_refusal, picofi: {link, connected, status,
-  status_seen_at_ms}}`. `status` is the Pico's last answer: `{request, code, result, phase, received, total, version,
+  status_seen_at_ms, link_hold}}`. `link_hold`: the boards' last planned-outage hold reports, `[{board, state, code,
+  reason, reported_at_ms, expires_at_ms, active}]` (`state` `held`, `ended`, `refused` or `none`;
+  [link-hold.md](../backend/link-hold.md)). `status` is the Pico's last answer: `{request, code, result, phase, received, total, version,
   on_trial, reverted, no_bootloader, message}`, `phase` `idle`, `receiving`, `staged`, `failed` or `installing`.
   Without a Pico-Fi link: `supported: false`, `workflow: "unavailable"`, `picofi` left out.
 - `POST /api/firmware/flash/PICOFI`: the signed `.pfw` bundle as the body, `X-Firmware-Filename` ending in `.pfw`;
   `202` with a job that ends `staged` (nothing restarts). The same bundle again resumes where the Pico stopped. 400
   for a file that is not a Pico-Fi bundle, 503 when the Pico is not on the link.
 - `POST /api/firmware/targets/PICOFI/install`: restarts the Pico into the staged update. Returns the job: `200` with
-  `prepared_reboot_unverified`, `409` refused (gate, nothing staged, the Pico refused), `502` no reply. The fill link
-  is down while the Pico swaps (estimated 20 to 60 s).
+  `prepared_reboot_unverified`, `409` refused (gate, nothing staged, a Valve or Actuator Board did not hold its
+  link-loss abort, the Pico refused), `502` no reply. The fill link is down while the Pico swaps (estimated 20 to
+  60 s); the boards hold their link-loss abort until it returns, at most 20 minutes. The job's `notes` list the holds.
 - `POST /api/firmware/targets/PICOFI/abort`: discards the upload or the staged update (cancels a running Pico-Fi
   upload); `POST /api/firmware/targets/PICOFI/confirm`: confirms a firmware on trial. Both answer
   `{board, picofi}`. For any other board these three routes answer 400.

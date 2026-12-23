@@ -14,6 +14,9 @@ pub(in crate::web) struct PicoFiTarget {
     /// The Pico's last answer (null until probed or updated).
     status: Option<picofi::PicoFiStatus>,
     status_seen_at_ms: Option<u64>,
+    /// The boards' last link-hold reports (`crate::link_hold`): what Install
+    /// asked them to hold, and until when at the latest.
+    link_hold: Vec<crate::link_hold::BoardHold>,
 }
 
 fn kind(
@@ -29,7 +32,7 @@ fn kind(
 }
 
 /// The Pico-Fi entry of `GET /api/firmware/targets`.
-pub(super) fn target(ota_refusal: Option<String>) -> FirmwareTarget {
+pub(super) fn target(state: &AppState, ota_refusal: Option<String>) -> FirmwareTarget {
     let port = crate::comms::picofi_ota_port();
     let (connected, link, reason) = match &port {
         Ok(port) => (port.connected(), Some(port.label().to_string()), None),
@@ -79,6 +82,7 @@ pub(super) fn target(ota_refusal: Option<String>) -> FirmwareTarget {
         picofi: link.map(|link| PicoFiTarget {
             link,
             connected,
+            link_hold: crate::link_hold::snapshot(state),
             status_seen_at_ms: status.as_ref().map(|(_, at)| *at),
             status: status.map(|(status, _)| status),
         }),
@@ -177,8 +181,9 @@ pub(in crate::web) async fn post_install(
         Ok(port) => port,
         Err(response) => return response,
     };
-    let gate = firmware_update::gate_for_state(state);
-    match picofi::install(port, gate).await {
+    let gate = firmware_update::gate_for_state(state.clone());
+    let holds = picofi::LinkHold::for_state(state);
+    match picofi::install_holding(port, gate, holds).await {
         Ok(status) => {
             let code = match status.phase {
                 firmware_update::FirmwareUpdatePhase::PreparedRebootUnverified => StatusCode::OK,

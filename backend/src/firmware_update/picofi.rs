@@ -13,11 +13,17 @@
 //! chunk, before END, and before Install. Abort, Confirm and Cancel are never
 //! gated. Nothing here touches the ABORT or Launch paths: those are bridge
 //! data, which the socket worker always sends before an update frame.
+//!
+//! Install takes the bridge, and every board behind it, away from the station.
+//! Right before INSTALL the connected Valve and Actuator Boards are asked to
+//! hold their link-loss abort (`crate::link_hold`); INSTALL goes only once
+//! every one of them holds.
 use super::{
     FirmwareUpdatePhase, FirmwareUpdateStatus, MANAGER, OtaGate, TransferLease, gate, now_ms,
     run_owned_transfer,
 };
 use crate::comms::{PicoFiOtaPort as OtaPort, PicoFiPortError as PortError};
+pub(crate) use crate::link_hold::Holder as LinkHold;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -585,11 +591,21 @@ async fn upload(job: &PicoJob, bundle: &Bundle) -> Result<(), Stop> {
     }
 }
 
-/// Install: refused unless the gate allows OTA (the same rules as board
-/// updates) and the Pico reports a staged update. Runs to the Pico's reply.
+/// Install with no board to hold (the boards' hold is `install_holding`).
 pub(crate) async fn install(
     port: Arc<OtaPort>,
     gate: OtaGate,
+) -> Result<FirmwareUpdateStatus, String> {
+    install_holding(port, gate, LinkHold::none()).await
+}
+
+/// Install: refused unless the gate allows OTA (the same rules as board
+/// updates), the Pico reports a staged update and every connected board with a
+/// link-loss abort holds it (`crate::link_hold`). Runs to the Pico's reply.
+pub(crate) async fn install_holding(
+    port: Arc<OtaPort>,
+    gate: OtaGate,
+    holds: LinkHold,
 ) -> Result<FirmwareUpdateStatus, String> {
     if let Some(reason) = gate_refusal(&gate).await {
         return Err(format!("install refused: {reason}"));
@@ -607,16 +623,16 @@ pub(crate) async fn install(
         gate,
         port,
     };
-    run_owned_transfer(lease, run_install(&job)).await;
+    run_owned_transfer(lease, run_install(&job, &holds)).await;
     Ok(MANAGER.get(id).expect("Pico-Fi install job"))
 }
 
 /// What an Install does to the link, for the job message.
-pub const INSTALL_NOTICE: &str = "The Pico-Fi restarts in about 0.5 s and the bootloader swaps the firmware (estimated 20 to 60 s, not measured); the bridge link and every board behind it are away from the station until the new firmware reconnects. The new firmware runs on trial and confirms itself once it has booted and is responsive; otherwise the bootloader rolls back.";
+pub const INSTALL_NOTICE: &str = "The Pico-Fi restarts in about 0.5 s and the bootloader swaps the firmware (estimated 20 to 60 s, not measured); the bridge link and every board behind it are away from the station until the new firmware reconnects. The Valve and Actuator Boards hold their link-loss abort until the link returns, for at most 20 minutes. The new firmware runs on trial and confirms itself once it has booted and is responsive; otherwise the bootloader rolls back.";
 
-async fn run_install(job: &PicoJob) {
+async fn run_install(job: &PicoJob, holds: &LinkHold) {
     let id = job.id;
-    let (phase, message) = match install_inner(job).await {
+    let (phase, message) = match install_inner(job, holds).await {
         Ok(version) => (
             FirmwareUpdatePhase::PreparedRebootUnverified,
             format!("the Pico-Fi accepted Install of {version}. {INSTALL_NOTICE}"),
@@ -627,7 +643,7 @@ async fn run_install(job: &PicoJob) {
     MANAGER.update(id, phase, 0, None, message);
 }
 
-async fn install_inner(job: &PicoJob) -> Result<String, Stop> {
+async fn install_inner(job: &PicoJob, holds: &LinkHold) -> Result<String, Stop> {
     MANAGER.update(
         job.id,
         FirmwareUpdatePhase::Connecting,
@@ -655,6 +671,33 @@ async fn install_inner(job: &PicoJob) -> Result<String, Stop> {
     if job.cancel.load(Ordering::Relaxed) {
         return Err(Stop::Refused("install cancelled before it was sent".into()));
     }
+    // The boards behind the bridge hold their link-loss abort, each by its
+    // own judgement that it is at rest; any refusal or silence refuses here.
+    MANAGER.update(
+        job.id,
+        FirmwareUpdatePhase::Connecting,
+        0,
+        None,
+        "asking the Valve and Actuator Boards to hold their link-loss abort",
+    );
+    let held = holds
+        .hold()
+        .await
+        .map_err(|reason| Stop::Refused(format!("install refused: {reason}")))?;
+    MANAGER.amend(job.id, |s| s.notes.extend(holds.notes(&held)));
+    // The gate and the holds once more, right before the restart.
+    let last = match gate_refusal(&job.gate).await {
+        Some(reason) => Err(reason),
+        None => holds.still_held(&held),
+    };
+    if let Err(reason) = last {
+        holds.cancel(&held);
+        return Err(Stop::Refused(format!("install refused: {reason}")));
+    }
+    if job.cancel.load(Ordering::Relaxed) {
+        holds.cancel(&held);
+        return Err(Stop::Refused("install cancelled before it was sent".into()));
+    }
     MANAGER.update(
         job.id,
         FirmwareUpdatePhase::Finishing,
@@ -663,6 +706,7 @@ async fn install_inner(job: &PicoJob) -> Result<String, Stop> {
         "INSTALL: the Pico-Fi checks the stored image again",
     );
     // Never resent: a lost reply may mean the Pico is already restarting.
+    // The holds stay then: each board ends its own when the link returns.
     let reply = request(&job.port, OP_INSTALL, &[], timing::VERIFY)
         .await
         .map_err(|e| {
@@ -673,6 +717,7 @@ async fn install_inner(job: &PicoJob) -> Result<String, Stop> {
         })?;
     MANAGER.amend(job.id, |s| s.picofi = Some(reply.status.clone()));
     if reply.code != CODE_OK {
+        holds.cancel(&held);
         return Err(Stop::Refused(refusal_text("Install", &reply)));
     }
     Ok(reply.status.version)

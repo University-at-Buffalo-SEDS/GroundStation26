@@ -623,12 +623,16 @@ Full description: [backend/firmware-update.md](backend/firmware-update.md); rout
   ABORT, Launch, flight-computer commands and the safe directions always pass; a safe direction to the board or an
   ABORT cancels the update (phase `cancelled`, message with the reason).
 - Pico-Fi bridge: the targets list ends with a `PICOFI` entry (`workflow` `picofi_bridge`, `artifact_kind`
-  `picofi_bundle`, `discovered` = bridge session up, `picofi: {link, connected, status, status_seen_at_ms}`).
+  `picofi_bundle`, `discovered` = bridge session up, `picofi: {link, connected, status, status_seen_at_ms, link_hold}`).
   `POST /api/firmware/flash/PICOFI` takes a signed `.pfw` (job ends in the new phase `staged`; jobs carry `picofi`,
   the Pico's last answer). `POST /api/firmware/targets/PICOFI/install` (200 with the job, 409 refused, 502 no reply),
   `/abort`, `/confirm`; `/probe` answers `{board, picofi, status_seen_at_ms}`. Upload, probe and Install are refused
   exactly when board OTA is (same check). Install takes the fill link down for the swap; the app shows an explicit
-  Install control and the station's message, and never installs by itself.
+  Install control and the station's message, and never installs by itself. Before INSTALL the station asks every
+  connected VB and AB to hold its link-loss abort (one byte 18 in `VALVE_COMMAND`/`ACTUATOR_COMMAND`, answer
+  `UMBILICAL_STATUS` `[18, code]`) and installs only once every one holds; otherwise 409 with the board's reason.
+  `link_hold` lists the boards' last hold reports `{board, state, code, reason, reported_at_ms, expires_at_ms,
+  active}` ([backend/link-hold.md](backend/link-hold.md)).
 
 ## Launch weather
 

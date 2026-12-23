@@ -71,7 +71,7 @@ pub(super) async fn get_firmware_targets(
                 picofi: None,
             }
         })
-        .chain(std::iter::once(picofi::target(ota_refusal.clone())))
+        .chain(std::iter::once(picofi::target(&state, ota_refusal.clone())))
         .collect::<Vec<_>>();
     Json(targets).into_response()
 }
