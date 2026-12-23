@@ -14,7 +14,10 @@ use std::{
 mod discovery_wire;
 #[path = "picofi_lan.rs"]
 mod lan;
+#[path = "picofi_ota_port.rs"]
+pub(crate) mod ota_port;
 use lan::LanDiscovery;
+use ota_port::{DATA_MAGIC, OtaPort, UPDATE_MAGIC, WorkerSide};
 const HELLO: &[u8; 7] = b"PICOFI1";
 const MAX: usize = 4096;
 const DEPTH: usize = 128;
@@ -25,6 +28,8 @@ struct Shared {
     ready_generation: Arc<AtomicU64>,
     generation: AtomicU64,
     tx: SyncSender<(u64, Vec<u8>)>,
+    /// Firmware-update frames on the same connection (`picofi_ota_port.rs`).
+    ota: Arc<OtaPort>,
 }
 type SessionReceiver = Arc<Mutex<Receiver<(u64, Vec<u8>)>>>;
 pub struct PicoFiTcp {
@@ -83,22 +88,37 @@ impl PicoFiTcp {
         };
         let (tx, outgoing) = mpsc::sync_channel(DEPTH);
         let (incoming, rx) = mpsc::sync_channel(DEPTH);
+        let ready_generation = Arc::new(AtomicU64::new(0));
+        let label = format!("{:?} {}", config.mode, config.address).to_lowercase();
+        let (ota, ota_worker) = OtaPort::new(ready_generation.clone(), label);
+        ota_port::register(&ota);
         let shared = Arc::new(Shared {
-            ready_generation: Arc::new(AtomicU64::new(0)),
+            ready_generation,
             generation: AtomicU64::new(0),
             tx,
+            ota,
         });
         let weak = Arc::downgrade(&shared);
         let cfg = config.clone();
         std::thread::Builder::new()
             .name("picofi-tcp".into())
-            .spawn(move || worker(weak, outgoing, incoming, listener, address, cfg, discovery))?;
+            .spawn(move || {
+                worker(
+                    weak, outgoing, incoming, ota_worker, listener, address, cfg, discovery,
+                )
+            })?;
         Ok(Self {
             shared,
             rx: Arc::new(Mutex::new(rx)),
             side: None,
             exhausted: false,
         })
+    }
+    /// The firmware-update side of this link (the station finds it through
+    /// `ota_port::current`).
+    #[cfg(test)]
+    pub(crate) fn ota_port(&self) -> Arc<OtaPort> {
+        self.shared.ota.clone()
     }
 }
 #[cfg(test)]
@@ -110,10 +130,12 @@ impl PicoFiTcp {
     ) -> (Self, Receiver<(u64, Vec<u8>)>) {
         let (tx, outgoing) = mpsc::sync_channel(DEPTH);
         let (_incoming, rx) = mpsc::sync_channel(DEPTH);
+        let (ota, _) = OtaPort::new(ready_generation.clone(), "test".into());
         let shared = Arc::new(Shared {
             ready_generation,
             generation: AtomicU64::new(0),
             tx,
+            ota,
         });
         let device = Self {
             shared,
@@ -158,10 +180,7 @@ impl CommsDevice for PicoFiTcp {
         if generation == 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::NotConnected).into());
         }
-        let mut frame = Vec::with_capacity(payload.len() + 4);
-        frame.extend_from_slice(&[0xb5, 0x4e]);
-        frame.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-        frame.extend_from_slice(payload);
+        let frame = ota_port::frame(DATA_MAGIC, payload);
         self.shared
             .tx
             .try_send((generation, frame))
@@ -249,17 +268,36 @@ fn handshake_before_reply(
     }
     socket.set_nonblocking(true)
 }
+/// Which stream a received frame belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stream {
+    /// `B5 4E`: bridge data.
+    Data,
+    /// `B6 4F`: a firmware-update reply.
+    Update,
+}
+type Frame = (Stream, Vec<u8>);
 /// A frame is at most 4100 bytes. Never grow based on an unvalidated length.
 #[derive(Default)]
 struct Decoder {
     bytes: Vec<u8>,
 }
 impl Decoder {
+    fn take(&mut self) -> Frame {
+        let stream = if self.bytes[..2] == UPDATE_MAGIC {
+            Stream::Update
+        } else {
+            Stream::Data
+        };
+        let frame = self.bytes.split_off(4);
+        self.bytes.clear();
+        (stream, frame)
+    }
     fn needed(&self) -> std::io::Result<usize> {
         if self.bytes.len() < 4 {
             return Ok(4 - self.bytes.len());
         }
-        if self.bytes[..2] != [0xb5, 0x4e] {
+        if self.bytes[..2] != DATA_MAGIC && self.bytes[..2] != UPDATE_MAGIC {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "Invalid Pico-Fi framing",
@@ -274,12 +312,10 @@ impl Decoder {
         }
         Ok(4 + n - self.bytes.len())
     }
-    fn read(&mut self, socket: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+    fn read(&mut self, socket: &mut TcpStream) -> std::io::Result<Option<Frame>> {
         let need = self.needed()?;
         if need == 0 {
-            let frame = self.bytes.split_off(4);
-            self.bytes.clear();
-            return Ok(Some(frame));
+            return Ok(Some(self.take()));
         }
         let mut chunk = [0; 1024];
         let count = need.min(chunk.len());
@@ -288,9 +324,7 @@ impl Decoder {
             Ok(n) => {
                 self.bytes.extend_from_slice(&chunk[..n]);
                 if self.needed()? == 0 {
-                    let frame = self.bytes.split_off(4);
-                    self.bytes.clear();
-                    Ok(Some(frame))
+                    Ok(Some(self.take()))
                 } else {
                     Ok(None)
                 }
@@ -321,10 +355,12 @@ fn accept_peer(
         }
     })
 }
+#[allow(clippy::too_many_arguments)]
 fn worker(
     weak: Weak<Shared>,
     tx: Receiver<(u64, Vec<u8>)>,
     rx: SyncSender<(u64, Vec<u8>)>,
+    ota: WorkerSide,
     listener: Option<TcpListener>,
     address: SocketAddr,
     config: PicoFiTcpConfig,
@@ -345,6 +381,7 @@ fn worker(
         };
         let generation = previous + 1;
         while tx.try_recv().is_ok() {}
+        ota.drain();
         drop(shared);
         let socket = if let Some(socket) = replacement.take() {
             Ok(socket) // Already authenticated by discovery and PICOFI1.
@@ -420,19 +457,22 @@ fn worker(
                     }
                 }
                 match decoder.read(&mut socket) {
-                    Ok(Some(frame)) => inbound = Some(frame),
+                    Ok(Some((Stream::Data, frame))) => inbound = Some(frame),
+                    // Update replies never wait for the bridge queue.
+                    Ok(Some((Stream::Update, reply))) => {
+                        let port = weak.upgrade();
+                        ota.deliver(port.as_ref().map(|s| &*s.ota), generation, reply);
+                    }
                     Ok(None) => break,
                     Err(_) => break 'session,
                 }
             }
             for _ in 0..8 {
                 if pending.is_none() {
-                    match tx.try_recv() {
-                        Ok((g, bytes)) if g == generation => {
-                            pending = Some((bytes, 0, Instant::now()))
-                        }
-                        Ok(_) => continue,
-                        Err(_) => break,
+                    // Bridge data first; an update frame only when none waits.
+                    match ota_port::next_outgoing(&tx, &ota.requests, generation) {
+                        Ok(Some(bytes)) => pending = Some((bytes, 0, Instant::now())),
+                        Ok(None) | Err(()) => break,
                     }
                 }
                 let Some((bytes, offset, started)) = pending.as_mut() else {
@@ -479,8 +519,10 @@ mod tests {
     fn published_session_epoch_tags_writes_and_discards_old_receive_frames() {
         let (tx, outgoing) = mpsc::sync_channel(4);
         let (incoming, rx) = mpsc::sync_channel(8);
+        let ready = Arc::new(AtomicU64::new(2));
         let shared = Arc::new(Shared {
-            ready_generation: Arc::new(AtomicU64::new(2)),
+            ota: OtaPort::new(ready.clone(), "test".into()).0,
+            ready_generation: ready,
             generation: AtomicU64::new(99),
             tx,
         });
@@ -737,10 +779,13 @@ mod tests {
         };
         let (tx, outgoing) = mpsc::sync_channel(DEPTH);
         let (incoming, rx) = mpsc::sync_channel(DEPTH);
+        let ready = Arc::new(AtomicU64::new(0));
+        let (ota, ota_worker) = OtaPort::new(ready.clone(), "test".into());
         let shared = Arc::new(Shared {
-            ready_generation: Arc::new(AtomicU64::new(0)),
+            ready_generation: ready,
             generation: AtomicU64::new(0),
             tx,
+            ota,
         });
         let weak = Arc::downgrade(&shared);
         let address = config.address.parse().unwrap();
@@ -755,6 +800,7 @@ mod tests {
                 weak,
                 outgoing,
                 incoming,
+                ota_worker,
                 None,
                 address,
                 config,
@@ -821,11 +867,21 @@ mod tests {
                 frames.push(p)
             }
         }
-        assert_eq!(frames, vec![vec![1, 2, 3], vec![9]]);
+        assert_eq!(
+            frames,
+            vec![(Stream::Data, vec![1, 2, 3]), (Stream::Data, vec![9])]
+        );
     }
     #[test]
     fn malformed_and_oversize_frames_fail_without_unbounded_storage() {
-        for header in [[0, 0, 1, 0], [0xb5, 0x4e, 1, 16], [0xb5, 0x4e, 0, 0]] {
+        for header in [
+            [0, 0, 1, 0],
+            [0xb5, 0x4e, 1, 16],
+            [0xb5, 0x4e, 0, 0],
+            [0xb6, 0x4f, 1, 16],
+            [0xb6, 0x4f, 0, 0],
+            [0xb6, 0x4e, 1, 0],
+        ] {
             let d = Decoder {
                 bytes: header.to_vec(),
             };
@@ -837,8 +893,10 @@ mod tests {
     fn bounded_admission_rejects_disconnected_and_full_queues() {
         let (tx, _outgoing) = mpsc::sync_channel(1);
         let (_incoming, rx) = mpsc::sync_channel(1);
+        let ready = Arc::new(AtomicU64::new(0));
         let shared = Arc::new(Shared {
-            ready_generation: Arc::new(AtomicU64::new(0)),
+            ota: OtaPort::new(ready.clone(), "test".into()).0,
+            ready_generation: ready,
             generation: AtomicU64::new(1),
             tx,
         });
@@ -986,3 +1044,6 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+#[path = "picofi_tcp_ota_tests.rs"]
+mod ota_tests;

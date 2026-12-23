@@ -8,6 +8,9 @@ pub(crate) mod link_quality;
 mod picofi_tcp;
 #[cfg(test)]
 pub(crate) use picofi_tcp::PicoFiTcp;
+pub(crate) use picofi_tcp::ota_port::{
+    OtaPort as PicoFiOtaPort, PortError as PicoFiPortError, current as picofi_ota_port,
+};
 #[path = "comms/radio_link_stats.rs"]
 pub(crate) mod radio_link_stats;
 #[cfg(test)]
