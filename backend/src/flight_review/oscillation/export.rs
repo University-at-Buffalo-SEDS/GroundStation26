@@ -19,7 +19,7 @@ pub(crate) const FILES: &[&str] = &[
 
 fn source_text(s: Source) -> &'static str {
     match s {
-        Source::DaqSd => "board SD (DAQ)",
+        Source::DaqSd | Source::DaqSdVolts => "board SD (DAQ)",
         Source::HtfpSd => "board SD (HTFP)",
         Source::GsTelemetry => "network telemetry",
         Source::HtfpLive => "network (HTFP live)",
