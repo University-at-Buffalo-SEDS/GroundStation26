@@ -664,7 +664,32 @@ curl -X POST \
   http://localhost:3000/api/firmware/flash/VB
 ```
 
-A job has `phase` `queued`, `connecting`, `beginning`, `transferring`, `finishing`, then `prepared_reboot_unverified`,
+#### Pico-Fi bridge (`PICOFI`)
+
+The Pico-Fi bridge is a target of the same routes
+([firmware-update.md](../backend/firmware-update.md#pico-fi-bridge-updates)). Upload, probe and Install are refused
+(409) exactly when a board update is (the same check, same reason text); Abort, Confirm and Cancel never are.
+
+- `GET /api/firmware/targets` ends with `{board: "PICOFI", board_label: "Pico-Fi", workflow: "picofi_bridge",
+  artifact_kind: "picofi_bundle", discovered, supported, update_kinds, ota_refusal, picofi: {link, connected, status,
+  status_seen_at_ms}}`. `status` is the Pico's last answer: `{request, code, result, phase, received, total, version,
+  on_trial, reverted, no_bootloader, message}`, `phase` `idle`, `receiving`, `staged`, `failed` or `installing`.
+  Without a Pico-Fi link: `supported: false`, `workflow: "unavailable"`, `picofi` left out.
+- `POST /api/firmware/flash/PICOFI`: the signed `.pfw` bundle as the body, `X-Firmware-Filename` ending in `.pfw`;
+  `202` with a job that ends `staged` (nothing restarts). The same bundle again resumes where the Pico stopped. 400
+  for a file that is not a Pico-Fi bundle, 503 when the Pico is not on the link.
+- `POST /api/firmware/targets/PICOFI/install`: restarts the Pico into the staged update. Returns the job: `200` with
+  `prepared_reboot_unverified`, `409` refused (gate, nothing staged, the Pico refused), `502` no reply. The fill link
+  is down while the Pico swaps (estimated 20 to 60 s).
+- `POST /api/firmware/targets/PICOFI/abort`: discards the upload or the staged update (cancels a running Pico-Fi
+  upload); `POST /api/firmware/targets/PICOFI/confirm`: confirms a firmware on trial. Both answer
+  `{board, picofi}`. For any other board these three routes answer 400.
+- `POST /api/firmware/targets/PICOFI/probe`: STATUS only, `{board, picofi, status_seen_at_ms}`.
+- `POST /api/firmware/inspect?board=PICOFI`: `{artifact: "picofi_bundle", target, app_version, role, image_bytes,
+  bytes, signed}`.
+
+A job has `phase` `queued`, `connecting`, `beginning`, `transferring`, `finishing`, then `prepared_reboot_unverified`
+(Pico-Fi uploads: `staged`),
 or ends `refused` (nothing written; `message` says why), `failed` or `cancelled`. It also carries `update_kind` (asked
 for), `selected_kind`, `protocol` (`delta`/`slots`), `artifact_kind` (`launchcore_delta`, `launchcore_image`,
 `launchcore_bundle_bootloader`, `launchcore_bundle_full`), `app_version`, `bootloader_version`, `notes` (e.g. why the

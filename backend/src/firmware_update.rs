@@ -1,6 +1,7 @@
 mod gate;
 mod interlock;
 mod package;
+pub(crate) mod picofi;
 mod plan;
 
 pub(crate) use gate::{OtaGate, for_state as gate_for_state, ota_refusal};
@@ -56,6 +57,9 @@ pub enum FirmwareUpdatePhase {
     Transferring,
     Finishing,
     PreparedRebootUnverified,
+    /// Pico-Fi only: the Pico holds the verified update and keeps running the
+    /// old firmware until an explicit Install.
+    Staged,
     /// Nothing was written: the station or the plan refused, with the reason.
     Refused,
     Cancelling,
@@ -96,6 +100,9 @@ pub struct FirmwareUpdateStatus {
     pub notes: Vec<String>,
     /// The board's STATUS answer for this job, when one was asked for.
     pub receiver: Option<Receiver>,
+    /// Pico-Fi jobs: the Pico's last answer (left out for board jobs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picofi: Option<picofi::PicoFiStatus>,
     pub phase: FirmwareUpdatePhase,
     pub bytes_sent: usize,
     pub total_bytes: usize,
@@ -197,6 +204,17 @@ impl FirmwareUpdateManager {
         filename: String,
         total_bytes: usize,
     ) -> Result<(u64, Arc<AtomicBool>, TransferLease), String> {
+        self.create_named_job(board.sender_id(), board.as_str(), filename, total_bytes)
+    }
+
+    /// A job for any target: a board, or the Pico-Fi bridge (`picofi.rs`).
+    fn create_named_job(
+        &self,
+        target: &str,
+        label: &str,
+        filename: String,
+        total_bytes: usize,
+    ) -> Result<(u64, Arc<AtomicBool>, TransferLease), String> {
         let mut jobs = self.jobs.lock().expect("firmware update jobs poisoned");
         if self.shutdown_closed.load(Ordering::Acquire) {
             return Err("ground station is shutting down".into());
@@ -229,8 +247,8 @@ impl FirmwareUpdateManager {
             JobEntry {
                 status: FirmwareUpdateStatus {
                     id,
-                    board: board.sender_id().to_string(),
-                    board_label: board.as_str().to_string(),
+                    board: target.to_string(),
+                    board_label: label.to_string(),
                     filename,
                     artifact_kind: "launchcore_delta",
                     update_kind: UpdateKind::Auto,
@@ -240,6 +258,7 @@ impl FirmwareUpdateManager {
                     bootloader_version: None,
                     notes: Vec::new(),
                     receiver: None,
+                    picofi: None,
                     phase: FirmwareUpdatePhase::Queued,
                     bytes_sent: 0,
                     total_bytes,
@@ -1206,6 +1225,10 @@ pub fn parse_board_target(raw: &str) -> Option<Board> {
 mod gate_transfer_tests;
 #[cfg(test)]
 mod interlock_tests;
+#[cfg(test)]
+mod picofi_fake;
+#[cfg(test)]
+mod picofi_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

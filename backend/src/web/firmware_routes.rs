@@ -2,6 +2,9 @@
 
 use super::*;
 
+mod picofi;
+pub(super) use picofi::{post_abort, post_confirm, post_install};
+
 #[derive(Serialize)]
 pub(super) struct FirmwareTarget {
     pub(super) board: String,
@@ -20,6 +23,9 @@ pub(super) struct FirmwareTarget {
     pub(super) receiver_seen_at_ms: Option<u64>,
     /// Why the station refuses every OTA right now (sequence, launch, phase).
     pub(super) ota_refusal: Option<String>,
+    /// The Pico-Fi entry only: its link and last answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) picofi: Option<picofi::PicoFiTarget>,
 }
 /// Lists every board that can be addressed by the common LaunchCore OTA stream protocol.
 pub(super) async fn get_firmware_targets(
@@ -62,8 +68,10 @@ pub(super) async fn get_firmware_targets(
                 receiver_seen_at_ms: receiver.as_ref().map(|(_, at)| *at),
                 receiver: receiver.map(|(receiver, _)| receiver),
                 ota_refusal: ota_refusal.clone(),
+                picofi: None,
             }
         })
+        .chain(std::iter::once(picofi::target(ota_refusal.clone())))
         .collect::<Vec<_>>();
     Json(targets).into_response()
 }
@@ -138,6 +146,9 @@ pub(super) async fn start_firmware_update(
 ) -> impl IntoResponse {
     if let Err(response) = authorize_firmware_write(&state, &headers).await {
         return response;
+    }
+    if firmware_update::picofi::is_target(&board) {
+        return picofi::upload(state, headers, body).await;
     }
     let Some(board) = firmware_update::parse_board_target(&board) else {
         return (StatusCode::BAD_REQUEST, "unknown firmware target board").into_response();
@@ -230,6 +241,9 @@ pub(super) async fn probe_firmware_target(
     if let Err(response) = authorize_firmware_write(&state, &headers).await {
         return response;
     }
+    if firmware_update::picofi::is_target(&board) {
+        return picofi::probe(state).await;
+    }
     let Some(board) = firmware_update::parse_board_target(&board) else {
         return (StatusCode::BAD_REQUEST, "unknown firmware target board").into_response();
     };
@@ -265,6 +279,20 @@ pub(super) async fn inspect_firmware(
 ) -> impl IntoResponse {
     if let Err(response) = authorize_firmware_write(&state, &headers).await {
         return response;
+    }
+    if query
+        .board
+        .as_deref()
+        .is_some_and(firmware_update::picofi::is_target)
+    {
+        let Ok(bytes) = to_bytes(body, firmware_update::MAX_UPLOAD_BYTES).await else {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "firmware upload exceeds the server limit",
+            )
+                .into_response();
+        };
+        return picofi::inspect(&bytes);
     }
     let board = match query
         .board

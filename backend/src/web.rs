@@ -282,6 +282,9 @@ pub fn router(state: Arc<AppState>, video_password: String) -> Router {
             post(probe_firmware_target),
         )
         .route("/api/firmware/inspect", post(inspect_firmware))
+        .route("/api/firmware/targets/{board}/install", post(post_install))
+        .route("/api/firmware/targets/{board}/abort", post(post_abort))
+        .route("/api/firmware/targets/{board}/confirm", post(post_confirm))
         .route("/api/recording_status", get(get_recording_status))
         .merge(crate::recording_export::routes())
         .merge(crate::recording_bundle::routes())

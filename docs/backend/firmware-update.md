@@ -20,7 +20,8 @@ as `firmware`).
 Code: `backend/src/firmware_update.rs` (jobs and the stream exchange),
 `firmware_update/package.rs` (files), `firmware_update/plan.rs` (what to send,
 refusals), `firmware_update/gate.rs` (when OTA is refused at all),
-`firmware_update/interlock.rs` (what an update refuses while it runs). Routes:
+`firmware_update/interlock.rs` (what an update refuses while it runs),
+`firmware_update/picofi.rs` (the Pico-Fi bridge, [below](#pico-fi-bridge-updates)). Routes:
 `backend/src/web/firmware_routes.rs`, listed in
 [api.md](../frontend/api.md#firmware-ota-endpoints) and
 [backend-contract.md](../backend-contract.md#firmware-ota).
@@ -204,6 +205,74 @@ Board update is refused while a plumbing retraction still moves.
 `app_version`, `bootloader_version`, `notes`, `receiver`, the phase and
 progress. `prepared_reboot_unverified` still means only that the board accepted
 FINISH ([firmware-update-truth.md](firmware-update-truth.md)).
+
+## Pico-Fi bridge updates
+
+The Pico-Fi (the RP2040 Ethernet bridge of the fill box link) is one more
+target, `PICOFI`, in the same routes and job list. It takes signed `.pfw`
+bundles (Pico-Fi `OTA.md`: 128-byte header with `PFFW`, the version, the role
+and an Ed25519 signature, then the image of at most 512 KiB). The station
+checks the shape of the file; the Pico checks the signature, the key and the
+role and refuses what is wrong.
+
+Code: `backend/src/firmware_update/picofi.rs` (protocol and jobs),
+`backend/src/picofi_ota_port.rs` (frames on the link),
+`backend/src/web/firmware_routes/picofi.rs` (routes).
+
+**Transport.** The update requests and replies are `B6 4F` frames (u16 LE
+length, payload) on the Pico-Fi TCP link, beside the bridge data (`B5 4E`).
+That works the same in both link modes: the station's hosted server that a
+client-role Pico connects to (the default fill box setup), and the station as
+client of a server-role Pico. The station sends one request at a time and
+waits for its reply while bridge data keeps flowing both ways. The socket
+worker always sends a waiting bridge frame first; an update frame goes only
+when no bridge frame waits, from its own one-frame queue, so it never takes a
+bridge queue slot and at most one update frame (at most 1034 bytes) is ahead
+of a bridge frame. Replies go to their own channel and are dropped, never
+waited for, when nobody reads them. ABORT, Launch and every other command are
+bridge data and pass exactly as before. A Pico without update support drops
+the connection when it sees a `B6` frame (it reconnects at once); the station
+sends update frames only on an operator request.
+
+**Upload** (`POST /api/firmware/flash/PICOFI`, a job): BEGIN with the header;
+the reply says how many bytes the Pico already holds, and CHUNKs of 1024 bytes
+go from there; then END, where the Pico checks the signature. The job ends
+`staged`: the Pico holds the verified update and keeps running the old
+firmware. A lost reply is resent (BEGIN, CHUNK and STATUS are safe to repeat;
+a lost END reply is checked with STATUS). When the link drops, the job waits
+up to 60 s for the Pico to reconnect and begins again where the Pico stopped
+(notes: `reconnected; resumed at byte N`). A job that fails or is stopped by
+the gate leaves the Pico's copy in place: uploading the same bundle again
+resumes (`resumed at byte N`). Cancel (`/api/firmware/updates/{id}/cancel`)
+and Abort send ABORT, which discards the Pico's copy.
+
+**Install** (`POST /api/firmware/targets/PICOFI/install`): STATUS first; with
+nothing staged it is refused and INSTALL is never sent. INSTALL is sent once
+(never resent: a lost reply can mean the Pico is already restarting). The job
+ends `prepared_reboot_unverified`: the Pico restarts about 0.5 s after the
+reply, the bootloader swaps the firmware (estimated 20 to 60 s, not measured)
+and the new firmware runs on trial until it has booted and is responsive;
+otherwise the bootloader rolls back. During that time the bridge link and
+every board behind the Pico are away from the station; the link going down is
+expected (Rylan, December 2026). Probe again once the link is back.
+
+**When it is refused.** Upload, probe and Install use the board OTA gate
+itself (`gate::for_state`, the same `ota_refusal` function, not a copy):
+whenever a board update would be refused, so are they, with the same reason
+(Rylan: "the install should be blocked by the gs whenever other ota updates
+are blocked"). The gate is checked at admission, before every chunk, before
+END, and again right before INSTALL. A gate stop during an upload leaves the
+Pico's copy for a later resume (no ABORT: nothing restarts without Install).
+Only one OTA job or probe runs at a time, boards and Pico-Fi together. Abort,
+Confirm and Cancel are never gated: none restarts the Pico.
+
+**Bridge-link updates need no password**; the Pico's web page and HTTP API
+have their own (Pico-Fi side).
+
+**What the boards behind it see.** The Pico's flash writes stop it for up to
+400 ms per 4 KiB received, so on UART roles some telemetry frames from the
+gateway are lost while an upload runs (the SEDSnet framing recovers). That is
+accepted while the update completes.
 
 ## Boards today (December 2026)
 

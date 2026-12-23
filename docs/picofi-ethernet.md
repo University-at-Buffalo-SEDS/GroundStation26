@@ -115,3 +115,13 @@ an invalid replacement, then reconnects a discovered Pico and verifies both
 traffic directions without waiting for an old FIN. This failed before the
 repair and passes afterward. Pico builds also use fresh oscillator entropy for
 TCP state on every boot, retaining the same physical MAC and link-local identity.
+
+## Firmware updates over the link
+
+The station can update the Pico-Fi itself over this link, in both modes
+(`B6 4F` update frames beside the `B5 4E` bridge data; Pico-Fi `OTA.md`):
+upload a signed `.pfw` with `POST /api/firmware/flash/PICOFI`, then press
+Install (`POST /api/firmware/targets/PICOFI/install`). Both are refused
+whenever board OTA is. The link is down while the Pico swaps its firmware.
+See [firmware-update.md](backend/firmware-update.md#pico-fi-bridge-updates).
+
