@@ -127,7 +127,9 @@ Over Welch segments or multitaper tapers, with `Sxy = conj(X)·Y` (SciPy's
   `1 − 0.05^(1/(n−1))` it is no better than none at 95 % (`threshold`),
   with `n = ν/2` the effective number of averages (`effective_averages`; as
   FlightForge, Welch overlap makes segments partly dependent);
-- phase `arg Sxy` in degrees;
+- phase `arg Sxy` in degrees, always in (−180, 180] (−180 is written 180,
+  also after rounding; the sign of a zero imaginary part differs between
+  platforms, so this keeps the output identical on x86_64 and aarch64);
 - transfer function magnitude `|H1| = |Sxy| / Sxx`, `y` per unit of `x`.
 
 The second signal is put on the first one's grid by straight lines. A slower

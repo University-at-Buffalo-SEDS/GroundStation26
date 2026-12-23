@@ -738,7 +738,11 @@ pub(crate) fn run(
                 averages,
                 effective_averages: round_to(c.plan.dof / 2.0, 2),
                 coherence: strided(&c.coherence, c.plan.step_hz, MAX_RUN_POINTS, 5),
-                phase_deg: strided(&c.phase_deg, c.plan.step_hz, MAX_RUN_POINTS, 5),
+                // Rounding can turn −179.9996 into −180: canonical again.
+                phase_deg: strided(&c.phase_deg, c.plan.step_hz, MAX_RUN_POINTS, 5)
+                    .into_iter()
+                    .map(|[f, p]| [f, cross::canonical_phase_deg(p)])
+                    .collect(),
                 transfer: strided(&c.transfer, c.plan.step_hz, MAX_RUN_POINTS, 6),
             };
             cross_data = Some(c);

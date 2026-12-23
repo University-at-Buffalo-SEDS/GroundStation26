@@ -74,7 +74,9 @@ pub(crate) fn cross(x: &[f64], y: &[f64], fs: f64, req: &Request) -> Result<Cros
             }
         })
         .collect();
-    let phase_deg = (0..bins).map(|k| si[k].atan2(sr[k]).to_degrees()).collect();
+    let phase_deg = (0..bins)
+        .map(|k| canonical_phase_deg(si[k].atan2(sr[k]).to_degrees()))
+        .collect();
     let transfer = (0..bins)
         .map(|k| {
             if sxx[k] > 0.0 {
@@ -90,6 +92,15 @@ pub(crate) fn cross(x: &[f64], y: &[f64], fs: f64, req: &Request) -> Result<Cros
         phase_deg,
         transfer,
     })
+}
+
+/// `deg` in the half-open range (−180, 180], with no negative zero: the
+/// signs of zero imaginary parts (the DC and Nyquist bins of real signals)
+/// differ between platforms' floating point, and `atan2(±0, x<0)` gives
+/// ±180, the same angle written two ways. Applied again after rounding.
+pub(crate) fn canonical_phase_deg(deg: f64) -> f64 {
+    let w = deg.rem_euclid(360.0);
+    (if w > 180.0 { w - 360.0 } else { w }) + 0.0
 }
 
 /// Coherence below this is indistinguishable from none at `level`

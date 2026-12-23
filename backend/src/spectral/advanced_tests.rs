@@ -1,7 +1,7 @@
 //! The advanced estimates on synthetic signals (invented values only):
 //! multitaper, coherence, the zoom FFT, the noise floors and the
 //! parametric windows.
-use super::cross::{coherence_threshold, cross};
+use super::cross::{canonical_phase_deg, coherence_threshold, cross};
 use super::czt::zoom;
 use super::estimate::*;
 use super::noise::adc_floor;
@@ -189,6 +189,14 @@ fn coherence_is_one_for_identical_signals_and_near_zero_for_independent_noise() 
             c.phase_deg[k]
         );
     }
+    // Every phase is in (−180, 180]: −180 is written 180, −0 is 0.
+    assert!(c.phase_deg.iter().all(|p| *p > -180.0 && *p <= 180.0));
+    assert_eq!(canonical_phase_deg(-180.0), 180.0);
+    assert_eq!(canonical_phase_deg(180.0), 180.0);
+    assert_eq!(canonical_phase_deg(-540.0), 180.0);
+    assert_eq!(canonical_phase_deg(190.0), -170.0);
+    assert!(canonical_phase_deg(-0.0).is_sign_positive());
+    assert_eq!(canonical_phase_deg(-179.5), -179.5);
     // One segment says nothing and is refused.
     let single = Request::default();
     assert!(
