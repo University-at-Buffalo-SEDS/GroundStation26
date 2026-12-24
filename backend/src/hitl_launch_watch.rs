@@ -48,6 +48,18 @@ pub struct Warning {
     pub commands: Vec<String>,
 }
 
+impl Warning {
+    /// The warning for a Launch first seen at `launch_seen_utc_ms`. An RRLS
+    /// builds it from the time its primary reports (primary_mirror).
+    pub fn seen_at(launch_seen_utc_ms: i64) -> Self {
+        Self {
+            message: MESSAGE.to_string(),
+            launch_seen_utc_ms,
+            commands: VALVE_COMMANDS.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Saved {
@@ -160,11 +172,7 @@ impl Watch {
             return None;
         }
         let at = self.inner.lock().unwrap().saved.launch_seen_utc_ms?;
-        Some(Warning {
-            message: MESSAGE.to_string(),
-            launch_seen_utc_ms: at,
-            commands: VALVE_COMMANDS.iter().map(|c| c.to_string()).collect(),
-        })
+        Some(Warning::seen_at(at))
     }
 
     fn needs_save(&self) -> bool {

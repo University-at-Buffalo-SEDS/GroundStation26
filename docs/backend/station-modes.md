@@ -226,6 +226,9 @@ replaying a flight from its SD card after Launch. The contract is
   Start fill and dump test and Open Dump and Vent (to-do 697), that the boards
   may still be in the launch state. A warning only: no command is held,
   refused or changed ([frontend/api.md](../frontend/api.md), `GET /api/action_policy`).
+  An RRLS shows its primary's warning, carried in the observation it already
+  fetches (six bytes, only while the warning is on; [rrls.md](rrls.md)); never
+  one it computes itself, and none during RRLS takeover.
 
 ## What stays fixed at start
 

@@ -20,6 +20,7 @@ fn example() -> Observation {
         board_proof_policy: None,
         board_proof_test_fire: false,
         netvar: None,
+        hitl_launch_reset: None,
     }
 }
 #[test]
@@ -705,4 +706,192 @@ fn age_is_conservative_unknown_and_overflow_stay_expired() {
     assert_eq!(age(Some(u64::MAX)), UNKNOWN);
     assert_eq!(age(Some(65534)), 65534);
     assert_eq!(age(Some(65535)), UNKNOWN);
+}
+/// The 89-byte observation with every earlier tier present.
+fn with_netvar() -> Observation {
+    let mut value = example();
+    value.board_guard = Some((0, 0, 0, [UNKNOWN; 7]));
+    value.launch_revision = Some(8);
+    value.safety = Some((0b111101, 4, 45));
+    value.board_proof_policy = Some(true);
+    value.netvar = Some(0);
+    value
+}
+#[test]
+fn hitl95_carries_the_primarys_warning_time_and_nothing_without_one() {
+    let mut value = with_netvar();
+    let old89 = value.encode();
+    assert_eq!(old89.len(), NETVAR_LEN);
+    // No warning: the 89 bytes as before, nothing extra on the air.
+    assert_eq!(Observation::decode(&old89).unwrap().hitl_launch_reset, None);
+    value.hitl_launch_reset = Some(1_765_800_000_123);
+    let bytes = value.encode();
+    assert_eq!(bytes.len(), HITL_LEN);
+    const {
+        assert!(HITL_LEN <= 96);
+    }
+    assert_eq!(bytes[57], 7);
+    assert_eq!(&bytes[58..89], &old89[58..89]);
+    assert_eq!(Observation::decode(&bytes), Some(value.clone()));
+    // The tier tag must match the length.
+    let mut bad = bytes.clone();
+    bad[57] = 6;
+    assert!(Observation::decode(&bad).is_none());
+    let mut too_long = bytes.clone();
+    too_long.push(0);
+    assert!(Observation::decode(&too_long).is_none());
+    // A Query (older-peer) reply never carries it.
+    assert_eq!(legacy_observation(&bytes).len(), LEN);
+    // Without the network-variable byte there is no room for it.
+    value.netvar = None;
+    assert_eq!(value.encode().len(), PROOF_POLICY_LEN);
+    // Out-of-range times are clamped, never wrapped.
+    value.netvar = Some(0);
+    value.hitl_launch_reset = Some(-5);
+    assert_eq!(
+        Observation::decode(&value.encode())
+            .unwrap()
+            .hitl_launch_reset,
+        Some(0)
+    );
+    value.hitl_launch_reset = Some(i64::MAX);
+    assert_eq!(
+        Observation::decode(&value.encode())
+            .unwrap()
+            .hitl_launch_reset,
+        Some(HITL_MAX_MS)
+    );
+}
+#[tokio::test]
+async fn rrls_mirror_carries_the_primarys_hitl_valve_warning_as_reported() {
+    use crate::types::FlightState;
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    let primary = crate::state::tests::test_app_state().await;
+    let rrls = crate::state::tests::test_app_state().await;
+    // The primary has no warning: none mirrored, and the 89-byte observation.
+    let bytes = encode_control_observation(&primary, 96);
+    assert_eq!(bytes.len(), NETVAR_LEN);
+    assert!(accept_control_observation(&rrls, &bytes, 10));
+    assert_eq!(action_policy(&rrls).unwrap().hitl_launch_reset, None);
+    // The primary sees a Launch in HITL: the RRLS shows exactly its warning.
+    assert!(
+        primary
+            .hitl_launch_watch
+            .observe(true, true, FlightState::Launch, 1_765_800_000_123)
+    );
+    let warning = primary.action_policy_snapshot().hitl_launch_reset;
+    assert!(warning.is_some());
+    let bytes = encode_control_observation(&primary, 96);
+    assert_eq!(bytes.len(), HITL_LEN);
+    assert!(accept_control_observation(&rrls, &bytes, 10));
+    let mirrored = action_policy(&rrls).unwrap();
+    assert_eq!(mirrored.hitl_launch_reset, warning);
+    assert_eq!(
+        serde_json::to_value(&mirrored).unwrap()["hitl_launch_reset"],
+        serde_json::to_value(&primary.action_policy_snapshot()).unwrap()["hitl_launch_reset"]
+    );
+    // Display only: the mirrored enables are those without the warning.
+    let without = {
+        let mut value = Observation::decode(&bytes).unwrap();
+        value.hitl_launch_reset = None;
+        value.encode()
+    };
+    assert!(accept_control_observation(&rrls, &without, 10));
+    let plain = action_policy(&rrls).unwrap();
+    assert_eq!(plain.controls, mirrored.controls);
+    assert_eq!(plain.key_enabled, mirrored.key_enabled);
+    assert_eq!(
+        plain.software_buttons_enabled,
+        mirrored.software_buttons_enabled
+    );
+    // A stale observation keeps the primary's last reported warning (a
+    // caution only the primary clears); stale enables still drop as before.
+    assert!(accept_control_observation(
+        &rrls,
+        &bytes,
+        POLICY_FRESH_MS + 100
+    ));
+    let stale = action_policy(&rrls).unwrap();
+    assert_eq!(stale.hitl_launch_reset, warning);
+    assert!(!stale.key_enabled && !stale.software_buttons_enabled);
+    // Without a primary observation there is no mirrored policy at all.
+    invalidate_control_observation(&rrls);
+    assert!(action_policy(&rrls).is_none());
+    // Reset all boards at the primary clears it on the RRLS too.
+    crate::hitl_launch_watch::reset_all_completed(&primary);
+    let bytes = encode_control_observation(&primary, 96);
+    assert_eq!(bytes.len(), NETVAR_LEN);
+    assert!(accept_control_observation(&rrls, &bytes, 10));
+    assert_eq!(action_policy(&rrls).unwrap().hitl_launch_reset, None);
+}
+#[tokio::test]
+async fn a_primary_outside_hitl_sends_no_warning() {
+    use crate::types::FlightState;
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::TestFire);
+    let primary = crate::state::tests::test_app_state().await;
+    primary
+        .hitl_launch_watch
+        .observe(true, true, FlightState::Launch, 9);
+    let bytes = encode_control_observation(&primary, 96);
+    assert_eq!(bytes.len(), NETVAR_LEN);
+    assert_eq!(Observation::decode(&bytes).unwrap().hitl_launch_reset, None);
+}
+
+const RRLS_CHILD: &str = "GS_PRIMARY_MIRROR_RRLS_TEST_CHILD";
+/// Runs `name` again in a child process as an RRLS (the role is read from
+/// the environment, which in-process tests cannot change). False in the child.
+fn in_rrls_child(name: &str) -> bool {
+    if std::env::var_os(RRLS_CHILD).is_some() {
+        assert!(crate::rrls::is_rrls());
+        return false;
+    }
+    let case = format!("primary_mirror::tests::{name}");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &case, "--nocapture", "--test-threads=1"])
+        .env(RRLS_CHILD, "1")
+        .env("GS_RRLS_ROLE", "rrls")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+#[tokio::test]
+async fn an_rrls_policy_shows_the_primarys_warning_and_none_in_takeover() {
+    if in_rrls_child("an_rrls_policy_shows_the_primarys_warning_and_none_in_takeover") {
+        return;
+    }
+    let rrls = crate::state::tests::test_app_state().await;
+    let mut value = with_netvar();
+    // The primary reports no warning: none.
+    assert!(accept_control_observation(&rrls, &value.encode(), 10));
+    assert_eq!(rrls.action_policy_snapshot().hitl_launch_reset, None);
+    // The primary reports one: the RRLS's own policy (what the app reads) has it.
+    value.hitl_launch_reset = Some(1_765_800_000_123);
+    assert!(accept_control_observation(&rrls, &value.encode(), 10));
+    assert_eq!(
+        rrls.action_policy_snapshot().hitl_launch_reset,
+        Some(crate::hitl_launch_watch::Warning::seen_at(
+            1_765_800_000_123
+        ))
+    );
+    // In takeover the RRLS's own policy applies (fill-system valves need
+    // the primary there and are disabled): no primary warning is shown.
+    crate::rrls::set_takeover_for_test(true);
+    let takeover = rrls.action_policy_snapshot();
+    crate::rrls::set_takeover_for_test(false);
+    assert_eq!(takeover.hitl_launch_reset, None);
+    for cmd in crate::hitl_launch_watch::VALVE_COMMANDS {
+        assert!(
+            takeover.controls.iter().all(|c| c.cmd != cmd || !c.enabled),
+            "{cmd}"
+        );
+    }
+    // No primary observation at all: none.
+    invalidate_control_observation(&rrls);
+    assert_eq!(rrls.action_policy_snapshot().hitl_launch_reset, None);
 }

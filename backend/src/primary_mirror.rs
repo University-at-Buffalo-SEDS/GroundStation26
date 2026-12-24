@@ -18,6 +18,13 @@ const PROOF_POLICY_LEN: usize = 88;
 /// One more byte: the primary's network-variable view of underglow and the
 /// buzzer (request, confirmation, any readback), which only it can know.
 const NETVAR_LEN: usize = 89;
+/// Six more bytes, sent only while the primary's action policy carries the
+/// HITL valve warning (`hitl_launch_reset`, hitl_launch_watch): its
+/// `launch_seen_utc_ms` (48-bit little-endian). Absent = no warning, so the
+/// observation costs nothing extra outside that warning.
+const HITL_LEN: usize = 95;
+/// Largest `launch_seen_utc_ms` the six bytes carry (year 10889).
+const HITL_MAX_MS: i64 = (1 << 48) - 1;
 /// Network-variable byte: per output (underglow bits 0-2, buzzer bits 3-5)
 /// requested, confirmed (the network carries the request) and readback seen.
 const NETVAR_OUTPUTS: [&str; 2] = ["ToggleAvBayUnderglow", "ToggleFlightBuzzer"];
@@ -84,6 +91,8 @@ struct Observation {
     board_proof_policy: Option<bool>,
     board_proof_test_fire: bool,
     netvar: Option<u8>,
+    /// The primary's HITL valve warning: its `launch_seen_utc_ms`.
+    hitl_launch_reset: Option<i64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LaunchOrigin {
@@ -143,7 +152,12 @@ impl Observation {
         out.extend(self.step_bits.to_le_bytes());
         if let Some((active, required, proven, ages)) = self.board_guard {
             out.extend([
-                if self.netvar.is_some() && self.board_proof_policy.is_some() {
+                if self.hitl_launch_reset.is_some()
+                    && self.netvar.is_some()
+                    && self.board_proof_policy.is_some()
+                {
+                    7
+                } else if self.netvar.is_some() && self.board_proof_policy.is_some() {
                     6
                 } else if self.board_proof_policy.is_some() {
                     5
@@ -172,6 +186,9 @@ impl Observation {
                         );
                         if let Some(netvar) = self.netvar {
                             out.push(netvar);
+                            if let Some(at) = self.hitl_launch_reset {
+                                out.extend(&at.clamp(0, HITL_MAX_MS).to_le_bytes()[..6]);
+                            }
                         }
                     }
                 }
@@ -182,7 +199,7 @@ impl Observation {
     fn decode(bytes: &[u8]) -> Option<Self> {
         if !matches!(
             bytes.len(),
-            LEN | BOARD_LEN | ORIGIN_LEN | SAFETY_LEN | PROOF_POLICY_LEN | NETVAR_LEN
+            LEN | BOARD_LEN | ORIGIN_LEN | SAFETY_LEN | PROOF_POLICY_LEN | NETVAR_LEN | HITL_LEN
         ) || bytes[0] != VERSION
             || bytes[1] & !31 != 0
             || bytes[26] & !31 != 0
@@ -198,6 +215,7 @@ impl Observation {
         if bytes.len() != LEN
             && (bytes[57]
                 != match bytes.len() {
+                    HITL_LEN => 7,
                     NETVAR_LEN => 6,
                     PROOF_POLICY_LEN => 5,
                     SAFETY_LEN => 4,
@@ -230,7 +248,7 @@ impl Observation {
         {
             return None;
         }
-        if bytes.len() == NETVAR_LEN && (bytes[87] & 2 == 0 || !netvar_valid(bytes[88])) {
+        if bytes.len() >= NETVAR_LEN && (bytes[87] & 2 == 0 || !netvar_valid(bytes[88])) {
             return None;
         }
         let word = |i| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
@@ -267,7 +285,12 @@ impl Observation {
             board_proof_policy: (bytes.len() >= PROOF_POLICY_LEN && bytes[87] & 2 != 0)
                 .then(|| bytes[87] & 1 != 0),
             board_proof_test_fire: bytes.len() >= PROOF_POLICY_LEN && bytes[87] & 4 != 0,
-            netvar: (bytes.len() == NETVAR_LEN).then(|| bytes[88]),
+            netvar: (bytes.len() >= NETVAR_LEN).then(|| bytes[88]),
+            hitl_launch_reset: (bytes.len() == HITL_LEN).then(|| {
+                let mut at = [0; 8];
+                at[..6].copy_from_slice(&bytes[89..95]);
+                i64::from_le_bytes(at)
+            }),
         })
     }
 }
@@ -396,6 +419,11 @@ pub fn encode_control_observation(state: &AppState, max_bytes: usize) -> Vec<u8>
                 crate::sequences::network_output_view(cmd).expect("network-variable output")
             }))
         }),
+        // Display only: the primary's own warning, as its policy carries it.
+        hitl_launch_reset: (max_bytes >= HITL_LEN)
+            .then_some(policy.hitl_launch_reset.as_ref())
+            .flatten()
+            .map(|warning| warning.launch_seen_utc_ms),
     };
     for (i, name) in crate::command_proxy::command_catalog()
         .iter()
@@ -519,6 +547,7 @@ pub(crate) fn simulated_idle_observation() -> Vec<u8> {
         board_proof_policy: None,
         board_proof_test_fire: false,
         netvar: None,
+        hitl_launch_reset: None,
     }
     .encode()
 }
@@ -620,6 +649,7 @@ pub(crate) fn legacy_observation(bytes: &[u8]) -> Vec<u8> {
         observation.launch_revision = None;
         observation.safety = None;
         observation.board_proof_policy = None;
+        observation.hitl_launch_reset = None;
         observation.encode()
     } else {
         bytes.to_vec()
@@ -775,7 +805,15 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
             local_phase_controls_reason: None,
             launch_zero: None,
             station_recovery: None,
-            hitl_launch_reset: None,
+            // The primary's HITL valve warning as it last reported it, kept
+            // while the observation is cached (also when stale: a caution
+            // about the boards' state, which only the primary clears, after
+            // Reset all boards). Text and command list are the shared
+            // definitions (hitl_launch_watch); presence and time are the
+            // primary's.
+            hitl_launch_reset: r
+                .hitl_launch_reset
+                .map(crate::hitl_launch_watch::Warning::seen_at),
             key_enabled: fresh && r.flags & 1 != 0,
             software_buttons_enabled: fresh && r.flags & 2 != 0,
             controls: crate::command_proxy::command_catalog()

@@ -748,6 +748,10 @@ Frontend expectations:
   `StartFillDumpTest` and `OpenDumpForTest` (to-do 697; `EndFillDumpTest` is not listed). Presentation only: it never
   enables, refuses, holds or changes a command, and nothing in admission, Launch or
   ABORT reads it (`backend/src/hitl_launch_watch.rs`, to-do 413).
+  On an RRLS it is the primary's warning, as the primary reports it in the mirrored
+  observation (same `message` and `commands`, the primary's `launch_seen_utc_ms`); it
+  stays while that observation is cached, even stale, and is absent with no primary
+  observation and during RRLS takeover (to-do 714).
 
 ### `GET /api/vehicle/geometry`
 

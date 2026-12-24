@@ -710,3 +710,19 @@ run's list row adds `preview` `{x_s:[seconds from ignition], y:[values], kind:"t
 the same shape as the fire and flight list previews (thrust in N for a ground test, altitude in m
 for a flight; about 40 points, the peak and the end kept; null below two points) for the Motors
 and Flight grids.
+
+## HITL valve warning on an RRLS
+
+Full description: [backend/rrls.md](backend/rrls.md) ("Requests through the primary station");
+field in [frontend/api.md](frontend/api.md) (`GET /api/action_policy`).
+
+- `hitl_launch_reset` (`{message, launch_seen_utc_ms, commands}`) is in an RRLS's action policy
+  exactly when its primary's policy has it, with the primary's `launch_seen_utc_ms`; the app
+  treats it as on a primary (notice, post-press alert). The RRLS never computes it.
+- Kept while the primary's observation is cached, also when stale; absent with no primary
+  observation and during RRLS takeover.
+- Display only: no command, enable, admission or takeover change. Carried in the observation
+  the RRLS already fetches (six bytes, only while the warning is on); no new request.
+- Update both stations together: an older RRLS rejects the 95-byte observation, so while the
+  warning is on its primary view goes stale (controls disabled, Launch readiness "Update both
+  stations"). Fails closed; ABORT does not depend on it.

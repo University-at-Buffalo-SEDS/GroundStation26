@@ -407,7 +407,29 @@ and no readiness check or command is pending, a paired RRLS sends one signed
 observation query every 10 s with a fresh nonce. Query plus reply stay under
 55 B/s worst case, about a fifth of the 256 B/s settings allowance. A lost reply
 is not retried; rows simply age and expire as before. Host temperature
-currently travels from primary to RRLS only. Unknown pressures,
+currently travels from primary to RRLS only.
+
+The same observation carries the primary's HITL valve warning (action policy
+`hitl_launch_reset`, see [station-modes.md](station-modes.md)): six more bytes
+(its `launch_seen_utc_ms`, 95 of the 96 the observation may use), sent only
+while the primary's own policy has the warning, so nothing extra travels
+otherwise and no request was added. The RRLS's action policy then has the
+primary's warning (time from the primary; the text and valve list are the
+shared definitions in `hitl_launch_watch.rs`), so the app's notice and its
+post-press alert work on an RRLS too. The RRLS never computes it itself. It is
+display only: no enable, admission, takeover or sending changes. A stale
+observation keeps the last reported warning (it is a caution about the boards'
+state, which only the primary clears after Reset all boards; stale RRLS valve
+controls are disabled anyway); with no primary observation (disconnected,
+connection changed) and during RRLS takeover (its own policy, in which the
+fill-system valves are disabled) there is none.
+
+Update both stations together. An RRLS on older software accepts at most the
+89-byte observation and rejects the 95-byte one, so while the primary's HITL
+warning is on, that RRLS's view of the primary goes stale: its controls are
+disabled and Launch readiness reports "Update both stations". This fails
+closed, and ABORT does not depend on the observation; it is the same as the
+earlier 87-, 88- and 89-byte extensions. Unknown pressures,
 baselines and primary configuration are not replaced by RRLS-local values. A later
 host receipt is not proof that a board generated its report after a command.
 
