@@ -31,16 +31,21 @@ fn kind(
     }
 }
 
-/// The Pico-Fi entry of `GET /api/firmware/targets`.
-pub(super) fn target(state: &AppState, ota_refusal: Option<String>) -> FirmwareTarget {
+/// The Pico-Fi entry of `GET /api/firmware/targets`: none on a station
+/// without a Pico-Fi link; listed but unavailable, with the reason, when
+/// more than one is open.
+pub(super) fn target(state: &AppState, ota_refusal: Option<String>) -> Option<FirmwareTarget> {
     let port = crate::comms::picofi_ota_port();
+    if matches!(&port, Err(reason) if reason == crate::comms::PICOFI_NO_LINK) {
+        return None;
+    }
     let (connected, link, reason) = match &port {
         Ok(port) => (port.connected(), Some(port.label().to_string()), None),
         Err(reason) => (false, None, Some(reason.clone())),
     };
     let status = picofi::last_status();
     let no_boot = "the Pico-Fi bootloader is flashed over USB or SWD only";
-    FirmwareTarget {
+    Some(FirmwareTarget {
         board: picofi::TARGET.into(),
         board_label: picofi::LABEL.into(),
         hostname: link.clone().unwrap_or_default(),
@@ -55,7 +60,7 @@ pub(super) fn target(state: &AppState, ota_refusal: Option<String>) -> FirmwareT
         },
         unavailable_reason: port
             .is_err()
-            .then_some("no Pico-Fi TCP link is configured on this station"),
+            .then_some("Pico-Fi updates need exactly one Pico-Fi TCP link on this station"),
         update_kinds: vec![
             match &reason {
                 None => kind(firmware_update::UpdateKind::Firmware, "available", None),
@@ -86,7 +91,7 @@ pub(super) fn target(state: &AppState, ota_refusal: Option<String>) -> FirmwareT
             status_seen_at_ms: status.as_ref().map(|(_, at)| *at),
             status: status.map(|(status, _)| status),
         }),
-    }
+    })
 }
 
 fn port() -> Result<Arc<crate::comms::PicoFiOtaPort>, axum::response::Response> {

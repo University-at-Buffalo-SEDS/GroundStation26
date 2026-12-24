@@ -295,7 +295,7 @@ async fn request_resending(
     let mut tries = 0;
     loop {
         match request(port, op, payload, limit).await {
-            Err(PortError::Timeout) if tries < RESENDS => tries += 1,
+            Err(PortError::Timeout | PortError::Withdrawn) if tries < RESENDS => tries += 1,
             other => return other,
         }
     }
@@ -555,8 +555,8 @@ async fn upload(job: &PicoJob, bundle: &Bundle) -> Result<(), Stop> {
             let end = match request(&job.port, OP_END, &[], timing::VERIFY).await {
                 Ok(reply) => reply,
                 Err(PortError::Reconnected | PortError::NotConnected) => continue 'session,
-                // A lost END reply: STATUS says whether it staged.
-                Err(PortError::Timeout) => {
+                // A lost END reply (or END never sent): STATUS says whether it staged.
+                Err(PortError::Timeout | PortError::Withdrawn) => {
                     match request_resending(&job.port, OP_STATUS, &[], timing::REPLY).await {
                         Ok(reply) => reply,
                         Err(PortError::Reconnected | PortError::NotConnected) => {
@@ -707,14 +707,24 @@ async fn install_inner(job: &PicoJob, holds: &LinkHold) -> Result<String, Stop> 
     );
     // Never resent: a lost reply may mean the Pico is already restarting.
     // The holds stay then: each board ends its own when the link returns.
-    let reply = request(&job.port, OP_INSTALL, &[], timing::VERIFY)
-        .await
-        .map_err(|e| {
-            Stop::Failed(format!(
+    // An INSTALL that timed out still queued was withdrawn and never sent,
+    // so the Pico keeps running and the holds are cancelled.
+    let reply = match request(&job.port, OP_INSTALL, &[], timing::VERIFY).await {
+        Ok(reply) => reply,
+        Err(PortError::Withdrawn) => {
+            holds.cancel(&held);
+            return Err(Stop::Failed(format!(
+                "{}; Install did not happen and the Pico-Fi keeps running its firmware",
+                port_error(PortError::Withdrawn)
+            )));
+        }
+        Err(e) => {
+            return Err(Stop::Failed(format!(
                 "{}; the Pico-Fi may be restarting. Probe it once the bridge link is back.",
                 port_error(e)
-            ))
-        })?;
+            )));
+        }
+    };
     MANAGER.amend(job.id, |s| s.picofi = Some(reply.status.clone()));
     if reply.code != CODE_OK {
         holds.cancel(&held);

@@ -209,7 +209,9 @@ FINISH ([firmware-update-truth.md](firmware-update-truth.md)).
 ## Pico-Fi bridge updates
 
 The Pico-Fi (the RP2040 Ethernet bridge of the fill box link) is one more
-target, `PICOFI`, in the same routes and job list. It takes signed `.pfw`
+target, `PICOFI`, in the same routes and job list. It is listed only on a
+station with a Pico-Fi link (unavailable, with the reason, when more than one
+is open). It takes signed `.pfw`
 bundles (Pico-Fi `OTA.md`: 128-byte header with `PFFW`, the version, the role
 and an Ed25519 signature, then the image of at most 512 KiB). The station
 checks the shape of the file; the Pico checks the signature, the key and the
@@ -229,7 +231,12 @@ worker always sends a waiting bridge frame first; an update frame goes only
 when no bridge frame waits, from its own one-frame queue, so it never takes a
 bridge queue slot and at most one update frame (at most 1034 bytes) is ahead
 of a bridge frame. Replies go to their own channel and are dropped, never
-waited for, when nobody reads them. ABORT, Launch and every other command are
+waited for, when nobody reads them. A request that times out before the
+worker took it (the link stayed busy with bridge frames) is withdrawn from the
+queue and never sent: the worker claims each request's id before writing it,
+and the waiting side takes the claim back on timeout. Its status then says it
+was withdrawn and not sent; a request the worker already took went out and
+only its reply is missing ("timed out waiting for the Pico-Fi reply"). ABORT, Launch and every other command are
 bridge data and pass exactly as before. A Pico without update support drops
 the connection when it sees a `B6` frame (it reconnects at once); the station
 sends update frames only on an operator request.
@@ -252,7 +259,10 @@ Actuator Board in the topology must confirm by its own state that it is at rest
 (the link hold, [link-hold.md](link-hold.md)); INSTALL goes only once every one
 holds, read twice 200 ms apart, otherwise Install is refused with the board's
 reason and the other holds are cancelled. INSTALL is sent once
-(never resent: a lost reply can mean the Pico is already restarting). The job
+(never resent: a lost reply can mean the Pico is already restarting, so the
+holds stay and each board ends its own when the link returns). An INSTALL
+withdrawn before it went out fails with "Install did not happen and the
+Pico-Fi keeps running its firmware" and the holds are cancelled. The job
 ends `prepared_reboot_unverified`: the Pico restarts about 0.5 s after the
 reply, the bootloader swaps the firmware (estimated 20 to 60 s, not measured)
 and the new firmware runs on trial until it has booted and is responsive;

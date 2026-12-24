@@ -622,7 +622,8 @@ Full description: [backend/firmware-update.md](backend/firmware-update.md); rout
   commands and for sequence starts ("`<command>` refused: firmware update `<id>` to the `<board>` is running; ...").
   ABORT, Launch, flight-computer commands and the safe directions always pass; a safe direction to the board or an
   ABORT cancels the update (phase `cancelled`, message with the reason).
-- Pico-Fi bridge: the targets list ends with a `PICOFI` entry (`workflow` `picofi_bridge`, `artifact_kind`
+- Pico-Fi bridge: on a station with a Pico-Fi link the targets list ends with a `PICOFI` entry (none without a link;
+  unavailable, with `unavailable_reason`, when more than one is open; `workflow` `picofi_bridge`, `artifact_kind`
   `picofi_bundle`, `discovered` = bridge session up, `picofi: {link, connected, status, status_seen_at_ms, link_hold}`).
   `POST /api/firmware/flash/PICOFI` takes a signed `.pfw` (job ends in the new phase `staged`; jobs carry `picofi`,
   the Pico's last answer). `POST /api/firmware/targets/PICOFI/install` (200 with the job, 409 refused, 502 no reply),

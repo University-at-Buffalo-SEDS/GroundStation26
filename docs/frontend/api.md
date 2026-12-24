@@ -670,13 +670,14 @@ The Pico-Fi bridge is a target of the same routes
 ([firmware-update.md](../backend/firmware-update.md#pico-fi-bridge-updates)). Upload, probe and Install are refused
 (409) exactly when a board update is (the same check, same reason text); Abort, Confirm and Cancel never are.
 
-- `GET /api/firmware/targets` ends with `{board: "PICOFI", board_label: "Pico-Fi", workflow: "picofi_bridge",
+- `GET /api/firmware/targets` ends, on a station with a Pico-Fi link, with `{board: "PICOFI", board_label: "Pico-Fi", workflow: "picofi_bridge",
   artifact_kind: "picofi_bundle", discovered, supported, update_kinds, ota_refusal, picofi: {link, connected, status,
   status_seen_at_ms, link_hold}}`. `link_hold`: the boards' last planned-outage hold reports, `[{board, state, code,
   reason, reported_at_ms, expires_at_ms, active}]` (`state` `held`, `ended`, `refused` or `none`;
   [link-hold.md](../backend/link-hold.md)). `status` is the Pico's last answer: `{request, code, result, phase, received, total, version,
   on_trial, reverted, no_bootloader, message}`, `phase` `idle`, `receiving`, `staged`, `failed` or `installing`.
-  Without a Pico-Fi link: `supported: false`, `workflow: "unavailable"`, `picofi` left out.
+  Without a Pico-Fi link the entry is not listed. With more than one open: `supported: false`,
+  `workflow: "unavailable"`, `unavailable_reason` says why, `picofi` left out.
 - `POST /api/firmware/flash/PICOFI`: the signed `.pfw` bundle as the body, `X-Firmware-Filename` ending in `.pfw`;
   `202` with a job that ends `staged` (nothing restarts). The same bundle again resumes where the Pico stopped. 400
   for a file that is not a Pico-Fi bundle, 503 when the Pico is not on the link.

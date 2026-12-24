@@ -9,6 +9,12 @@
 //! channel, dropped rather than waited for when it is full. The update side
 //! only ever calls `try_send`; nothing here can block the router, the socket
 //! worker or a command such as ABORT or Launch.
+//!
+//! A request that times out while still queued is withdrawn: each request has
+//! an id, the worker claims that id before it writes the frame, and the
+//! exchange takes the claim back on timeout. A withdrawn frame is skipped and
+//! never sent (`PortError::Withdrawn`); one the worker already took went out
+//! and only its reply is missing (`PortError::Timeout`).
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -29,8 +35,12 @@ pub(crate) enum PortError {
     NotConnected,
     /// The session ended or was replaced while waiting; the reply is lost.
     Reconnected,
-    /// No reply in time; the request may be resent.
+    /// The request went out but no reply came in time; it may be resent.
+    /// After INSTALL this means the Pico may be restarting.
     Timeout,
+    /// No reply in time and the request never went out (the link stayed
+    /// busy): it was withdrawn from the queue and will not be sent.
+    Withdrawn,
     /// The request is malformed (empty or too long).
     Invalid,
 }
@@ -41,6 +51,9 @@ impl std::fmt::Display for PortError {
             Self::NotConnected => "the Pico-Fi bridge link is not connected",
             Self::Reconnected => "the Pico-Fi bridge link reconnected before the reply",
             Self::Timeout => "timed out waiting for the Pico-Fi reply",
+            Self::Withdrawn => {
+                "the request did not go out in time (the Pico-Fi link stayed busy); it was withdrawn and not sent"
+            }
             Self::Invalid => "invalid Pico-Fi update request",
         })
     }
@@ -49,7 +62,11 @@ impl std::fmt::Display for PortError {
 /// The update side of one Pico-Fi TCP link.
 pub(crate) struct OtaPort {
     ready_generation: Arc<AtomicU64>,
-    requests: SyncSender<(u64, Vec<u8>)>,
+    /// (session, request id, frame).
+    requests: SyncSender<(u64, u64, Vec<u8>)>,
+    /// Id of the request queued and not yet taken by the worker, 0 none.
+    queued: Arc<AtomicU64>,
+    next_id: AtomicU64,
     /// Held for a whole request and its reply: one exchange at a time.
     replies: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<(u64, Vec<u8>)>>,
     label: String,
@@ -58,7 +75,9 @@ pub(crate) struct OtaPort {
 
 /// The socket worker's ends of the update queues.
 pub(super) struct WorkerSide {
-    pub(super) requests: Receiver<(u64, Vec<u8>)>,
+    pub(super) requests: Receiver<(u64, u64, Vec<u8>)>,
+    /// Shared with the port: the worker claims a request's id before sending it.
+    pub(super) queued: Arc<AtomicU64>,
     pub(super) replies: tokio::sync::mpsc::Sender<(u64, Vec<u8>)>,
 }
 
@@ -80,10 +99,12 @@ impl WorkerSide {
 }
 
 /// The next frame for the socket: a bridge frame whenever one waits, an
-/// update frame only when none does. Frames of another session are skipped.
+/// update frame only when none does. Frames of another session, and update
+/// frames whose exchange withdrew them (timed out), are skipped.
 pub(super) fn next_outgoing(
     data: &Receiver<(u64, Vec<u8>)>,
-    update: &Receiver<(u64, Vec<u8>)>,
+    update: &Receiver<(u64, u64, Vec<u8>)>,
+    queued: &AtomicU64,
     generation: u64,
 ) -> Result<Option<Vec<u8>>, ()> {
     loop {
@@ -96,7 +117,14 @@ pub(super) fn next_outgoing(
     }
     loop {
         match update.try_recv() {
-            Ok((g, bytes)) if g == generation => return Ok(Some(bytes)),
+            Ok((g, id, bytes))
+                if g == generation
+                    && queued
+                        .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok() =>
+            {
+                return Ok(Some(bytes));
+            }
             Ok(_) => continue,
             Err(_) => return Ok(None),
         }
@@ -115,9 +143,12 @@ impl OtaPort {
     pub(super) fn new(ready_generation: Arc<AtomicU64>, label: String) -> (Arc<Self>, WorkerSide) {
         let (requests, worker_requests) = mpsc::sync_channel(REQUEST_DEPTH);
         let (worker_replies, replies) = tokio::sync::mpsc::channel(REPLY_DEPTH);
+        let queued = Arc::new(AtomicU64::new(0));
         let port = Arc::new(Self {
             ready_generation,
             requests,
+            queued: queued.clone(),
+            next_id: AtomicU64::new(1),
             replies: tokio::sync::Mutex::new(replies),
             label,
             dropped_replies: AtomicU64::new(0),
@@ -126,6 +157,7 @@ impl OtaPort {
             port,
             WorkerSide {
                 requests: worker_requests,
+                queued,
                 replies: worker_replies,
             },
         )
@@ -177,18 +209,26 @@ impl OtaPort {
             return Err(PortError::NotConnected);
         }
         let deadline = tokio::time::Instant::now() + limit;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Claimable from now on; a withdrawn older frame still in the queue
+        // carries another id and is skipped.
+        self.queued.store(id, Ordering::Release);
         let mut pending = Some(frame(UPDATE_MAGIC, request));
         loop {
             if self.ready_generation.load(Ordering::Acquire) != generation {
+                self.withdraw(id);
                 return Err(PortError::Reconnected);
             }
             if let Some(bytes) = pending.take() {
                 // The queue holds one frame; it is free once the worker
-                // took the previous one.
-                match self.requests.try_send((generation, bytes)) {
+                // took (or skipped) the previous one.
+                match self.requests.try_send((generation, id, bytes)) {
                     Ok(()) => {}
-                    Err(TrySendError::Full((_, bytes))) => pending = Some(bytes),
-                    Err(TrySendError::Disconnected(_)) => return Err(PortError::NotConnected),
+                    Err(TrySendError::Full((_, _, bytes))) => pending = Some(bytes),
+                    Err(TrySendError::Disconnected(_)) => {
+                        self.withdraw(id);
+                        return Err(PortError::NotConnected);
+                    }
                 }
             }
             let wait = if pending.is_some() {
@@ -208,13 +248,28 @@ impl OtaPort {
                         return Ok(reply);
                     }
                 }
-                Ok(None) => return Err(PortError::NotConnected),
+                Ok(None) => {
+                    self.withdraw(id);
+                    return Err(PortError::NotConnected);
+                }
                 Err(_) if tokio::time::Instant::now() >= deadline => {
-                    return Err(PortError::Timeout);
+                    return Err(if self.withdraw(id) {
+                        PortError::Withdrawn
+                    } else {
+                        PortError::Timeout
+                    });
                 }
                 Err(_) => {}
             }
         }
+    }
+
+    /// Takes back request `id` if the worker has not claimed it: true when it
+    /// was never sent.
+    fn withdraw(&self, id: u64) -> bool {
+        self.queued
+            .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 }
 
@@ -226,13 +281,16 @@ pub(super) fn register(port: &Arc<OtaPort>) {
     ports.push(Arc::downgrade(port));
 }
 
+/// `current`'s answer when the station has no Pico-Fi link.
+pub(crate) const NO_LINK: &str = "no Pico-Fi TCP link is configured on this station";
+
 /// The station's Pico-Fi link, if exactly one is open.
 pub(crate) fn current() -> Result<Arc<OtaPort>, String> {
     let mut ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     ports.retain(|p| p.strong_count() > 0);
     let live = ports.iter().filter_map(Weak::upgrade).collect::<Vec<_>>();
     match live.len() {
-        0 => Err("no Pico-Fi TCP link is configured on this station".into()),
+        0 => Err(NO_LINK.into()),
         1 => Ok(live.into_iter().next().expect("one port")),
         n => Err(format!(
             "{n} Pico-Fi TCP links are open; Pico-Fi updates need exactly one"

@@ -470,7 +470,7 @@ fn worker(
             for _ in 0..8 {
                 if pending.is_none() {
                     // Bridge data first; an update frame only when none waits.
-                    match ota_port::next_outgoing(&tx, &ota.requests, generation) {
+                    match ota_port::next_outgoing(&tx, &ota.requests, &ota.queued, generation) {
                         Ok(Some(bytes)) => pending = Some((bytes, 0, Instant::now())),
                         Ok(None) | Err(()) => break,
                     }

@@ -7,17 +7,21 @@ use super::*;
 fn bridge_data_goes_before_update_frames_and_old_sessions_are_skipped() {
     let (data_tx, data) = mpsc::sync_channel(8);
     let (update_tx, update) = mpsc::sync_channel(8);
-    update_tx.send((2, vec![0xb6])).unwrap();
+    let queued = AtomicU64::new(7);
+    update_tx.send((2, 7, vec![0xb6])).unwrap();
     data_tx.send((1, vec![0])).unwrap();
     data_tx.send((2, vec![1])).unwrap();
     data_tx.send((2, vec![2])).unwrap();
-    let next = || ota_port::next_outgoing(&data, &update, 2).unwrap();
+    let next = || ota_port::next_outgoing(&data, &update, &queued, 2).unwrap();
     assert_eq!(next(), Some(vec![1]));
     assert_eq!(next(), Some(vec![2]));
     assert_eq!(next(), Some(vec![0xb6]));
     assert_eq!(next(), None);
-    update_tx.send((1, vec![0xb6])).unwrap();
+    queued.store(8, Ordering::Release);
+    update_tx.send((1, 8, vec![0xb6])).unwrap();
     assert_eq!(next(), None, "an update frame of an old session is dropped");
+    update_tx.send((2, 9, vec![0xb6])).unwrap();
+    assert_eq!(next(), None, "a withdrawn update frame is dropped");
 }
 
 #[test]
@@ -43,7 +47,16 @@ fn a_waiting_update_frame_never_takes_a_bridge_slot() {
         .build()
         .unwrap();
     let waited = runtime.block_on(ota.exchange(&[4, 0], Duration::from_millis(5)));
-    assert_eq!(waited, Err(ota_port::PortError::Timeout));
+    assert_eq!(waited, Err(ota_port::PortError::Withdrawn));
+    // The next exchange queues its frame behind the withdrawn one.
+    let ota_next = ota.clone();
+    let next = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(ota_next.exchange(&[4, 1], Duration::from_millis(300)))
+    });
     for i in 0..DEPTH {
         device.send_data(&[i as u8]).unwrap();
     }
@@ -53,15 +66,51 @@ fn a_waiting_update_frame_never_takes_a_bridge_slot() {
     );
     // The worker still takes every bridge frame before the update frame.
     for i in 0..DEPTH {
-        let frame = ota_port::next_outgoing(&outgoing, &worker.requests, 4)
+        let frame = ota_port::next_outgoing(&outgoing, &worker.requests, &worker.queued, 4)
             .unwrap()
             .unwrap();
         assert_eq!(frame, vec![0xb5, 0x4e, 1, 0, i as u8]);
     }
-    let frame = ota_port::next_outgoing(&outgoing, &worker.requests, 4)
-        .unwrap()
+    // The withdrawn frame is skipped; the waiting exchange's frame goes out.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let frame = loop {
+        match ota_port::next_outgoing(&outgoing, &worker.requests, &worker.queued, 4).unwrap() {
+            Some(frame) => break frame,
+            None => {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    };
+    assert_eq!(frame, vec![0xb6, 0x4f, 2, 0, 4, 1]);
+    // Taken by the worker, so its timeout is a lost reply, not a withdrawal.
+    assert_eq!(next.join().unwrap(), Err(ota_port::PortError::Timeout));
+}
+
+#[test]
+fn a_request_that_timed_out_in_the_queue_is_never_sent() {
+    let ready = Arc::new(AtomicU64::new(3));
+    let (ota, worker) = OtaPort::new(ready, "test".into());
+    let (_data_tx, data) = mpsc::sync_channel::<(u64, Vec<u8>)>(1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap();
-    assert_eq!(frame, vec![0xb6, 0x4f, 2, 0, 4, 0]);
+    // The worker is busy (never polls): INSTALL times out still queued.
+    let waited = runtime.block_on(ota.exchange(&[0x05, 9], Duration::from_millis(5)));
+    assert_eq!(waited, Err(ota_port::PortError::Withdrawn));
+    assert!(
+        waited
+            .unwrap_err()
+            .to_string()
+            .contains("withdrawn and not sent"),
+        "the status says it was not sent"
+    );
+    // When the worker frees up, nothing goes out.
+    assert_eq!(
+        ota_port::next_outgoing(&data, &worker.requests, &worker.queued, 3).unwrap(),
+        None
+    );
 }
 
 #[test]
