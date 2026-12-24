@@ -5,6 +5,8 @@ independently.
 
 ## Structure
 
+- [Station command repeats](station-command-repeats.md): every place the station resends a
+  board command, with trigger, interval, stop and the msg219 repeat rules.
 - [Launch gate](testing/launch-gate.md): compares the station's Launch behaviour (commands,
   timing, acceptance and denial, after Launch) between versions; run it before a branch lands.
 - [Build progress](build-progress.md): the live view of `build.py`, plain output, logs and
