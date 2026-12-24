@@ -19,6 +19,7 @@ mod dequeue_and_clock;
 mod flight_commands;
 mod flight_state_commands;
 mod launch_core;
+mod launch_gate;
 mod pressure_power_ingress;
 mod radio_worker;
 mod rfboard_scheduler;

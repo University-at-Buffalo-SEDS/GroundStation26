@@ -1,0 +1,85 @@
+# Launch gate
+
+Rylan's rule (msg205): a change to the station may not change a Launch. The
+command, its acceptance, its timing, the igniter/Pilot sequence and what the
+station does after Launch stay as they were. The launch gate checks this. It
+runs the same trace test in two or more versions of the station and compares
+the results (to-do 297).
+
+## Running it
+
+```
+python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
+```
+
+- `--ref REF` exports a git revision (`git archive`, so no worktree is left
+  behind) into a temporary folder.
+- `--current` uses this checkout as it is, including uncommitted changes.
+- The first version you name is the reference. Each of the others is
+  compared with it.
+- Each version is built and traced in Normal and in Test Fire. The output goes
+  to `target/launch-gate/`: one `.trace` and one `.log` per version, and
+  `summary.txt`.
+- Exit status: 0 when every trace is equal and every case passed, 1 when there
+  is a difference or a failed case, 2 when a version does not build.
+- `CARGO_TARGET_DIR` is used if it is set. A build per version takes a few
+  minutes.
+
+On its own, the trace test runs like any other backend test:
+
+```
+cargo test -p groundstation_backend telemetry_task::tests::launch_gate -- --test-threads=1 --nocapture
+GS_TEST_STATION_MODE=test_fire cargo test -p groundstation_backend telemetry_task::tests::launch_gate -- --test-threads=1 --nocapture
+```
+
+## What is traced
+
+The test is `backend/src/telemetry_task/tests/launch_gate.rs`. The script
+copies this file into every compared version, so it may use only test seams
+that exist in all of them (from cfc98f99 on). Each case runs in its own
+process. It uses the production Launch handlers (the worker's dispatch of a
+queued Launch, with zero before Launch off), a real SEDSnet router with warm
+Actuator/Valve Board peers and the armed fixture the other Launch tests use.
+The safety supervisor runs as it does at the station. One extra router side
+records every packet the station writes to the Valve Board, Actuator Board,
+flight computer and FLIGHT_STATE endpoints. That side takes no part in reliable
+delivery, so each send by the station shows once and SEDSnet's own
+retransmissions do not.
+
+| Case | What happens | Covers |
+|---|---|---|
+| `accepted` | Launch is pressed. A second press follows 1 s later. At 2 s the Valve Board's sequence status starts the T-clock. From 4 s on, the Valve Board, Actuator Board, Gateway and DAQ go silent, and the DAQ reports GENERIC_ERROR every 0.5 s until 19 s, which is longer than any lost-board limit. | The commands sent, their order and their times. The refusal of a second press. The T-clock start. That no automatic ABORT and no other command follows after Launch (the test fails if an ABORT is written). The station state after Launch. |
+| `refused_vent_open` | Vent is reported open. Launch is pressed. | Denial: the reason, no packet. |
+| `refused_after_automatic_abort` | An automatic abort is latched. Launch is pressed. | Denial: the reason, no packet. |
+
+Each trace line starts with `LAUNCH_GATE|<case>|<mode>|`:
+
+- `PKT|<ms after the press>|<type>|<sender>|<endpoints>|<payload hex>`. The
+  stamp is left out because it is the clock.
+- `NOTE|<ms>|<text>`: the notifications the operator sees, in order.
+- `PRESS|first|<ms>` and `PRESS|second|<ms>`.
+- `STATE|<point>|launch=…|abort=…|flight=…|clock=…|allowed=…`: the Launch and
+  Abort indicators, the flight state, the T-clock, and which of Launch, Abort,
+  Igniter, Pilot, Dump, Vent, Nitrogen, Nitrous and Cancel Fill the action
+  policy allows. This is read before the press, after it, at the T-clock start,
+  when the boards are lost, and at the end.
+
+Two traces are equal when they have the same packets in the same order (type,
+sender, endpoints and payload), the same notes, presses and state lines, and
+packet and note times within 400 ms of each other (`--tolerance-ms`). The runs
+use real time.
+
+## Limits
+
+- The igniter and Pilot are switched by the Valve and Actuator Boards (VB
+  drives the sequence after the station's `VALVE_COMMAND Sequence`). The
+  station's part of that sequence is the Launch packets, the T-clock and its
+  lock-out of other commands, and those are traced. The boards' own timing is
+  checked in the firmware and simulator suites, not here.
+- After the press the peers do not answer: their acknowledgements are not
+  simulated. The station therefore sees its Launch go out with no board
+  answer, the same in every version.
+- An operator's ABORT after Launch is not traced. Its approved changes
+  ("an ABORT beats an older Launch", the button lock) are not Launch changes
+  and have their own tests.
+- Zero before Launch (opt-in, off by default) is not traced.

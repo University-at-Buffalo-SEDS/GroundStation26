@@ -5,6 +5,8 @@ independently.
 
 ## Structure
 
+- [Launch gate](testing/launch-gate.md): compares the station's Launch behaviour (commands,
+  timing, acceptance and denial, after Launch) between versions; run it before a branch lands.
 - [Build progress](build-progress.md): the live view of `build.py`, plain output, logs and
   time estimates.
 - [Private motor data files](motor-data.md): the folder the hybrid motor model
