@@ -88,6 +88,17 @@ holds are cancelled too and the job says "INSTALL was not sent: Install did
 not happen and the Pico-Fi keeps running its firmware". Only when it may have
 gone out (the worker took it) does the job say the Pico may be restarting.
 
+### Flash pauses during a Pico-Fi update (accepted)
+
+Rylan, 2026-12-24: station-sent Pico-Fi updates are accepted with the RP2040's
+flash pauses. While the Pico erases flash for the upload it stops serving the
+bridge for up to 400 ms at a time, and END adds about 0.15 s for the signature
+check. Upload and Install are sent only in Startup or Idle (the OTA gate,
+checked again before every chunk), and Install only with every board's link
+hold, so a pause never meets a Launch or a board that trips on the link. A
+command sent during a pause, ABORT included, waits for it (up to about
+0.4 s) and is not lost: bridge frames stay queued on the TCP link.
+
 ## On a board
 
 Nothing changes while held: the board is at rest, where its link-loss abort
