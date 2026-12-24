@@ -213,7 +213,14 @@ impl Trace {
     fn packets(&self, rig: &Rig) {
         for (at, wire) in rig.written.lock().unwrap().iter() {
             let Ok(packet) = serialize::unpack_packet(wire) else {
-                self.line("RAW", format!("{}|{}", at.duration_since(self.pressed).as_millis(), hex(wire)));
+                self.line(
+                    "RAW",
+                    format!(
+                        "{}|{}",
+                        at.duration_since(self.pressed).as_millis(),
+                        hex(wire)
+                    ),
+                );
                 continue;
             };
             let endpoints = packet
@@ -282,7 +289,11 @@ async fn trace(case: Case) {
     trace.line("PRESS", format!("first|{}", trace.at()));
     trace.notes(&state);
     trace.state("after_press", &state);
-    let run_ms: u128 = if case == Case::Accepted { 19_000 } else { 2_000 };
+    let run_ms: u128 = if case == Case::Accepted {
+        19_000
+    } else {
+        2_000
+    };
     let (mut second, mut clock, mut lost) = (false, false, false);
     let mut last_error = 0;
     while trace.at() < run_ms {
@@ -305,7 +316,10 @@ async fn trace(case: Case) {
         }
         if lost {
             // Only the AV bay boards are still heard.
-            mark_seen(&state, &[Board::FlightComputer, Board::RFBoard, Board::PowerBoard]);
+            mark_seen(
+                &state,
+                &[Board::FlightComputer, Board::RFBoard, Board::PowerBoard],
+            );
             if at >= last_error + 500 {
                 last_error = at;
                 board_error(&state);
