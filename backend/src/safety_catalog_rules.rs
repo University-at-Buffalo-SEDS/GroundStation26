@@ -522,11 +522,29 @@ const LAUNCH: &[Spec] = &[
 
 const STOP: &[Spec] = &[
     Spec {
+        id: "test-fire-disconnect",
+        title: "Test Fire board disconnect",
+        summary: "From Idle until Fire commitment, an Actuator Board, Valve Board or Gateway that was heard and has then been silent for {station.board_offline_display_ms} ms triggers an automatic abort, during a fill and while the stand is idle.",
+        details: &[
+            "The boards decide first (the Actuator Board closes at once, the Valve Board aborts after 10 s), so a board back in time is not aborted. DAQ and HTFP loss do not abort here.",
+            "The station names the control boards it has not heard yet and warns after 10 s without telemetry; both are display only. After a disconnect abort the watch is off until Reset all boards completes or Clear GSE abort succeeds; a board still absent then must be heard again before it can trigger another abort.",
+            "Only boards count: an app, viewer, streamer or other client that goes away never causes an automatic abort.",
+        ],
+        modes: TEST_FIRE_ONLY,
+        enforced_in: &[
+            "backend/src/safety_task/test_fire.rs:watch",
+            "backend/src/gse/automatic_abort.rs:claim_from_source",
+        ],
+        config_keys: &["station.board_offline_display_ms"],
+    },
+    Spec {
         id: "automatic-abort",
         title: "Automatic abort",
-        summary: "Before Launch the safety task aborts when a board other than the Valve Board has been silent for {station.board_offline_abort_ms} ms (shown offline after {station.board_offline_display_ms} ms). Disconnect aborts arm in the Idle mission phase, once every required board has been seen, and never apply in Startup. Unclassified board errors pause the sequence instead of aborting; they never defer or replace a disconnect abort that is due in the same check.",
+        summary: "Before Launch the safety task aborts when a required board (in Normal also the Valve Board; in Testing and the integrated ground test not the Valve Board) has been silent for {station.board_offline_abort_ms} ms (shown offline after {station.board_offline_display_ms} ms). Disconnect aborts arm in the Idle mission phase, once every required board has been seen, and never apply in Startup. Unclassified board errors pause the sequence instead of aborting; they never defer or replace a disconnect abort that is due in the same check.",
         details: &[
-            "Normal, testing and integrated ground test modes only: the safety task does not run in HITL or test-fire mode. The thresholds are fixed in code.",
+            "Normal, testing and integrated ground test modes only: HITL idles and Test Fire has its own disconnect watch. The thresholds are fixed in code.",
+            "After a disconnect abort the safety task stops, so nothing aborts twice. It starts again once Reset all boards has completed or Clear GSE abort has succeeded; a failed or unfinished reset keeps it off. A board still silent at that point gives a warning only, and can abort again once it has been heard.",
+            "Only boards count: an app, viewer, streamer or other client that goes away never causes an automatic abort.",
             "An automatic abort is sent before it is saved and waits for no disk. Launch and Fire are refused from the moment it is decided. Clear GSE abort is refused until its record is saved (or the save failed), so the clear is always saved after it.",
             "If power is lost after the Abort was sent and before its record was saved, the station restarts as it was last saved, without this abort latched. The boards that received the Abort stay aborted.",
         ],

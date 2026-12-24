@@ -139,6 +139,12 @@ impl AbortOwner {
     pub(crate) fn in_flight(&self) -> bool {
         ram(&self.claims).in_flight
     }
+    /// No claim is latched, being sent or recorded, or being cleared, and no
+    /// mode change is replacing the runtime that says so.
+    fn ended(&self) -> bool {
+        let claims = ram(&self.claims);
+        !claims.in_flight && !claims.switching && !self.claimed(&claims)
+    }
     /// A Launch is being saved: whether it is one is not decided yet.
     pub(super) fn launch_saving(&self) -> bool {
         ram(&self.claims).saving != 0
@@ -430,6 +436,19 @@ pub(crate) fn decide_liveness_abort(
     token: crate::runtime_mode::ModeToken,
 ) -> Decision {
     claim_from_source(state, true, automatic_generation(state), Some(token))
+}
+
+/// The last automatic abort is over: its claim was cleared (Clear GSE abort,
+/// Reset all boards) and no reset or recovery is open. A reset drops the claim
+/// part-way and can still fail; its barrier stays closed until it is finished.
+/// The claim is read first, because the barrier is closed before a reset
+/// touches the claim.
+pub(crate) fn automatic_abort_ended(state: &AppState) -> bool {
+    state.gse.abort.ended()
+        && state
+            .operator_admission_barrier
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0
 }
 
 /// Never waits for a disk, or for a lock that is held across a disk write.

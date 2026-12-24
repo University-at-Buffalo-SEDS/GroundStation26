@@ -145,8 +145,12 @@ The rule is: whatever a fresh start in the new mode would have.
   `backend/calibration/`). The reloaded calibration is then published to the DAQ.
 - The action policy is re-derived for the new mode.
 - Mode-specific tasks follow the mode epoch on their own:
-  - The safety task idles in HITL and test fire and restarts fresh otherwise
-    (normal, testing and the integrated ground test).
+  - The full safety task runs in normal, testing and the integrated ground
+    test. Test fire runs its control-board disconnect watch and the 10 s
+    packet-silence warning. HITL idles. Each restarts fresh on a mode change.
+    After an automatic disconnect abort the watch stops, and it starts again
+    when that abort has ended: see
+    [the disconnect watch](../gse-pressure-and-liveness.md#disconnect-watch).
   - The sequence task runs the HITL loop or the automatic loop.
   - The paired settings and shared checklist workers pause in HITL.
 - Connected UIs receive a websocket

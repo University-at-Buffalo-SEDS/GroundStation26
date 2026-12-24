@@ -20,8 +20,9 @@ mod rrls_http_tests;
 // Verified recovery coordinator uses the same bounded owner primitives.
 pub(crate) mod reset_generation;
 pub(crate) use automatic_abort::{
-    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, decide_automatic_abort,
-    decide_liveness_abort, hold_for_mode_switch, send_claimed as send_automatic_abort,
+    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, automatic_abort_ended,
+    decide_automatic_abort, decide_liveness_abort, hold_for_mode_switch,
+    send_claimed as send_automatic_abort,
 };
 #[cfg(test)]
 pub(crate) use automatic_abort::{
@@ -74,6 +75,11 @@ mod runtime;
 mod stop_admission;
 mod tick;
 pub(crate) use abort_clear::*;
+/// Clear GSE abort as the operator's route does it (tests only).
+#[cfg(test)]
+pub(crate) fn clear_ground_abort_for_test(state: &Arc<AppState>) -> Result<(), String> {
+    clear_ground_abort(state).map_err(|(_, reason)| reason)
+}
 pub(crate) use automatic_commit::*;
 pub use commands::*;
 pub(crate) use dispatch_claims::*;

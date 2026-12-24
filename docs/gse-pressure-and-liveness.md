@@ -100,6 +100,42 @@ wiring or the pressure system.
 
 ## Disconnect watch
 
+Before Launch the station aborts by itself when a board it has heard has been
+silent for longer than 12 s. The boards decide first: the Actuator Board
+closes its valves at once and the Valve Board aborts after 10 s without the
+station. The station's 12 s therefore come after them, and a board that comes
+back in time is not aborted. From the Launch press (the Fire commitment) on,
+no automatic abort is sent; the shared automatic-abort decision refuses it.
+
+| Mode | Boards that abort when lost | From | Until |
+|---|---|---|---|
+| Normal | Actuator, Valve, DAQ, Gateway (required by the layout) | Idle | Launch press |
+| Testing, integrated ground test | Actuator, DAQ, Gateway (Valve Board: warning only) | Idle | Launch press |
+| Test Fire | Actuator, Valve, Gateway (DAQ and HTFP: the fill pauses instead) | Idle, also during a fill | Fire commitment (Launch press) |
+| HITL | none | | |
+
+The Valve Board in Normal and the Test Fire watch were approved by Rylan on
+2026-12-09 (msg182 items 9 and 11). Only boards count. A client is never a
+lost board: an app, viewer, streamer, stream manager, websocket or client
+heartbeat that goes away never causes an automatic abort (Rylan, msg439: "one
+app going down should not abort the entire rocket"). The station's own
+"Ground Station" entry is not watched either.
+
+In Test Fire the station names the control boards it has not heard yet ("Disconnects are not
+watched until heard: …"), and warns after 10 s without any telemetry. Both
+are display only.
+
+### Disconnect watch after an abort
+
+After the watch has aborted for a lost board it stops, so one abort is never
+sent twice. It starts again when Reset all boards has completed or Clear GSE
+abort has succeeded. A reset that failed or has not finished keeps it off.
+It starts as it does after a restart of the station: a board heard in the
+last 12 s is watched at once. A board that has been silent longer gives the
+"No messages from" warning and no abort. Once that board has been heard,
+losing it again aborts (to-do 167). The same applies after a mode change while
+an abort is latched.
+
 ### A board disconnect and an error report in the same cycle
 
 When a lost board's disconnect abort is due, the station sends it even if

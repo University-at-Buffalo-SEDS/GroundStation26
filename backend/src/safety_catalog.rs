@@ -53,6 +53,12 @@ const FLIGHT_ONLY: Modes = Modes {
     test_fire: false,
     igt: false,
 };
+const TEST_FIRE_ONLY: Modes = Modes {
+    flight: false,
+    hitl: false,
+    test_fire: true,
+    igt: false,
+};
 const HITL: Modes = Modes {
     flight: false,
     hitl: true,

@@ -1,3 +1,5 @@
+mod test_fire;
+
 use crate::state::AppState;
 use crate::telemetry_task::get_current_timestamp_ms;
 use crate::types::{Board, FlightState, canonical_sender_id};
@@ -342,8 +344,8 @@ pub(crate) fn testing_startup_due(
     testing && current == FlightState::Startup && all_boards_seen && !own_published
 }
 
-/// The station modes whose old builds ran the safety task. HITL and test fire
-/// builds had no safety task at all.
+/// The station modes that run the full safety task (value checks, board
+/// status, the lost-board watch).
 fn mode_runs_safety_task(mode: crate::station_mode::Mode) -> bool {
     matches!(
         mode,
@@ -353,42 +355,64 @@ fn mode_runs_safety_task(mode: crate::station_mode::Mode) -> bool {
     )
 }
 
+/// The modes with a lost-board watch: the full task, and Test Fire's own
+/// watch of the control boards (`test_fire`). HITL has none.
+fn mode_watches_boards(mode: crate::station_mode::Mode) -> bool {
+    mode_runs_safety_task(mode) || mode == crate::station_mode::Mode::TestFire
+}
+
 /// Why one run of the safety loop ended.
 enum SafetyExit {
     Shutdown,
-    /// An automatic abort was claimed and dispatched; the old task ended here.
+    /// An automatic abort was claimed and dispatched, or another automatic
+    /// abort or a recovery is open.
     Claimed,
     /// The station mode changed; the run's local state belongs to the old mode.
     ModeChanged,
 }
 
 /// Runs the safety task for the station's lifetime, following the runtime
-/// station mode. In normal and testing modes it runs [`safety_task`]'s loop
-/// exactly as the old builds did. In HITL and test fire it does nothing, as
-/// those builds had no safety task. Every mode switch ends the current run and
-/// starts a fresh one (fresh local state), exactly as a restarted process would.
-/// After a claimed abort the run ends, as before, and nothing restarts it until
-/// the mode changes.
+/// station mode. In normal, testing and integrated ground test it runs
+/// [`safety_loop`]; Test Fire runs its own lost-board watch (`test_fire`);
+/// HITL idles. Every mode switch ends the current run and starts a fresh one
+/// (fresh local state), exactly as a restarted process would.
+/// After a claimed abort the run ends and nothing is watched, so nothing aborts
+/// twice. Once that abort has ended ([`crate::gse::automatic_abort_ended`]:
+/// Clear GSE abort succeeded or Reset all boards finished) a fresh run starts,
+/// in which a board has to be heard before it can be lost (to-do 167).
 pub async fn safety_supervisor(
     state: Arc<AppState>,
     router: Arc<Router>,
     mut shutdown_rx: broadcast::Receiver<()>,
 ) {
     let mut modes = crate::runtime_mode::subscribe();
+    // The mode in which a run of this task last aborted.
+    let mut aborted_in = None;
     loop {
-        let token = crate::runtime_mode::token();
+        // The admission waits out a mode switch, which replaces the claim.
+        let (token, open) = {
+            let _admission = crate::runtime_mode::admission();
+            let token = crate::runtime_mode::token();
+            (token, !crate::gse::automatic_abort_ended(&state))
+        };
         modes.borrow_and_update();
-        if mode_runs_safety_task(token.mode) {
-            match safety_loop(&state, &router, &mut shutdown_rx, token).await {
+        let watched = mode_watches_boards(token.mode);
+        if watched && !(open && token.mode == crate::station_mode::Mode::TestFire) {
+            let after_abort = open || aborted_in == Some(token);
+            match run_watch(&state, &router, &mut shutdown_rx, token, after_abort).await {
                 SafetyExit::Shutdown => return,
                 SafetyExit::ModeChanged => continue,
-                SafetyExit::Claimed => {}
+                SafetyExit::Claimed => aborted_in = Some(token),
             }
+        } else if watched {
+            // Test Fire has only the watch: it waits for the open abort.
+            aborted_in = Some(token);
         }
         if token != crate::runtime_mode::token() {
             continue;
         }
         tokio::select! {
+            _ = abort_ended(&state), if watched => {}
             changed = modes.changed() => {
                 if changed.is_err() {
                     // The mode can no longer change; wait for shutdown only.
@@ -401,6 +425,14 @@ pub async fn safety_supervisor(
     }
 }
 
+/// Returns once the automatic abort has ended. The stored claim and the reset's
+/// own barrier say so; the interval is only how often they are read.
+async fn abort_ended(state: &AppState) {
+    while !crate::gse::automatic_abort_ended(state) {
+        sleep(Duration::from_millis(250)).await;
+    }
+}
+
 /// One run of the safety task under the mode in force now (used directly by
 /// tests; the station runs [`safety_supervisor`]).
 #[cfg(test)]
@@ -410,10 +442,24 @@ pub async fn safety_task(
     mut shutdown_rx: broadcast::Receiver<()>,
 ) {
     let token = crate::runtime_mode::token();
-    if !mode_runs_safety_task(token.mode) {
+    if !mode_watches_boards(token.mode) {
         return;
     }
-    let _ = safety_loop(&state, &router, &mut shutdown_rx, token).await;
+    let _ = run_watch(&state, &router, &mut shutdown_rx, token, false).await;
+}
+
+async fn run_watch(
+    state: &Arc<AppState>,
+    router: &Arc<Router>,
+    shutdown: &mut broadcast::Receiver<()>,
+    token: crate::runtime_mode::ModeToken,
+    after_abort: bool,
+) -> SafetyExit {
+    if token.mode == crate::station_mode::Mode::TestFire {
+        test_fire::run(state, router, shutdown, token, after_abort).await
+    } else {
+        safety_loop(state, router, shutdown, token, after_abort).await
+    }
 }
 
 /// The abort watch's findings, for the safety loop to report. Reporting may wait
@@ -478,12 +524,14 @@ impl Drop for WatchStop {
 }
 
 /// One run: the abort watch decides and sends on its own thread, this loop
-/// reports, and publishes the automatic flight state.
+/// reports, and publishes the automatic flight state. `after_abort`: this
+/// run follows an automatic abort, or starts (a mode change) while one lasts.
 async fn safety_loop(
     state: &Arc<AppState>,
     router: &Arc<Router>,
     shutdown_rx: &mut broadcast::Receiver<()>,
     token: crate::runtime_mode::ModeToken,
+    after_abort: bool,
 ) -> SafetyExit {
     let mut last_no_packet_warning_ms: u64 = 0;
     let warning_cooldown_ms = env_u64(
@@ -495,6 +543,15 @@ async fn safety_loop(
     let (findings, mut found) = tokio::sync::mpsc::unbounded_channel();
     let behind = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stop = WatchStop::new();
+    // As after a restart: nothing from before this run counts. A board silent
+    // since before it is warned about (again), and aborts only once heard.
+    let heard = after_abort.then(|| {
+        state.safety_tap.lock().unwrap().take();
+        for status in state.board_status.lock().unwrap().values_mut() {
+            status.warned = false;
+        }
+        HashSet::new()
+    });
     let watch = {
         let (state, router, required, stop, behind) = (
             state.clone(),
@@ -504,7 +561,9 @@ async fn safety_loop(
             behind.clone(),
         );
         crate::runtime_mode::spawn_thread("safety_abort", move || {
-            abort_watch(&state, &router, token, &required, &stop, &behind, &findings)
+            abort_watch(
+                &state, &router, token, heard, &required, &stop, &behind, &findings,
+            )
         })
     };
     if let Err(error) = watch {
@@ -737,11 +796,14 @@ async fn safety_loop(
 
 /// Decides and sends the automatic aborts of one run. Nothing here waits for a
 /// disk, a log, or a lock that is held across either; every report is handed to
-/// `findings`.
+/// `findings`. `heard`: in a run after an abort, the boards seen online in this
+/// run, the only ones it aborts for. None: every board ever seen, as at start.
+#[allow(clippy::too_many_arguments)]
 fn abort_watch(
     state: &Arc<AppState>,
     router: &Arc<Router>,
     token: crate::runtime_mode::ModeToken,
+    mut heard: Option<HashSet<Board>>,
     required: &RequiredBoards,
     stop: &(std::sync::Mutex<bool>, std::sync::Condvar),
     behind: &std::sync::atomic::AtomicUsize,
@@ -893,13 +955,17 @@ fn abort_watch(
 
                     // HITL never aborts on its own: a board that leaves the
                     // bench is simply absent. Only a board reporting Abort stops it.
-                    let abort_eligible = *board != Board::ValveBoard
+                    // The Valve Board counts in Normal (msg182 item 11);
+                    // Testing and the integrated ground test only warn.
+                    let abort_eligible = (*board != Board::ValveBoard
+                        || token.mode == crate::station_mode::Mode::Normal)
                         && !crate::runtime_mode::is_hitl()
                         && !suppress_disconnect_warnings
                         && (on_ground || !is_ground_board);
                     if liveness_abort_allowed_in_state(current_state)
                         && abort_eligible
                         && !in_flight_ignored_board
+                        && heard.as_ref().is_none_or(|heard| heard.contains(board))
                         && let Some(last_seen_ms) = status.last_seen_ms
                         && let Some(offline_ms) = liveness_age_ms
                         && offline_ms >= BOARD_OFFLINE_ABORT_TRIGGER_MS
@@ -930,6 +996,9 @@ fn abort_watch(
                     }
                 } else {
                     status.warned = false;
+                    if let Some(heard) = &mut heard {
+                        heard.insert(*board);
+                    }
                 }
             }
         }
@@ -998,7 +1067,14 @@ fn abort_watch(
                     pending_abort = None;
                     first_abort_reason = None;
                 }
-                SafetyDispatch::Unavailable => {}
+                // Selected again from the board's status next cycle: kept, it
+                // would abort for a board that has come back by the time the
+                // other abort is cleared or the reset is finished.
+                SafetyDispatch::Refused => {
+                    pending_abort = None;
+                    first_abort_reason = None;
+                }
+                SafetyDispatch::Undecided => {}
             }
         }
         #[cfg(test)]
@@ -1197,8 +1273,12 @@ enum SafetyDispatch {
     Claimed(AbortSent),
     StartupLivenessCancelled(FlightState),
     RecoverableFault,
-    /// Not now: refused, or a Launch is being saved. Tried again next cycle.
-    Unavailable,
+    /// Another abort is latched, a reset or recovery is open, a Launch was
+    /// admitted, or no automatic abort is allowed in this phase.
+    Refused,
+    /// A Launch, another abort's record or a Clear is being saved: held, and
+    /// decided again next cycle.
+    Undecided,
 }
 
 fn dispatch_safety_abort_reason(
@@ -1217,11 +1297,10 @@ fn dispatch_safety_abort_reason(
         crate::gse::AbortDecision::Startup(stage) => {
             return SafetyDispatch::StartupLivenessCancelled(stage);
         }
-        crate::gse::AbortDecision::LaunchSaving
-        | crate::gse::AbortDecision::Busy
-        | crate::gse::AbortDecision::Unavailable => {
-            return SafetyDispatch::Unavailable;
+        crate::gse::AbortDecision::LaunchSaving | crate::gse::AbortDecision::Busy => {
+            return SafetyDispatch::Undecided;
         }
+        crate::gse::AbortDecision::Unavailable => return SafetyDispatch::Refused,
     };
     // Recorded so a stale abort is retired by age only once its cause cleared.
     let cause = crate::types::Board::from_sender_id(board).map_or_else(
@@ -1273,6 +1352,8 @@ fn report_abort(state: &Arc<AppState>, reason: &SafetyAbortReason, sent: &AbortS
     state.broadcast_action_policy_snapshot();
 }
 
+#[cfg(test)]
+mod lost_board_tests;
 #[cfg(test)]
 mod tests;
 
