@@ -150,3 +150,66 @@ async fn obs_program_keys_cannot_open_private_preview_or_station_endpoints() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+/// Stream managers (admin or not) manage the key; viewers, stream viewers and
+/// requests without a session are refused on every key route.
+#[tokio::test]
+async fn obs_program_keys_refuse_viewers_stream_viewers_and_anonymous_requests() {
+    let root = TestDirectory::new();
+    let state = station(&root.0).await;
+    let user = |name: &str, roles: serde_json::Value| json!({"username":name,"roles":roles,"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}});
+    std::fs::write(
+        root.0.join("auth.json"),
+        json!({"users":[
+            user("administrator", json!(["admin"])),
+            user("producer", json!(["stream_master"])),
+            user("watcher", json!(["stream_viewer"])),
+            user("viewer", json!([])),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    for name in ["producer", "watcher"] {
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
+            .bind(format!("{name}-token"))
+            .bind(name)
+            .execute(&state.auth_db)
+            .await
+            .unwrap();
+    }
+    let app = crate::web::router(state, String::new());
+    let (status, issued) = call(app.clone(), "POST", KEYS, Some("producer"), Some(json!({}))).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "a non-admin stream manager: {issued}"
+    );
+    let id = issued["key_id"].as_str().unwrap();
+    let revoke = format!("{KEYS}/{id}");
+    for (user, expected) in [
+        (Some("viewer"), StatusCode::FORBIDDEN),
+        (Some("watcher"), StatusCode::FORBIDDEN),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        for (method, path, body) in [
+            ("GET", KEYS, None),
+            ("POST", KEYS, Some(json!({}))),
+            ("POST", KEYS, Some(json!({"replace_key_id": id}))),
+            ("DELETE", revoke.as_str(), None),
+        ] {
+            let (status, refusal) = call(app.clone(), method, path, user, body).await;
+            assert_eq!(status, expected, "{user:?} {method} {path}");
+            assert_eq!(refusal["code"], "stream_manager_required");
+            assert!(refusal.get("key_id").is_none() && refusal.get("program_url").is_none());
+        }
+    }
+    let (status, after) = call(app.clone(), "GET", KEYS, Some("producer"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        after,
+        json!({"key_id": id}),
+        "the refused requests changed nothing"
+    );
+    let (status, _) = call(app, "DELETE", &revoke, Some("producer"), None).await;
+    assert_eq!(status, StatusCode::OK);
+}
