@@ -62,6 +62,12 @@ def export(ref: str, into: Path) -> None:
         handle.seek(0)
         with tarfile.open(fileobj=handle) as tar:
             tar.extractall(into, filter="data")
+    # git archive stamps every file with the commit time. Cargo decides by file
+    # times, so with a shared CARGO_TARGET_DIR it could take a library built
+    # from newer sources as current: every exported file is new now.
+    for path in into.rglob("*"):
+        if path.is_file():
+            os.utime(path)
 
 
 def install_test(tree: Path) -> None:
