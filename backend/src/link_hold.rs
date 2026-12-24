@@ -204,6 +204,13 @@ type Boards = Arc<dyn Fn() -> Result<Vec<Board>, String> + Send + Sync>;
 /// starts with none, so the topology alone can miss a board. Each such board
 /// must have been heard recently and be reachable through the topology;
 /// otherwise the hold is refused with the reason.
+///
+/// A board heard this session never expires from this list: one that went
+/// silent may still hear the station (only its uplink lost), so it refuses
+/// Install until it is heard again or the station restarts. The refusal says
+/// so (`UNTIL`).
+const UNTIL: &str = " (a board heard this session counts until it is heard again or the station restarts: an unplugged board blocks Install until then)";
+
 fn known_boards(
     known: impl Fn(Board) -> bool,
     recent: impl Fn(Board) -> bool,
@@ -221,22 +228,24 @@ fn known_boards(
         } else {
             "was heard this session"
         };
+        // A board known only from this session: say how it stops counting.
+        let until = if routed { "" } else { UNTIL };
         if !recent(board) {
             return Err(match age {
                 Some(age) => format!(
-                    "the {} {why} but not heard for {} s; every Valve and Actuator Board must answer the link hold",
+                    "the {} {why} but not heard for {} s; every Valve and Actuator Board must answer the link hold{until}",
                     board.as_str(),
                     age / 1000
                 ),
                 None => format!(
-                    "the {} {why} but has not been heard; every Valve and Actuator Board must answer the link hold",
+                    "the {} {why} but has not been heard; every Valve and Actuator Board must answer the link hold{until}",
                     board.as_str()
                 ),
             });
         }
         if !routed {
             return Err(format!(
-                "the {} {why} but the station's topology has no route to it, so the link hold cannot reach it",
+                "the {} {why} but the station's topology has no route to it, so the link hold cannot reach it{until}",
                 board.as_str()
             ));
         }

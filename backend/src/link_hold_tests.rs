@@ -246,7 +246,7 @@ fn every_board_in_the_topology_is_asked_and_a_silent_one_refuses() {
 }
 
 #[test]
-fn a_board_heard_this_session_is_asked_even_when_its_route_expired() {
+fn a_board_heard_this_session_without_a_route_refuses_the_hold() {
     use Board::{ActuatorBoard as AB, ValveBoard as VB};
     let all = |_| true;
     // Silent past the 30 s route TTL: its route is gone, the board is not.
@@ -267,6 +267,11 @@ fn a_board_heard_this_session_is_asked_even_when_its_route_expired() {
         err.starts_with(
             "the Valve Board was heard this session but the station's topology has no route to it"
         ),
+        "{err}"
+    );
+    // Such a refusal says how the board stops counting.
+    assert!(
+        err.contains("counts until it is heard again or the station restarts"),
         "{err}"
     );
     // Restarted and nothing heard yet: nothing to ask.

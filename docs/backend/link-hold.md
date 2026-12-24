@@ -59,6 +59,16 @@ heard for N s", or "was heard this session but not heard for N s"). One heard
 recently that the topology has no route to also refuses ("... was heard this
 session but the station's topology has no route to it"), and so does a station
 without the hardware command router; the RRLS holds nothing.
+
+A board heard this session keeps counting until it is heard again or the
+station restarts: an unplugged board blocks Pico-Fi Install until then, and
+the refusal says so ("a board heard this session counts until it is heard
+again or the station restarts"). It never expires by itself, on purpose: a
+board the station no longer hears may still hear the station (only its uplink
+lost), and Install must not go ahead while such a board might be listening.
+Plug it back in (it is heard again) or restart the station once it is really
+gone.
+
 It waits up to 5 s for every answer. It sends INSTALL only when every one
 holds; right before INSTALL it reads every hold twice, 200 ms apart (so an end
 already on its way gets in), then checks the OTA gate once more. A refusal, a
