@@ -22,6 +22,16 @@ const HELLO: &[u8; 7] = b"PICOFI1";
 const MAX: usize = 4096;
 const DEPTH: usize = 128;
 const STALL: Duration = Duration::from_millis(500);
+/// The longest time the Pico stops serving the bridge while it erases flash
+/// for an update (RP2040, accepted by Rylan 2026-12-24; END's signature check
+/// is about 0.15 s). A write blocked longer than `STALL` drops the session
+/// and empties the bridge queue, ABORT included, so `STALL` must stay above
+/// this with margin (`docs/backend/link-hold.md`, flash pauses).
+const PICO_MAX_FLASH_PAUSE: Duration = Duration::from_millis(400);
+const _: () = assert!(
+    STALL.as_millis() > PICO_MAX_FLASH_PAUSE.as_millis(),
+    "a Pico-Fi flash pause must not reach the write stall limit"
+);
 struct Shared {
     // One published epoch is the readiness snapshot; zero means disconnected.
     // Separate ready/epoch loads can accidentally tag a new-session send old.

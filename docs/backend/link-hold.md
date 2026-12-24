@@ -82,9 +82,10 @@ A station link gap of 1.5 s or more between the answer and INSTALL ends the
 boards' holds (code 2), so the Install is refused: a flaky link fails safe. If the Pico refuses INSTALL the
 holds are cancelled; if the INSTALL reply is lost (the Pico may already be
 restarting) they stay, and each board ends its own when the link returns.
-When INSTALL provably never went out (no bridge session when it was due, or it
-was withdrawn from the update queue before the socket worker took it), the
-holds are cancelled too and the job says "INSTALL was not sent: Install did
+When INSTALL provably never went out (no bridge session when it was due; the
+session changed before the socket worker took it; or it timed out with the
+frame still unclaimed in the update queue, the withdrawn case), the holds are
+cancelled too and the job says "INSTALL was not sent: Install did
 not happen and the Pico-Fi keeps running its firmware". Only when it may have
 gone out (the worker took it) does the job say the Pico may be restarting.
 
@@ -98,6 +99,16 @@ checked again before every chunk), and Install only with every board's link
 hold, so a pause never meets a Launch or a board that trips on the link. A
 command sent during a pause, ABORT included, waits for it (up to about
 0.4 s) and is not lost: bridge frames stay queued on the TCP link.
+
+That holds only with a margin. The station's socket worker drops the session
+when one frame's write stays blocked for more than 500 ms (`STALL`,
+`backend/src/picofi_tcp.rs`), and a new session empties the bridge queue, so
+queued frames, ABORT included, would be lost. A 400 ms pause is 100 ms under
+that limit, and the frames written during it normally fit in the kernel's send
+buffer, so no write stays blocked that long. `STALL` and the Pico's erase size
+must keep that margin: `picofi_tcp.rs` has a compile-time check that `STALL`
+is above `PICO_MAX_FLASH_PAUSE` (400 ms); a Pico change that pauses longer
+must raise both.
 
 ## On a board
 
