@@ -591,7 +591,8 @@ async fn upload(job: &PicoJob, bundle: &Bundle) -> Result<(), Stop> {
     }
 }
 
-/// Install with no board to hold (the boards' hold is `install_holding`).
+/// Install with no board to hold (tests; the route uses `install_holding`).
+#[cfg(test)]
 pub(crate) async fn install(
     port: Arc<OtaPort>,
     gate: OtaGate,

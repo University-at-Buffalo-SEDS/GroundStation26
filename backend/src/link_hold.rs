@@ -271,7 +271,8 @@ pub(crate) struct Holder {
 }
 
 impl Holder {
-    /// No board to hold (tests of other parts, no hardware router).
+    /// No board to hold (tests of other parts).
+    #[cfg(test)]
     pub(crate) fn none() -> Self {
         Self::new(0, Arc::new(|| Ok(Vec::new())), Arc::new(|_, _| Ok(())))
     }
