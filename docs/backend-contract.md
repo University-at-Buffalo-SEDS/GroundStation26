@@ -630,10 +630,11 @@ Full description: [backend/firmware-update.md](backend/firmware-update.md); rout
   `/abort`, `/confirm`; `/probe` answers `{board, picofi, status_seen_at_ms}`. Upload, probe and Install are refused
   exactly when board OTA is (same check). Install takes the fill link down for the swap; the app shows an explicit
   Install control and the station's message, and never installs by itself. Before INSTALL every VB and AB in the
-  topology must confirm by its own state that it is at rest (the link hold: one byte 18 in
+  topology or heard this session must confirm by its own state that it is at rest (the link hold: one byte 18 in
   `VALVE_COMMAND`/`ACTUATOR_COMMAND`, answer `UMBILICAL_STATUS` `[18, code]`; at rest the boards do not trip on link
   loss anyway, so it changes no board rule) and Install goes only once every one holds; otherwise 409 with the
-  board's reason (also for a board in the topology that is not heard).
+  board's reason (also for such a board not heard for 12 s, one the topology has no route to, or a station without
+  the hardware command router).
   `link_hold` lists the boards' last hold reports `{board, state, code, reason, reported_at_ms, expires_at_ms,
   active}` ([backend/link-hold.md](backend/link-hold.md)).
 
