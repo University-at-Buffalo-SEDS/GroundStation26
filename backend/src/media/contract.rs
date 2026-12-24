@@ -516,6 +516,17 @@ async fn issue_ticket(
     };
     let mut tickets = state.tickets.lock().await;
     tickets.retain(|ticket| ticket.expires > Instant::now());
+    // An OBS child keeps its id while the programme state keeps handing it
+    // out (the page restarts a player whose URL changes); it lapses 120 s
+    // after the last state read that chose its media.
+    if let Some(parent) = obs_parent
+        && let Some(existing) = tickets
+            .iter_mut()
+            .find(|t| t.obs_parent.as_deref() == Some(parent) && t.resource == resource)
+    {
+        existing.expires = Instant::now() + lifetime;
+        return Ok(existing.id.clone());
+    }
     if let Some(existing) = tickets.iter().find(|t| {
         t.authorization == authorization
             && t.obs_parent.as_deref() == obs_parent

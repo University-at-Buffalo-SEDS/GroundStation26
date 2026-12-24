@@ -367,11 +367,16 @@ async fn program_state(
             .map(|s| s.id.clone())
             .collect()
     };
+    let obs_resource = |id: &str| match &presentation.broadcast.replay {
+        Some(plan) => format!("replay:{}:{id}", plan.id),
+        None => format!("hls:{id}"),
+    };
+    // A camera or clip that left the programme is closed to the OBS source
+    // now, not when its child ticket would lapse.
+    let on_air: Vec<String> = chosen.iter().map(|id| obs_resource(id)).collect();
+    access.retire_other_children(&state, &on_air).await;
     for id in chosen {
-        let obs_resource = match &presentation.broadcast.replay {
-            Some(plan) => format!("replay:{}:{id}", plan.id),
-            None => format!("hls:{id}"),
-        };
+        let obs_resource = obs_resource(&id);
         let access = access
             .asset_ticket(&state, &format!("stream:{id}"), &obs_resource)
             .await?;
@@ -858,9 +863,7 @@ async fn hls_impl(
         bytes.extend_from_slice(&chunk);
     }
     let content = if file.ends_with(".m3u8") {
-        let access = reader
-            .asset_ticket(&state, &resource, &obs_resource)
-            .await?;
+        let access = reader.playlist_ticket(&state, &resource).await?;
         let (delayed, entries) = if raw {
             (
                 std::str::from_utf8(&bytes)

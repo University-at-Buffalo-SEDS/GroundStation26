@@ -129,5 +129,6 @@ restart comes back stopped) and the
 `contract_fixtures` `studio/*` files, which the UI decodes.
 `media::contract::audience` and `contract_fixtures::obs_program_keys` cover
 the OBS source key: manager-only issue, restart, rotation, revocation, the
-refused Preview and station routes, and the child tickets for cameras and
-replay clips.
+refused Preview, raw, saved-flight, model and station routes, the roles that
+may manage it, and the child tickets for cameras and replay clips (only the
+programme state hands them out; a playlist never renews one).

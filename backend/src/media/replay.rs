@@ -419,9 +419,7 @@ async fn asset(
     }
     let mut bytes = tokio::fs::read(path).await.map_err(io_error)?;
     let content = if file == "index.m3u8" {
-        let token = reader
-            .asset_ticket(&state, &resource, &obs_resource)
-            .await?;
+        let token = reader.playlist_ticket(&state, &resource).await?;
         bytes = program::rewrite_playlist(
             std::str::from_utf8(&bytes)
                 .map_err(|_| error(StatusCode::BAD_GATEWAY, "Invalid replay playlist"))?,
