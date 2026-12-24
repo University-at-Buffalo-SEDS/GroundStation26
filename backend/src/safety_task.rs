@@ -959,10 +959,10 @@ fn abort_watch(
             }
             generic_error = true;
             // The board's own error report is shown in every phase; only
-            // on the pad may it pause the fill (never an action in flight).
-            if vehicle_on_pad
-                && !matches!(pending_abort, Some(SafetyAbortReason::GenericError { .. }))
-            {
+            // on the pad may it pause the fill (never an action in flight),
+            // and only when no lost-board abort is pending: that abort
+            // always wins over an error report (msg235 question 24).
+            if vehicle_on_pad && pending_abort.is_none() {
                 let reason = SafetyAbortReason::GenericError {
                     sender: state.canonical_network_sender_id(pkt.sender()),
                     packet_id: pkt.packet_id(),
@@ -970,7 +970,6 @@ fn abort_watch(
                     selected_wall_ms: now_ms,
                 };
                 record_first_abort_reason(&mut first_abort_reason, reason.clone());
-                // A real fault supersedes a cancellable liveness intent.
                 pending_abort = Some(reason);
             }
         }

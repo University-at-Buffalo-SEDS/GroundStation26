@@ -351,7 +351,10 @@ async fn actual_safety_task_cancels_unclassified_faults_and_startup_liveness() {
     for (stage, generic, transition_startup, expect_abort) in [
         (FlightState::Idle, false, false, true),
         (FlightState::PreFill, false, false, true),
-        (FlightState::Idle, true, false, false),
+        // The Actuator Board is already 13 s silent when another board's
+        // GENERIC_ERROR arrives in the same cycle: the lost-board abort wins
+        // (msg235 question 24, to-do 383).
+        (FlightState::Idle, true, false, true),
         (FlightState::PreFill, false, true, false),
         (FlightState::PreFill, true, true, false),
     ] {

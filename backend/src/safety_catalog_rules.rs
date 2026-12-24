@@ -524,7 +524,7 @@ const STOP: &[Spec] = &[
     Spec {
         id: "automatic-abort",
         title: "Automatic abort",
-        summary: "Before Launch the safety task aborts when a board other than the Valve Board has been silent for {station.board_offline_abort_ms} ms (shown offline after {station.board_offline_display_ms} ms). Disconnect aborts arm in the Idle mission phase, once every required board has been seen, and never apply in Startup. Unclassified board errors pause the sequence instead of aborting.",
+        summary: "Before Launch the safety task aborts when a board other than the Valve Board has been silent for {station.board_offline_abort_ms} ms (shown offline after {station.board_offline_display_ms} ms). Disconnect aborts arm in the Idle mission phase, once every required board has been seen, and never apply in Startup. Unclassified board errors pause the sequence instead of aborting; they never defer or replace a disconnect abort that is due in the same check.",
         details: &[
             "Normal, testing and integrated ground test modes only: the safety task does not run in HITL or test-fire mode. The thresholds are fixed in code.",
             "An automatic abort is sent before it is saved and waits for no disk. Launch and Fire are refused from the moment it is decided. Clear GSE abort is refused until its record is saved (or the save failed), so the clear is always saved after it.",

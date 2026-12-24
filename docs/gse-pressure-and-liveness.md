@@ -98,6 +98,16 @@ stabilization cutoff, topology loss, cross-flow faults, steady valve correction
 and the Launch boundary. It does not qualify physical valve timing, sensors,
 wiring or the pressure system.
 
+## Disconnect watch
+
+### A board disconnect and an error report in the same cycle
+
+When a lost board's disconnect abort is due, the station sends it even if
+another board reports an unclassified error (GENERIC_ERROR) in the same check,
+every check. The error is still shown. An unclassified error on its own pauses
+an active fill on the pad and never aborts (Rylan, msg235 question 24: "the
+lost-board abort always wins over an error report").
+
 ## Steady sequence availability
 
 What the Actions view shows as available is projected from the station's
