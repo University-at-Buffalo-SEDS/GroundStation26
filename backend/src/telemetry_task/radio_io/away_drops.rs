@@ -19,6 +19,11 @@
 //! dictionary. Copies of a command sent over another side (the radio) are
 //! untouched.
 //!
+//! Heartbeats, time sync and discovery announcements queued while the peer
+//! is away expire the same way (`expires_while_away`), silently: the router
+//! replaces each with the next copy, and their owners would otherwise fill
+//! the side's 4096-owner list in about an hour (rows 391, 426).
+//!
 //! Each report is one journal line; when it includes actuating commands
 //! (valve, actuator, flight), also one operator notification naming only
 //! those, each as operator or automatic.
@@ -90,7 +95,8 @@ pub(super) struct Dropped {
 
 /// Whether a queued frame is dropped while the peer is away, and as what.
 /// None keeps it: ABORT, FLIGHT_STATE and the other station network
-/// variables, heartbeats, time sync, receipts, discovery, read-only queries,
+/// variables, receipts, read-only queries (heartbeats, time sync and
+/// discovery announcements expire instead: `expires_while_away`),
 /// SDT frames, frames
 /// failing their CRC and everything else.
 pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
@@ -133,6 +139,29 @@ pub(super) fn classify(payload: &[u8]) -> Option<Dropped> {
         origin,
         packet_id: Some(packet.packet_id()),
     })
+}
+
+/// The router's best-effort housekeeping for the side: heartbeats, time sync
+/// and discovery announcements. Each is replaced by the next copy, so one
+/// queued while the peer is away expires and releases its owner (rows 391,
+/// 426): a long absence cannot fill the side's owner list. Not reported.
+/// Only CRC-valid canonical frames; SDT frames are kept (see above).
+pub(super) fn expires_while_away(payload: &[u8]) -> bool {
+    use sedsnet::config::DataType;
+    if sedsnet::side_peek::is_side_transport_frame(payload) {
+        return false;
+    }
+    let Ok(info) = serialize::peek_frame_info(payload) else {
+        return false;
+    };
+    let ty = info.envelope.ty;
+    matches!(
+        ty,
+        DataType::TimeSyncAnnounce
+            | DataType::TimeSyncRequest
+            | DataType::TimeSyncResponse
+            | DataType::DiscoveryAnnounce
+    ) || ty == crate::telemetry_schema::data_type("HEARTBEAT")
 }
 
 /// Commands dropped since the last report: copies and distinct packets per
@@ -265,8 +294,9 @@ fn release(
 impl WireBacklog {
     /// Move every queued frame into the backlog. When `still_away()` (read
     /// after the move) says the peer is still away, the commands among the
-    /// moved frames are dropped and their owners released, as a retired
-    /// write is. Each frame is classified once, here. False: queue closed.
+    /// moved frames are dropped and the housekeeping frames expire, their
+    /// owners released as a retired write's are. Each frame is classified
+    /// once, here. False: queue closed.
     pub(super) fn move_queue_while_away(
         &mut self,
         receiver: &mut mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
@@ -286,6 +316,10 @@ impl WireBacklog {
         // A frame moved after the transport reports the peer back is fresh.
         let filter = !moved.is_empty() && still_away();
         for (priority, bytes) in moved {
+            if filter && expires_while_away(&bytes) {
+                release(budget, activity, priority, &bytes);
+                continue;
+            }
             match filter.then(|| classify(&bytes)).flatten() {
                 Some(dropped) => {
                     release(budget, activity, priority, &bytes);
@@ -298,8 +332,8 @@ impl WireBacklog {
     }
 
     /// Drop the commands already in the backlog (moved while the peer was
-    /// there, not yet written): once, on the first pass of an absence.
-    /// Everything else keeps its place.
+    /// there, not yet written), and expire its housekeeping frames: once, on
+    /// the first pass of an absence. Everything else keeps its place.
     pub(super) fn drop_queued_commands(
         &mut self,
         budget: Option<&TxQueueBudget>,
@@ -307,6 +341,10 @@ impl WireBacklog {
         drops: &mut AwayDrops,
     ) {
         let mut keep = |priority: u8, bytes: &[u8]| {
+            if expires_while_away(bytes) {
+                release(budget, activity, priority, bytes);
+                return false;
+            }
             let Some(dropped) = classify(bytes) else {
                 return true;
             };

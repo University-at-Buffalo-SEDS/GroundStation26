@@ -340,6 +340,9 @@ mod rfd_worker_tests;
 mod transport_pending_tests;
 
 #[cfg(test)]
+mod owner_limit_tests;
+
+#[cfg(test)]
 mod peer_link_tests;
 
 #[cfg(test)]

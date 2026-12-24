@@ -80,7 +80,10 @@ the same priority order as before, with one journal line per change. Commands
 queued for it while away are dropped: no copy queued then is written (the
 router may still retry within its retry span, about 5 s), launch-class
 and automatic overpressure commands included (the Valve Board handles
-overpressure onboard). ABORT and read-only queries are kept. One
+overpressure onboard). Heartbeats, time sync and discovery announcements
+queued then expire, so a long absence cannot fill the side's 4,096-owner
+list; that limit never refuses ABORT or a safing command. ABORT and
+read-only queries are kept. One
 journal line per drop event, and an operator notification for actuating
 commands
 ([picofi-ethernet.md](../picofi-ethernet.md)). On a side that offers compact bundles the router

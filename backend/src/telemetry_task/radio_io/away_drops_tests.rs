@@ -1,6 +1,7 @@
 //! Commands queued while the umbilical peer is away are dropped, launch-class
-//! and automatic overpressure commands included; ABORT, read-only queries and
-//! every other frame keep their dev behaviour and priority order.
+//! and automatic overpressure commands included; heartbeats, time sync and
+//! discovery announcements expire; ABORT, read-only queries and every other
+//! frame keep their dev behaviour and priority order.
 use super::away_drops::{AwayDrops, DROP_REPORTS, Dropped, Origin, classify};
 use super::peer_link_tests::{Fixture, changes, frame};
 use super::*;
@@ -129,6 +130,12 @@ async fn commands_queued_from_boot_while_away_are_dropped_and_the_rest_is_delive
     for (priority, bytes) in interleaved(&dropped, &kept) {
         enqueue_at(&fx, priority, bytes);
     }
+    // The queued HEARTBEAT expires while away (rows 391, 426).
+    let kept: Vec<_> = kept
+        .into_iter()
+        .filter(|(_, bytes)| !super::away_drops::expires_while_away(bytes))
+        .collect();
+    assert_eq!(kept.len(), 7);
     thread::sleep(Duration::from_millis(200));
     assert_eq!(changes(name), vec![false], "never connected yet");
     assert_eq!(fx.attempts.load(Ordering::Acquire), 0);

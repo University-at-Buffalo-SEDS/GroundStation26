@@ -259,6 +259,35 @@ impl RecoveryFrameClassifier {
             .map(|(_, _, ty)| *ty)
     }
 }
+/// Owners one side holds before `try_enqueue_owned` refuses a frame that is
+/// not safing (`is_safing_frame`) with `side owner tracking busy`.
+pub(crate) const OWNER_LIMIT: usize = 4096;
+/// ABORT, the Abort's FLIGHT_STATE=15 and the safing directions of
+/// `gse::abort_safe_control` (Pilot close, Vent and Dump open, Igniter off,
+/// Nitrogen and Nitrous close, the AB overpressure Abort), manual or
+/// automatic: never refused by the owner limit. Read from a canonical frame
+/// or an SDT full frame. A compact or chunked SDT frame, whose payload is not
+/// readable here, counts as safing when its side classified it as control;
+/// an unreadable canonical frame is not safing. Launch-class commands and
+/// every other control are not safing and stay limited as before.
+pub(super) fn is_safing_frame(control: bool, bytes: &[u8]) -> bool {
+    let full;
+    let frame = if !sedsnet::side_peek::is_side_transport_frame(bytes) {
+        bytes
+    } else if let Some((_, canonical)) = sedsnet::side_peek::side_full_frame(bytes) {
+        full = canonical;
+        &full
+    } else {
+        return control;
+    };
+    let Ok(packet) = serialize::unpack_packet(frame) else {
+        return false;
+    };
+    let (ty, body) = (packet.data_type(), packet.payload());
+    ty == crate::telemetry_schema::data_type("ABORT")
+        || (ty == crate::telemetry_schema::data_type("FLIGHT_STATE") && body == [15])
+        || crate::gse::abort_safe_control(ty, body)
+}
 /// Ownership lasts through queue pop and an entire partial/failed physical
 /// write. Classification is an immutable canonical header; opaque frames stay
 /// conservative, never inferred to be telemetry from their scheduling priority.
@@ -309,7 +338,9 @@ impl TransportTxActivity {
         send: impl FnOnce(Vec<u8>) -> sedsnet::TelemetryResult<()>,
     ) -> sedsnet::TelemetryResult<()> {
         let mut owners = self.owners.lock().unwrap();
-        if owners.len() >= 4096 {
+        // The class is read only at the limit: ABORT and safing commands
+        // are never refused by it (rows 391, 426).
+        if owners.len() >= OWNER_LIMIT && !is_safing_frame(control, &payload) {
             return Err(sedsnet::TelemetryError::Io("side owner tracking busy"));
         }
         let identity = (payload.as_ptr() as usize, payload.len(), control);
