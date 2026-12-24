@@ -59,6 +59,13 @@ impl std::fmt::Display for PortError {
     }
 }
 
+/// A failed exchange: why, and whether the request may have reached the Pico.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failed {
+    pub(crate) error: PortError,
+    pub(crate) may_have_gone_out: bool,
+}
+
 /// The update side of one Pico-Fi TCP link.
 pub(crate) struct OtaPort {
     ready_generation: Arc<AtomicU64>,
@@ -193,21 +200,45 @@ impl OtaPort {
 
     /// Sends one request (`op`, `seq`, payload) and waits for the reply with
     /// the same `seq` and `op | 0x80` from the same session. Replies to
-    /// earlier requests are skipped.
+    /// earlier requests are skipped. (The station uses `exchange_tracked`.)
+    #[cfg(test)]
     pub(crate) async fn exchange(
         &self,
         request: &[u8],
         limit: Duration,
     ) -> Result<Vec<u8>, PortError> {
+        self.exchange_tracked(request, limit)
+            .await
+            .map_err(|failed| failed.error)
+    }
+
+    /// `exchange`, also saying whether a failed request may have reached the
+    /// Pico: `may_have_gone_out` is false only when the worker provably never
+    /// wrote the frame (no session, or the request was withdrawn unclaimed).
+    pub(crate) async fn exchange_tracked(
+        &self,
+        request: &[u8],
+        limit: Duration,
+    ) -> Result<Vec<u8>, Failed> {
+        let unsent = |error| Failed {
+            error,
+            may_have_gone_out: false,
+        };
         if request.len() < 2 || request.len() > MAX_REQUEST {
-            return Err(PortError::Invalid);
+            return Err(unsent(PortError::Invalid));
         }
         let mut replies = self.replies.lock().await;
         while replies.try_recv().is_ok() {}
         let generation = self.ready_generation.load(Ordering::Acquire);
         if generation == 0 {
-            return Err(PortError::NotConnected);
+            return Err(unsent(PortError::NotConnected));
         }
+        // Claim taken back: never written. Otherwise the worker wrote it (or
+        // was writing it) and only the reply is missing.
+        let failed = |error, withdrawn: bool| Failed {
+            error,
+            may_have_gone_out: !withdrawn,
+        };
         let deadline = tokio::time::Instant::now() + limit;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         // Claimable from now on; a withdrawn older frame still in the queue
@@ -216,8 +247,7 @@ impl OtaPort {
         let mut pending = Some(frame(UPDATE_MAGIC, request));
         loop {
             if self.ready_generation.load(Ordering::Acquire) != generation {
-                self.withdraw(id);
-                return Err(PortError::Reconnected);
+                return Err(failed(PortError::Reconnected, self.withdraw(id)));
             }
             if let Some(bytes) = pending.take() {
                 // The queue holds one frame; it is free once the worker
@@ -226,8 +256,7 @@ impl OtaPort {
                     Ok(()) => {}
                     Err(TrySendError::Full((_, _, bytes))) => pending = Some(bytes),
                     Err(TrySendError::Disconnected(_)) => {
-                        self.withdraw(id);
-                        return Err(PortError::NotConnected);
+                        return Err(failed(PortError::NotConnected, self.withdraw(id)));
                     }
                 }
             }
@@ -249,14 +278,13 @@ impl OtaPort {
                     }
                 }
                 Ok(None) => {
-                    self.withdraw(id);
-                    return Err(PortError::NotConnected);
+                    return Err(failed(PortError::NotConnected, self.withdraw(id)));
                 }
                 Err(_) if tokio::time::Instant::now() >= deadline => {
                     return Err(if self.withdraw(id) {
-                        PortError::Withdrawn
+                        failed(PortError::Withdrawn, true)
                     } else {
-                        PortError::Timeout
+                        failed(PortError::Timeout, false)
                     });
                 }
                 Err(_) => {}

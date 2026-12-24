@@ -202,3 +202,60 @@ fn update_replies_reach_the_port_while_bridge_frames_reach_the_router() {
     assert_eq!(frames, vec![vec![1, 2]]);
     drop(pico.join().unwrap());
 }
+
+#[test]
+fn a_failed_exchange_says_whether_the_request_may_have_gone_out() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_data_tx, data) = mpsc::sync_channel::<(u64, Vec<u8>)>(1);
+    let failed = |error, may_have_gone_out| ota_port::Failed {
+        error,
+        may_have_gone_out,
+    };
+    // No session: nothing queued.
+    let (ota, _worker) = OtaPort::new(Arc::new(AtomicU64::new(0)), "test".into());
+    let got = runtime.block_on(ota.exchange_tracked(&[0x05, 1], Duration::from_millis(50)));
+    assert_eq!(got, Err(failed(ota_port::PortError::NotConnected, false)));
+
+    // The session changes before the worker took the frame: withdrawn, never written.
+    let ready = Arc::new(AtomicU64::new(5));
+    let (ota, worker) = OtaPort::new(ready.clone(), "test".into());
+    let bump = ready.clone();
+    let reconnect = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        bump.store(6, Ordering::Release);
+    });
+    let got = runtime.block_on(ota.exchange_tracked(&[0x05, 2], Duration::from_secs(2)));
+    reconnect.join().unwrap();
+    assert_eq!(got, Err(failed(ota_port::PortError::Reconnected, false)));
+    assert_eq!(
+        ota_port::next_outgoing(&data, &worker.requests, &worker.queued, 5).unwrap(),
+        None,
+        "the withdrawn frame is skipped"
+    );
+
+    // The worker wrote it, then the session changed: it may have gone out.
+    let ready = Arc::new(AtomicU64::new(5));
+    let (ota, worker) = OtaPort::new(ready.clone(), "test".into());
+    let bump = ready.clone();
+    let writer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Some(frame) =
+                ota_port::next_outgoing(&data, &worker.requests, &worker.queued, 5).unwrap()
+            {
+                assert_eq!(frame, vec![0xb6, 0x4f, 2, 0, 0x05, 3]);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        bump.store(6, Ordering::Release);
+    });
+    let got = runtime.block_on(ota.exchange_tracked(&[0x05, 3], Duration::from_secs(2)));
+    writer.join().unwrap();
+    assert_eq!(got, Err(failed(ota_port::PortError::Reconnected, true)));
+}

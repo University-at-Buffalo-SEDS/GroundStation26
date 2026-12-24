@@ -72,6 +72,11 @@ A station link gap of 1.5 s or more between the answer and INSTALL ends the
 boards' holds (code 2), so the Install is refused: a flaky link fails safe. If the Pico refuses INSTALL the
 holds are cancelled; if the INSTALL reply is lost (the Pico may already be
 restarting) they stay, and each board ends its own when the link returns.
+When INSTALL provably never went out (no bridge session when it was due, or it
+was withdrawn from the update queue before the socket worker took it), the
+holds are cancelled too and the job says "INSTALL was not sent: Install did
+not happen and the Pico-Fi keeps running its firmware". Only when it may have
+gone out (the worker took it) does the job say the Pico may be restarting.
 
 ## On a board
 

@@ -22,7 +22,7 @@ use super::{
     FirmwareUpdatePhase, FirmwareUpdateStatus, MANAGER, OtaGate, TransferLease, gate, now_ms,
     run_owned_transfer,
 };
-use crate::comms::{PicoFiOtaPort as OtaPort, PicoFiPortError as PortError};
+use crate::comms::{PicoFiFailed, PicoFiOtaPort as OtaPort, PicoFiPortError as PortError};
 pub(crate) use crate::link_hold::Holder as LinkHold;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -275,14 +275,52 @@ pub(crate) async fn request(
     payload: &[u8],
     limit: Duration,
 ) -> Result<Reply, PortError> {
+    request_tracked(port, op, payload, limit)
+        .await
+        .map_err(|failed| failed.error)
+}
+
+/// `request`, also saying whether a failed request may have reached the Pico.
+async fn request_tracked(
+    port: &OtaPort,
+    op: u8,
+    payload: &[u8],
+    limit: Duration,
+) -> Result<Reply, PicoFiFailed> {
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut bytes = Vec::with_capacity(2 + payload.len());
     bytes.extend_from_slice(&[op, seq]);
     bytes.extend_from_slice(payload);
-    let raw = port.exchange(&bytes, limit).await?;
-    let reply = parse_reply(&raw).map_err(|_| PortError::Invalid)?;
+    let raw = port.exchange_tracked(&bytes, limit).await?;
+    // A reply came, so the request went out.
+    let reply = parse_reply(&raw).map_err(|_| PicoFiFailed {
+        error: PortError::Invalid,
+        may_have_gone_out: true,
+    })?;
     remember(&reply.status);
     Ok(reply)
+}
+
+/// What a failed INSTALL means for the holds: `true` to cancel them (INSTALL
+/// provably never went out, the Pico keeps running), and the job's message.
+fn install_failure(failed: &PicoFiFailed) -> (bool, String) {
+    if failed.may_have_gone_out {
+        (
+            false,
+            format!(
+                "{}; the Pico-Fi may be restarting. Probe it once the bridge link is back.",
+                port_error(failed.error.clone())
+            ),
+        )
+    } else {
+        (
+            true,
+            format!(
+                "{}; INSTALL was not sent: Install did not happen and the Pico-Fi keeps running its firmware",
+                port_error(failed.error.clone())
+            ),
+        )
+    }
 }
 
 /// A request resent after a lost reply (safe for STATUS, BEGIN and CHUNK).
@@ -708,22 +746,16 @@ async fn install_inner(job: &PicoJob, holds: &LinkHold) -> Result<String, Stop> 
     );
     // Never resent: a lost reply may mean the Pico is already restarting.
     // The holds stay then: each board ends its own when the link returns.
-    // An INSTALL that timed out still queued was withdrawn and never sent,
-    // so the Pico keeps running and the holds are cancelled.
-    let reply = match request(&job.port, OP_INSTALL, &[], timing::VERIFY).await {
+    // An INSTALL that provably never went out (no session, or withdrawn from
+    // the queue unclaimed) leaves the Pico running: the holds are cancelled.
+    let reply = match request_tracked(&job.port, OP_INSTALL, &[], timing::VERIFY).await {
         Ok(reply) => reply,
-        Err(PortError::Withdrawn) => {
-            holds.cancel(&held);
-            return Err(Stop::Failed(format!(
-                "{}; Install did not happen and the Pico-Fi keeps running its firmware",
-                port_error(PortError::Withdrawn)
-            )));
-        }
-        Err(e) => {
-            return Err(Stop::Failed(format!(
-                "{}; the Pico-Fi may be restarting. Probe it once the bridge link is back.",
-                port_error(e)
-            )));
+        Err(failed) => {
+            let (cancel, message) = install_failure(&failed);
+            if cancel {
+                holds.cancel(&held);
+            }
+            return Err(Stop::Failed(message));
         }
     };
     MANAGER.amend(job.id, |s| s.picofi = Some(reply.status.clone()));

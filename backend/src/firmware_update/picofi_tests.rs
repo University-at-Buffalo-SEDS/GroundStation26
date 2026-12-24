@@ -644,3 +644,81 @@ async fn install_waits_for_every_board_to_confirm_rest() {
     let shown = crate::link_hold::snapshot_key(k);
     assert!(shown.iter().all(|h| h.active && h.expires_at_ms.is_some()));
 }
+
+/// An INSTALL that provably never went out (no bridge session) cancels the
+/// holds and says it was not sent; one that may have gone out (the link
+/// dropped after the worker wrote it) keeps them: the Pico may be restarting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_cancels_the_holds_only_when_install_provably_never_went_out() {
+    use crate::link_hold::tests::{Fake, fake_boards};
+    use crate::link_hold::{CANCEL, HELD, HOLD};
+    use crate::types::Board::ValveBoard as VB;
+    let _serial = TRANSFER_TESTS.lock().await;
+    let link = station_server(Instant::now());
+    let port = connected(&link).await;
+    let up = start_upload(
+        port.clone(),
+        "pico.pfw",
+        bundle(2048, "0.2.1+unsent"),
+        open_gate(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(finish(up.id).await.phase, FirmwareUpdatePhase::Staged);
+    let fake = link.fake.state.clone();
+    let installs = || {
+        fake.lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|(op, _)| *op == OP_INSTALL)
+            .count()
+    };
+    static KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x6100_0000);
+
+    // The link drops while the board holds: INSTALL finds no session.
+    let k = KEY.fetch_add(1, Ordering::Relaxed);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (log, unplug) = (sent.clone(), fake.clone());
+    let unplugged = crate::link_hold::Holder::new(
+        k,
+        Arc::new(|| Ok(vec![VB])),
+        Arc::new(move |board, code| {
+            log.lock().unwrap().push((board, code));
+            if code == HOLD {
+                unplug.lock().unwrap().away = true;
+            }
+            crate::link_hold::observe(k, board, if code == HOLD { HELD } else { 0 });
+            Ok(())
+        }),
+    );
+    let done = install_holding(port.clone(), open_gate(), unplugged)
+        .await
+        .unwrap();
+    assert_eq!(done.phase, FirmwareUpdatePhase::Failed, "{}", done.message);
+    assert!(
+        done.message.contains("not connected") && done.message.contains("INSTALL was not sent"),
+        "{}",
+        done.message
+    );
+    assert_eq!(installs(), 0);
+    assert_eq!(*sent.lock().unwrap(), vec![(VB, HOLD), (VB, CANCEL)]);
+
+    // Back, and the Pico drops the link as it acts on INSTALL: kept.
+    fake.lock().unwrap().away = false;
+    assert!(port.wait_connected(Duration::from_secs(5)).await);
+    fake.lock().unwrap().drop_on_install = true;
+    let (holds, sent) = fake_boards(
+        KEY.fetch_add(1, Ordering::Relaxed),
+        vec![(VB, Fake::Answers(HELD))],
+    );
+    let done = install_holding(port, open_gate(), holds).await.unwrap();
+    assert_eq!(done.phase, FirmwareUpdatePhase::Failed, "{}", done.message);
+    assert!(
+        done.message.contains("may be restarting"),
+        "{}",
+        done.message
+    );
+    assert_eq!(installs(), 1);
+    assert_eq!(*sent.lock().unwrap(), vec![(VB, HOLD)], "no cancel");
+}

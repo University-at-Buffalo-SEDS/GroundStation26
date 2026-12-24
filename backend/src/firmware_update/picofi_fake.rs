@@ -39,6 +39,11 @@ pub(super) struct FakeState {
     pub lose_chunk_reply: Option<usize>,
     pub chunks_seen: usize,
     pub connections: usize,
+    /// Close the connection on INSTALL after acting on it, without a reply
+    /// (the Pico restarting).
+    pub drop_on_install: bool,
+    /// Close the connection and stay away while set (unplugged).
+    pub away: bool,
 }
 
 pub(super) struct FakePico {
@@ -194,6 +199,10 @@ impl FakePico {
         let (st, sp) = (state.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             while !sp.load(Ordering::Acquire) {
+                if st.lock().unwrap().away {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
                 let socket = match (&listener, side) {
                     (Some(l), _) => match l.accept() {
                         Ok((mut s, _)) => {
@@ -249,6 +258,10 @@ fn serve(mut socket: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, bas
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 4096];
     while !stop.load(Ordering::Acquire) {
+        if state.lock().unwrap().away {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+            return;
+        }
         match socket.read(&mut chunk) {
             Ok(0) => return,
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
@@ -274,8 +287,9 @@ fn serve(mut socket: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, bas
                 }
                 [0xb6, 0x4f] => {
                     let out = handle(&mut s, &payload);
-                    let drop_now = payload[0] == OP_CHUNK
-                        && s.drop_after_chunks.is_some_and(|k| s.chunks_seen >= k);
+                    let drop_now = (payload[0] == OP_CHUNK
+                        && s.drop_after_chunks.is_some_and(|k| s.chunks_seen >= k))
+                        || (payload[0] == OP_INSTALL && s.drop_on_install);
                     let telemetry = frame([0xb5, 0x4e], &[0xee, s.uplink_sent as u8]);
                     s.uplink_sent += 1;
                     drop(s);
