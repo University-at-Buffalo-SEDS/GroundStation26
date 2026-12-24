@@ -108,9 +108,14 @@ async fn issue(
             "Send the current key ID to replace an OBS source key.",
         )
     })?;
+    // The key ID is its own random value: a status reply reveals nothing
+    // about the secret or its stored digest.
     let mut secret = [0_u8; 32];
-    ring::rand::SystemRandom::new()
+    let mut id = [0_u8; 16];
+    let random = ring::rand::SystemRandom::new();
+    random
         .fill(&mut secret)
+        .and_then(|()| random.fill(&mut id))
         .map_err(|_| {
             refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -119,7 +124,7 @@ async fn issue(
             )
         })?;
     let digest = digest::digest(&digest::SHA256, &secret);
-    let key_id = URL_SAFE_NO_PAD.encode(&digest.as_ref()[..16]);
+    let key_id = URL_SAFE_NO_PAD.encode(id);
     let row = if let Some(previous) = request.replace_key_id {
         sqlx::query("UPDATE media_obs_key SET key_id=?, digest=? WHERE slot=1 AND key_id=?")
             .bind(&key_id).bind(digest.as_ref()).bind(previous).execute(&state.app.auth_db).await
