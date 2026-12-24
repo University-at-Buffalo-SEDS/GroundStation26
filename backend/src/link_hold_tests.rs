@@ -231,7 +231,7 @@ fn every_board_in_the_topology_is_asked_and_a_silent_one_refuses() {
     use Board::{ActuatorBoard as AB, ValveBoard as VB};
     let all = |_| true;
     assert_eq!(known_boards(all, all, |_| Some(1)).unwrap(), vec![VB, AB]);
-    // Not in the topology: not asked.
+    // Neither in the topology nor heard this session: not asked.
     assert_eq!(known_boards(|b| b == VB, all, |_| None).unwrap(), vec![VB]);
     let err = known_boards(all, |b| b == VB, |_| Some(31_400)).unwrap_err();
     assert!(
@@ -242,6 +242,45 @@ fn every_board_in_the_topology_is_asked_and_a_silent_one_refuses() {
     assert!(
         err.contains("Valve Board is in the station's topology but has not been heard"),
         "{err}"
+    );
+}
+
+#[test]
+fn a_board_heard_this_session_is_asked_even_when_its_route_expired() {
+    use Board::{ActuatorBoard as AB, ValveBoard as VB};
+    let all = |_| true;
+    // Silent past the 30 s route TTL: its route is gone, the board is not.
+    let err = known_boards(
+        |b| b == VB,
+        |b| b == VB,
+        |b| Some(if b == AB { 45_000 } else { 1 }),
+    )
+    .unwrap_err();
+    assert!(
+        err.starts_with("the Actuator Board was heard this session but not heard for 45 s"),
+        "{err}"
+    );
+    // A station restart starts with an empty topology: a board heard since
+    // then but not yet announced refuses instead of being skipped.
+    let err = known_boards(|_| false, all, |_| Some(500)).unwrap_err();
+    assert!(
+        err.starts_with(
+            "the Valve Board was heard this session but the station's topology has no route to it"
+        ),
+        "{err}"
+    );
+    // Restarted and nothing heard yet: nothing to ask.
+    assert_eq!(known_boards(|_| false, all, |_| None).unwrap(), vec![]);
+}
+
+#[test]
+fn no_topology_router_refuses_the_hold() {
+    let err = station_boards(None, |_| true, |_| Some(1)).unwrap_err();
+    assert!(err.contains("no hardware command router"), "{err}");
+    let routed = |_: Board| true;
+    assert_eq!(
+        station_boards(Some(&routed), |_| true, |_| Some(1)).unwrap(),
+        vec![Board::ValveBoard, Board::ActuatorBoard]
     );
 }
 

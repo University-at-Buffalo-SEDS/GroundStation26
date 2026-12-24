@@ -73,8 +73,9 @@ pub(super) async fn handle_packet_inner(
             match validate_umbilical_status(state, &pkt) {
                 Ok(capture) => Some(capture),
                 Err(detail) => {
-                    // A board's link-hold report shares the type; it is no valve report.
-                    if !crate::link_hold::observe_packet(state, &pkt) {
+                    // A board's link-hold report shares the type; it is no valve
+                    // report. Ingress observed it already (umbilical_status.rs).
+                    if !crate::link_hold::is_report(&pkt) {
                         report_parse_error(state, pkt.sender(), &pkt.data_type().as_str(), detail);
                     }
                     queue_db_write(

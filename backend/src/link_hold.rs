@@ -124,15 +124,25 @@ pub(crate) fn observe(key: usize, board: Board, code: u8) {
     );
 }
 
+/// The `[REPORT_ID, code]` payload when `pkt` is a link-hold report.
+fn report_data(pkt: &sedsnet::packet::Packet) -> Option<Vec<u8>> {
+    let data = pkt.data_as_u8().ok()?;
+    (data.len() == 2 && data[0] == REPORT_ID).then(|| data.to_vec())
+}
+
+/// True when `pkt` is a link-hold report. For the later telemetry path, which
+/// sees a packet ingress already observed (`observe_packet`): it only keeps
+/// the report out of the parse errors, without observing or logging it again.
+pub(crate) fn is_report(pkt: &sedsnet::packet::Packet) -> bool {
+    report_data(pkt).is_some()
+}
+
 /// Takes a hold report out of the `UMBILICAL_STATUS` stream; false for every
 /// other packet, which goes on as before.
 pub(crate) fn observe_packet(state: &AppState, pkt: &sedsnet::packet::Packet) -> bool {
-    let Ok(data) = pkt.data_as_u8() else {
+    let Some(data) = report_data(pkt) else {
         return false;
     };
-    if data.len() != 2 || data[0] != REPORT_ID {
-        return false;
-    }
     match state.board_from_network_sender(pkt.sender()) {
         Some(board) if BOARDS.contains(&board) => observe(key(state), board, data[1]),
         _ => log::warn!("link hold report from {} ignored", pkt.sender()),
@@ -188,32 +198,66 @@ pub(crate) fn snapshot(state: &AppState) -> Vec<BoardHold> {
 }
 
 type Boards = Arc<dyn Fn() -> Result<Vec<Board>, String> + Send + Sync>;
-/// The boards to ask: every Valve and Actuator Board the station knows in its
-/// topology. One that is known but not heard recently refuses the hold, with
-/// how long it has been silent.
+/// The boards to ask: every Valve and Actuator Board in the station's
+/// topology or heard this session (`age_ms` is some). A topology route
+/// expires 30 s after the board's last announcement and a restarted station
+/// starts with none, so the topology alone can miss a board. Each such board
+/// must have been heard recently and be reachable through the topology;
+/// otherwise the hold is refused with the reason.
 fn known_boards(
     known: impl Fn(Board) -> bool,
     recent: impl Fn(Board) -> bool,
     age_ms: impl Fn(Board) -> Option<u64>,
 ) -> Result<Vec<Board>, String> {
     let mut boards = Vec::new();
-    for board in BOARDS.into_iter().filter(|board| known(*board)) {
+    for board in BOARDS {
+        let routed = known(board);
+        let age = age_ms(board);
+        if !routed && age.is_none() {
+            continue;
+        }
+        let why = if routed {
+            "is in the station's topology"
+        } else {
+            "was heard this session"
+        };
         if !recent(board) {
-            return Err(match age_ms(board) {
+            return Err(match age {
                 Some(age) => format!(
-                    "the {} is in the station's topology but not heard for {} s; every Valve and Actuator Board must answer the link hold",
+                    "the {} {why} but not heard for {} s; every Valve and Actuator Board must answer the link hold",
                     board.as_str(),
                     age / 1000
                 ),
                 None => format!(
-                    "the {} is in the station's topology but has not been heard; every Valve and Actuator Board must answer the link hold",
+                    "the {} {why} but has not been heard; every Valve and Actuator Board must answer the link hold",
                     board.as_str()
                 ),
             });
         }
+        if !routed {
+            return Err(format!(
+                "the {} {why} but the station's topology has no route to it, so the link hold cannot reach it",
+                board.as_str()
+            ));
+        }
         boards.push(board);
     }
     Ok(boards)
+}
+
+/// The boards to ask on this station: see `known_boards`. Without the
+/// topology router the hold cannot reach any board, so it is refused.
+fn station_boards(
+    router: Option<&dyn Fn(Board) -> bool>,
+    recent: impl Fn(Board) -> bool,
+    age_ms: impl Fn(Board) -> Option<u64>,
+) -> Result<Vec<Board>, String> {
+    let Some(router) = router else {
+        return Err(
+            "the station has no hardware command router, so the link hold cannot reach the Valve and Actuator Boards".into(),
+        );
+    };
+    known_boards(router, recent, age_ms)
 }
 
 type Sender = Arc<dyn Fn(Board, u8) -> Result<(), String> + Send + Sync>;
@@ -236,9 +280,10 @@ impl Holder {
         Self { key, boards, send }
     }
 
-    /// Every Valve and Actuator Board in this station's topology; each must
-    /// have been heard within `BOARD_SEEN_TIMEOUT_MS`. The RRLS and a station
-    /// without the hardware router hold nothing.
+    /// Every Valve and Actuator Board in this station's topology or heard
+    /// this session; each must have been heard within
+    /// `BOARD_SEEN_TIMEOUT_MS` and be routable. The RRLS holds nothing; a
+    /// station without the hardware router refuses.
     pub(crate) fn for_state(state: Arc<AppState>) -> Self {
         let key = key(&state);
         let seen = state.clone();
@@ -246,11 +291,14 @@ impl Holder {
             if crate::rrls::is_rrls() {
                 return Ok(Vec::new());
             }
-            let Some(router) = seen.topology_router.get() else {
-                return Ok(Vec::new());
+            let router = seen.topology_router.get();
+            let routed = |board: Board| {
+                router.is_some_and(|r| r.resolve_hostname(board.sender_id()).is_some())
             };
-            known_boards(
-                |board| router.resolve_hostname(board.sender_id()).is_some(),
+            station_boards(
+                router
+                    .is_some()
+                    .then_some(&routed as &dyn Fn(Board) -> bool),
                 |board| seen.operational_board_recent(board, crate::state::BOARD_SEEN_TIMEOUT_MS),
                 |board| {
                     seen.board_status_snapshot(now_ms())

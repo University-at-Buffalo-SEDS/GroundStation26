@@ -50,16 +50,23 @@ stamp check and be newer than the last CANCEL; a stale one gets no answer.
 ## Pico-Fi Install
 
 After STATUS (something staged), the OTA gate and the cancel check, the station
-asks every Valve and Actuator Board in its topology. One that is in the
-topology but not heard within the last 12 s refuses the Install before anything
-is sent ("the Valve Board is in the station's topology but not heard for N s").
+asks every Valve and Actuator Board that is in its topology or was heard this
+session (a topology route expires 30 s after the board's last announcement, and
+a restarted station starts with an empty topology, so the topology alone can
+miss a board). One of them not heard within the last 12 s refuses the Install
+before anything is sent ("the Valve Board is in the station's topology but not
+heard for N s", or "was heard this session but not heard for N s"). One heard
+recently that the topology has no route to also refuses ("... was heard this
+session but the station's topology has no route to it"), and so does a station
+without the hardware command router; the RRLS holds nothing.
 It waits up to 5 s for every answer. It sends INSTALL only when every one
 holds; right before INSTALL it reads every hold twice, 200 ms apart (so an end
 already on its way gets in), then checks the OTA gate once more. A refusal, a
 missing answer or a hold that ended refuses the Install (409) with the board's
 reason. The station then cancels the boards that hold or did not answer, never
 the one that refused (its reason stays in `link_hold`, and it gets no second
-packet). With no board in the topology nothing is sent.
+packet). With no board in the topology and none heard this session nothing is
+sent.
 
 A station link gap of 1.5 s or more between the answer and INSTALL ends the
 boards' holds (code 2), so the Install is refused: a flaky link fails safe. If the Pico refuses INSTALL the
