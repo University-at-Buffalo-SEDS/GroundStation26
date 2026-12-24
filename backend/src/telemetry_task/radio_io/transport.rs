@@ -261,16 +261,30 @@ impl RecoveryFrameClassifier {
 }
 /// Owners one side holds before `try_enqueue_owned` refuses a frame that is
 /// not safing (`is_safing_frame`) with `side owner tracking busy`.
+///
+/// Safing frames have no second ceiling past this limit; their number
+/// relies on upstream bounds. Safing commands queued while the umbilical is
+/// away are dropped (`away_drops`). ABORT and FLIGHT_STATE=15 are kept: the
+/// SDK's retries for an absent side stop once its discovery route lapses
+/// (30 s TTL), but each new send still adds about one owner while the side
+/// is away. `manual_abort_resend` sends one copy at a time, only after the
+/// last ran out of retries (4.8 s), and only while an AV-bay board does not
+/// read Aborted: at most about 12 a minute each, hours from this limit
+/// (`owner_limit_tests`). `complete_frame` searches the list linearly under
+/// its lock, so the list must stay short.
 pub(crate) const OWNER_LIMIT: usize = 4096;
 /// ABORT, the Abort's FLIGHT_STATE=15 and the safing directions of
-/// `gse::abort_safe_control` (Pilot close, Vent and Dump open, Igniter off,
-/// Nitrogen and Nitrous close, the AB overpressure Abort), manual or
+/// `gse::abort_safe_control` (Pilot close, Vent open, Dump open, Igniter off,
+/// Nitrogen close, Nitrous close, the AB overpressure Abort), manual or
 /// automatic: never refused by the owner limit. Read from a canonical frame
-/// or an SDT full frame. A compact or chunked SDT frame, whose payload is not
-/// readable here, counts as safing when its side classified it as control;
-/// an unreadable canonical frame is not safing. Launch-class commands and
-/// every other control are not safing and stay limited as before.
-pub(super) fn is_safing_frame(control: bool, bytes: &[u8]) -> bool {
+/// or an SDT full frame. ABORT is known by its header alone (its payload is
+/// not decoded, nor its CRC checked); FLIGHT_STATE and the commands need a
+/// decodable payload. Compact and chunked SDT frames are never safing: the
+/// SDK sends reliable types (ABORT, VALVE_COMMAND, ACTUATOR_COMMAND) and
+/// managed-variable writes (FLIGHT_STATE) canonical, so only best-effort
+/// traffic travels that way, and they are refused at the limit like every
+/// other frame, launch-class commands included.
+pub(super) fn is_safing_frame(bytes: &[u8]) -> bool {
     let full;
     let frame = if !sedsnet::side_peek::is_side_transport_frame(bytes) {
         bytes
@@ -278,14 +292,20 @@ pub(super) fn is_safing_frame(control: bool, bytes: &[u8]) -> bool {
         full = canonical;
         &full
     } else {
-        return control;
+        return false;
     };
+    let Ok(info) = serialize::peek_frame_info_unchecked(frame) else {
+        return false;
+    };
+    let ty = info.envelope.ty;
+    if ty == crate::telemetry_schema::data_type("ABORT") {
+        return true;
+    }
     let Ok(packet) = serialize::unpack_packet(frame) else {
         return false;
     };
-    let (ty, body) = (packet.data_type(), packet.payload());
-    ty == crate::telemetry_schema::data_type("ABORT")
-        || (ty == crate::telemetry_schema::data_type("FLIGHT_STATE") && body == [15])
+    let body = packet.payload();
+    (ty == crate::telemetry_schema::data_type("FLIGHT_STATE") && body == [15])
         || crate::gse::abort_safe_control(ty, body)
 }
 /// Ownership lasts through queue pop and an entire partial/failed physical
@@ -340,7 +360,7 @@ impl TransportTxActivity {
         let mut owners = self.owners.lock().unwrap();
         // The class is read only at the limit: ABORT and safing commands
         // are never refused by it (rows 391, 426).
-        if owners.len() >= OWNER_LIMIT && !is_safing_frame(control, &payload) {
+        if owners.len() >= OWNER_LIMIT && !is_safing_frame(&payload) {
             return Err(sedsnet::TelemetryError::Io("side owner tracking busy"));
         }
         let identity = (payload.as_ptr() as usize, payload.len(), control);

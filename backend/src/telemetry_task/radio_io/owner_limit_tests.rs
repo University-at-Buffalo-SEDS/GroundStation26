@@ -98,7 +98,7 @@ fn safing() -> Vec<(&'static str, Vec<u8>)> {
         ("operator ABORT", canonical("ABORT", 1, b"operator")),
         ("Abort FLIGHT_STATE=15", canonical("FLIGHT_STATE", 2, &[15])),
         ("Pilot close", valve(3)),
-        ("Vent open (normally open)", valve(1)),
+        ("Vent open", valve(1)),
         ("Dump open", valve(2)),
         ("automatic Pilot close", valve(3 | 0x80)),
         ("Igniter off", actuator(11)),
@@ -247,4 +247,232 @@ fn only_housekeeping_expires_while_away() {
     ] {
         assert!(!expires_while_away(&bytes));
     }
+}
+
+/// Corrupt the trailing CRC of a canonical frame.
+fn bad_crc(mut bytes: Vec<u8>) -> Vec<u8> {
+    *bytes.last_mut().unwrap() ^= 0xff;
+    bytes
+}
+
+#[test]
+fn abort_is_known_by_its_header_and_sdt_compact_or_chunked_frames_are_limited() {
+    let (activity, classifier, mut held) = full();
+    // An ABORT whose payload does not decode still passes the limit.
+    let abort = bad_crc(canonical("ABORT", 7, b"operator"));
+    assert!(serialize::unpack_packet(&abort).is_err());
+    assert!(enqueue(&activity, &classifier, &mut held, abort).is_ok());
+    // FLIGHT_STATE and the commands need their payload: refused undecoded.
+    for (name, bytes) in [
+        ("undecodable Pilot close", bad_crc(valve(3))),
+        (
+            "undecodable FLIGHT_STATE=15",
+            bad_crc(canonical("FLIGHT_STATE", 8, &[15])),
+        ),
+        // The side's classifier calls both of these control (unknown
+        // template, orphan chunk); neither is ever a safing frame.
+        (
+            "compact SDT, unknown template",
+            crate::side_frame_test_support::side_frame(2, &[0, 77, 1, 2, 3]),
+        ),
+        (
+            "orphan SDT chunk",
+            crate::side_frame_test_support::chunk_of_len(5, 1, 3, 32),
+        ),
+    ] {
+        assert!(
+            matches!(
+                enqueue(&activity, &classifier, &mut held, bytes),
+                Err(sedsnet::TelemetryError::Io("side owner tracking busy"))
+            ),
+            "{name} passed the owner limit"
+        );
+    }
+    assert_eq!(held.len(), LIMIT + 1);
+}
+
+/// Why compact and chunked SDT frames are never safing: every safing type is
+/// a reliable SDK type (FLIGHT_STATE, a managed variable, is sent by the
+/// router's managed delivery), and the SDK encodes reliable frames canonical.
+#[test]
+fn safing_types_are_reliable_so_never_templated() {
+    crate::telemetry_schema::initialize().unwrap();
+    for name in ["ABORT", "VALVE_COMMAND", "ACTUATOR_COMMAND"] {
+        assert!(
+            sedsnet::is_reliable_type(crate::telemetry_schema::data_type(name)),
+            "{name}"
+        );
+    }
+}
+
+/// Ten minutes of umbilical absence with an ABORT and a FLIGHT_STATE=15
+/// queued every `abort_every` / `state_every` 50 ms steps through the station
+/// router: the owners per minute, and the kinds of the frames held (owned)
+/// for the absent side.
+fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usize)>) {
+    use sedsnet::router::{EndpointHandler, RouterConfig, RouterSideOptions};
+    use std::sync::atomic::AtomicU64;
+    crate::telemetry_schema::initialize().unwrap();
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = |n: &Arc<AtomicU64>| {
+        let n = n.clone();
+        Box::new(move || n.load(Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync>
+    };
+    let gs = Arc::new(Router::new_with_clock(
+        RouterConfig::new([EndpointHandler::new_packet_handler(
+            crate::telemetry_schema::endpoint("GROUND_STATION"),
+            |_| Ok(()),
+        )])
+        .with_sender("GS"),
+        clock(&now),
+    ));
+    let vb = Arc::new(Router::new_with_clock(
+        RouterConfig::new(["VALVE_BOARD", "ABORT", "FLIGHT_STATE"].map(|name| {
+            EndpointHandler::new_packet_handler(crate::telemetry_schema::endpoint(name), |_| Ok(()))
+        }))
+        .with_sender("VB"),
+        clock(&now),
+    ));
+    // The umbilical side as main.rs adds it, with its owner bookkeeping.
+    let activity = Arc::new(TransportTxActivity::default());
+    let up: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
+    let opts = RouterSideOptions {
+        reliable_enabled: false,
+        ..Default::default()
+    }
+    .with_small_packet_transport(1024);
+    let gs_side = {
+        let (activity, up) = (activity.clone(), up.clone());
+        let classifier = RecoveryFrameClassifier::default();
+        gs.add_side_packed_with_priority_and_options(
+            "umbilical_comms",
+            move |pkt, _| {
+                activity.try_enqueue_owned(classifier.classify(pkt), pkt.to_vec(), |owned| {
+                    up.lock().unwrap().push(owned);
+                    Ok(())
+                })
+            },
+            opts.clone(),
+        )
+    };
+    let back: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
+    let vb_side = {
+        let back = back.clone();
+        vb.add_side_packed_with_options(
+            "umbilical",
+            move |x| {
+                back.lock().unwrap().push(x.to_vec());
+                Ok(())
+            },
+            opts,
+        )
+    };
+    // The worker: written while present; while away, frames are held with
+    // their owners, housekeeping expires and commands are dropped
+    // (away_drops), as in move_queue_while_away.
+    let mut retained: Vec<Vec<u8>> = Vec::new();
+    let mut step = |away: bool| {
+        now.fetch_add(50, Ordering::Relaxed);
+        for r in [&gs, &vb] {
+            let _ = r.poll_discovery();
+            let _ = r.process_all_queues();
+        }
+        let back_frames = std::mem::take(&mut *back.lock().unwrap());
+        for frame in std::mem::take(&mut *up.lock().unwrap()) {
+            if !away {
+                let _ = vb.rx_packed_from_side(&frame, vb_side);
+                activity.complete_frame(&frame);
+            } else if super::away_drops::expires_while_away(&frame)
+                || super::away_drops::classify(&frame).is_some()
+            {
+                activity.complete_frame(&frame);
+            } else {
+                retained.push(frame);
+            }
+        }
+        if !away {
+            for frame in back_frames {
+                let _ = gs.rx_packed_from_side(&frame, gs_side);
+            }
+        }
+    };
+    gs.announce_discovery().unwrap();
+    vb.announce_discovery().unwrap();
+    for _ in 0..100 {
+        step(false);
+    }
+    assert_eq!(
+        activity.owners.lock().unwrap().len(),
+        0,
+        "present: all written"
+    );
+    let mut owners_at = Vec::new();
+    // Ten minutes away, 50 ms steps.
+    for n in 0..12_000u32 {
+        if abort_every > 0 && n % abort_every == 0 {
+            crate::telemetry_task::queue_manual_abort_wire_receipted(
+                &gs,
+                crate::manual_abort_intent::WirePolicy::Untimed,
+            )
+            .unwrap();
+        }
+        if state_every > 0 && n % state_every == 0 {
+            gs.tx_queue(
+                Packet::new(
+                    crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                    &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+                    "GS",
+                    now.load(Ordering::Relaxed),
+                    Arc::from([15u8]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        step(true);
+        if n % 1_200 == 1_199 {
+            owners_at.push(activity.owners.lock().unwrap().len());
+        }
+    }
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for f in &retained {
+        let k = serialize::peek_frame_info_unchecked(f)
+            .map(|i| format!("{:?}", i.envelope.ty))
+            .unwrap_or_else(|_| format!("opaque {:02x}", f[0]));
+        *kinds.entry(k).or_default() += 1;
+    }
+    (owners_at, kinds.into_iter().collect())
+}
+
+#[test]
+fn a_long_absence_with_abort_resends_keeps_the_owner_count_bounded() {
+    // One ABORT and one FLIGHT_STATE=15: their retries stop once the side's
+    // route lapses, and the count stops growing.
+    let (owners, kinds) = absence(12_001, 12_001);
+    eprintln!("single: owners per minute away {owners:?}, held {kinds:?}");
+    assert!(owners[0] <= 32, "{owners:?}");
+    assert!(owners.iter().all(|n| *n == owners[0]), "{owners:?}");
+    // Re-sent every 5 s, the fastest steady cadence of manual_abort_resend
+    // (one copy at a time, after the last ran out of retries, 4.8 s): each
+    // send adds at most two owners, and nothing else grows.
+    let (owners, kinds) = absence(100, 100);
+    eprintln!("every 5 s: owners per minute away {owners:?}, held {kinds:?}");
+    let sends_per_minute = 2 * 12;
+    for pair in owners.windows(2) {
+        let growth = pair[1] - pair[0];
+        assert!(growth <= 2 * sends_per_minute, "{owners:?}");
+    }
+    // At that rate the limit is hours away: more than 2.5 h of continuous
+    // re-sending with the umbilical out.
+    let per_minute = (owners[9] - owners[1]) / 8;
+    assert!((LIMIT - owners[9]) / per_minute.max(1) > 150, "{owners:?}");
+    let other: usize = kinds
+        .iter()
+        .filter(|(k, _)| k != "ABORT" && k != "FLIGHT_STATE")
+        .map(|(_, n)| n)
+        .sum();
+    assert!(
+        other <= 16,
+        "only ABORT and FLIGHT_STATE accumulate: {kinds:?}"
+    );
 }
