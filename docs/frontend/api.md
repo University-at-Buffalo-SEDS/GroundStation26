@@ -42,7 +42,10 @@ permission and whether the voice chat audio is included in the broadcast.
 manager's layouts, scenes and Program scene, and list the sources (cameras,
 live diagrams, telemetry views, overlays, graphics). The programme page draws
 a studio scene in the browser; `scene=` and `source=` on its state route draw
-an unaired scene or one source for stream managers. See
+an unaired scene or one source for stream managers.
+`/api/studio/obs-key` (`GET`, `POST`) and `DELETE /api/studio/obs-key/{key_id}`
+manage the clean OBS source address; only creation and replacement return it
+([contract](../backend-contract.md#clean-obs-source)). See
 [stream manager](../media/stream-manager.md).
 
 ## Live dashboard cadence

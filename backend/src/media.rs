@@ -3,6 +3,8 @@
 mod cameras;
 #[path = "media/contract.rs"]
 mod contract;
+#[path = "media/obs_keys.rs"]
+mod obs_keys;
 #[path = "media/publishing.rs"]
 mod publishing;
 #[path = "media/recorded_vehicle.rs"]
@@ -120,6 +122,7 @@ pub fn router(
     });
     Router::new()
         .merge(contract::routes())
+        .merge(obs_keys::routes())
         .merge(recordings::routes())
         .merge(publishing::routes())
         .merge(cameras::routes())

@@ -21,6 +21,14 @@ pub(super) async fn ensure_auth_sessions_table(db: &sqlx::SqlitePool) -> anyhow:
     .execute(db)
     .await?;
 
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS media_obs_key (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), key_id TEXT NOT NULL, digest BLOB NOT NULL
+        )",
+    )
+    .execute(db)
+    .await?;
+
     let session_columns = sqlx::query("PRAGMA table_info(auth_sessions);")
         .fetch_all(db)
         .await?;

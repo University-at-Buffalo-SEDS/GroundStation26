@@ -121,7 +121,7 @@ async fn page(
     Query(query): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    authorize_media(&state, &headers, &query, "program").await?;
+    audience_access(&state, &headers, &query, "program", "program").await?;
     Ok((
         [
             (header::CACHE_CONTROL, "no-store"),
@@ -241,8 +241,7 @@ async fn program_state(
     Query(query): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let headers = ticket_headers(&state, &headers, &query, "program").await?;
-    authorize(&state, &headers, Permission::ViewData).await?;
+    let access = audience_access(&state, &headers, &query, "program", "program").await?;
     let mut presentation = read_presentation(&state).await?;
     // The manager's Preview monitor (`scene=`) and a single-source browser
     // source (`source=`) draw live, whatever the programme is replaying.
@@ -267,7 +266,7 @@ async fn program_state(
     };
     if studio_override.is_some() {
         // Unaired scenes and single sources are the stream manager's.
-        authorize_preview(&state, &headers).await?;
+        access.authorize_preview(&state).await?;
         presentation.broadcast.replay = None;
     }
     let now = now_ms();
@@ -369,7 +368,13 @@ async fn program_state(
             .collect()
     };
     for id in chosen {
-        let access = ticket(&state, &headers, &format!("stream:{id}")).await?;
+        let obs_resource = match &presentation.broadcast.replay {
+            Some(plan) => format!("replay:{}:{id}", plan.id),
+            None => format!("hls:{id}"),
+        };
+        let access = access
+            .asset_ticket(&state, &format!("stream:{id}"), &obs_resource)
+            .await?;
         let url = if let Some(replay) = &presentation.broadcast.replay {
             format!(
                 "/api/media-assets/replay/{}/{id}/index.m3u8?ticket={access}",
@@ -444,8 +449,7 @@ async fn program_vehicle_geometry(
     Query(query): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let headers = ticket_headers(&state, &headers, &query, "program").await?;
-    authorize(&state, &headers, Permission::ViewData).await?;
+    audience_access(&state, &headers, &query, "program", "program").await?;
     let geometry = crate::vehicle_geometry::current(&state.app);
     Ok((
         [(header::CACHE_CONTROL, "no-cache")],
@@ -470,7 +474,7 @@ async fn program_audio(
     Query(cursor): Query<AudioCursor>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    authorize_media(&state, &headers, &query, "program").await?;
+    audience_access(&state, &headers, &query, "program", "program").await?;
     let broadcast = read_presentation(&state).await?.broadcast;
     let audio_delay = query
         .playback_ms
@@ -784,16 +788,17 @@ async fn hls_impl(
     if !valid_hls_file(&file) {
         return Err(error(StatusCode::BAD_REQUEST, "Invalid HLS path"));
     }
-    let resource = if raw {
-        format!("raw-stream:{id}")
+    // A clean OBS source reads only the cameras the programme handed it
+    // (`hls:` child tickets); raw inputs stay the stream manager's.
+    let (resource, obs_resource) = if raw {
+        (format!("raw-stream:{id}"), format!("raw-stream:{id}"))
     } else {
-        format!("stream:{id}")
+        (format!("stream:{id}"), format!("hls:{id}"))
     };
-    let headers = ticket_headers(&state, &headers, &query, &resource).await?;
+    let reader = audience_access(&state, &headers, &query, &resource, &obs_resource).await?;
     if raw {
-        authorize_preview(&state, &headers).await?;
+        reader.authorize_preview(&state).await?;
     }
-    authorize(&state, &headers, Permission::ViewData).await?;
     let broadcast = read_presentation(&state).await?.broadcast;
     if !raw
         && broadcast
@@ -853,7 +858,9 @@ async fn hls_impl(
         bytes.extend_from_slice(&chunk);
     }
     let content = if file.ends_with(".m3u8") {
-        let access = ticket(&state, &headers, &resource).await?;
+        let access = reader
+            .asset_ticket(&state, &resource, &obs_resource)
+            .await?;
         let (delayed, entries) = if raw {
             (
                 std::str::from_utf8(&bytes)

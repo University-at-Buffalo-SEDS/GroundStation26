@@ -46,6 +46,7 @@ mod device_pairing;
 mod flightforge;
 mod htfp;
 mod launch_weather;
+mod obs_program_keys;
 mod oscillation;
 mod planning;
 mod pushed;

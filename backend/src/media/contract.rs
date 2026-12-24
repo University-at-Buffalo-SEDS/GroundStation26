@@ -2,6 +2,9 @@
 use super::*;
 use serde::Deserialize;
 use std::{collections::BTreeMap, time::Instant};
+#[path = "audience_access.rs"]
+mod audience;
+pub(super) use audience::audience_access;
 #[path = "program.rs"]
 pub(crate) mod program;
 pub(super) use program::trajectory::Store as TrajectoryStore;
@@ -464,6 +467,7 @@ pub(super) async fn write_presentation(state: &MediaState, value: &Presentation)
 pub(super) struct Ticket {
     id: String,
     authorization: Option<axum::http::HeaderValue>,
+    obs_parent: Option<String>,
     resource: String,
     expires: Instant,
 }
@@ -490,11 +494,31 @@ pub(super) async fn ticket(
     headers: &HeaderMap,
     resource: &str,
 ) -> ApiResult<String> {
-    let authorization = headers.get(header::AUTHORIZATION).cloned();
+    issue_ticket(
+        state,
+        headers.get(header::AUTHORIZATION).cloned(),
+        resource,
+        None,
+    )
+    .await
+}
+
+async fn issue_ticket(
+    state: &MediaState,
+    authorization: Option<axum::http::HeaderValue>,
+    resource: &str,
+    obs_parent: Option<&str>,
+) -> ApiResult<String> {
+    let lifetime = if obs_parent.is_some() {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(3600)
+    };
     let mut tickets = state.tickets.lock().await;
     tickets.retain(|ticket| ticket.expires > Instant::now());
     if let Some(existing) = tickets.iter().find(|t| {
         t.authorization == authorization
+            && t.obs_parent.as_deref() == obs_parent
             && t.resource == resource
             && t.expires > Instant::now() + Duration::from_secs(60)
     }) {
@@ -517,12 +541,18 @@ pub(super) async fn ticket(
             )
         })?;
     use base64::Engine;
-    let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let random = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let id = if obs_parent.is_some() {
+        format!("{}{random}", audience::CHILD_PREFIX)
+    } else {
+        random
+    };
     tickets.push(Ticket {
         id: id.clone(),
         authorization,
+        obs_parent: obs_parent.map(str::to_owned),
         resource: resource.into(),
-        expires: Instant::now() + Duration::from_secs(3600),
+        expires: Instant::now() + lifetime,
     });
     Ok(id)
 }
@@ -559,7 +589,12 @@ async fn ticket_headers(
         let tickets = state.tickets.lock().await;
         let ticket = tickets
             .iter()
-            .find(|t| &t.id == id && t.resource == resource && t.expires > Instant::now())
+            .find(|t| {
+                t.obs_parent.is_none()
+                    && &t.id == id
+                    && t.resource == resource
+                    && t.expires > Instant::now()
+            })
             .ok_or_else(|| {
                 error(
                     StatusCode::UNAUTHORIZED,

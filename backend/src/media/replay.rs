@@ -379,8 +379,12 @@ async fn asset(
 ) -> ApiResult<Response> {
     check_id(&id)?;
     check_id(&session)?;
-    let headers = ticket_headers(&state, &headers, &query, &format!("stream:{id}")).await?;
-    authorize(&state, &headers, Permission::ViewData).await?;
+    let resource = format!("stream:{id}");
+    let obs_resource = format!("replay:{session}:{id}");
+    let reader = audience_access(&state, &headers, &query, &resource, &obs_resource).await?;
+    // Range requests keep their own headers; a session reader's carry its
+    // ticket's authorization, an OBS reader's never carry a credential.
+    let headers = reader.forwarded_headers(headers);
     let path = {
         let store = state.replays.lock().await;
         let clip = store
@@ -415,7 +419,9 @@ async fn asset(
     }
     let mut bytes = tokio::fs::read(path).await.map_err(io_error)?;
     let content = if file == "index.m3u8" {
-        let token = ticket(&state, &headers, &format!("stream:{id}")).await?;
+        let token = reader
+            .asset_ticket(&state, &resource, &obs_resource)
+            .await?;
         bytes = program::rewrite_playlist(
             std::str::from_utf8(&bytes)
                 .map_err(|_| error(StatusCode::BAD_GATEWAY, "Invalid replay playlist"))?,

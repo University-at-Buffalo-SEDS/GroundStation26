@@ -80,6 +80,11 @@ All need stream-manager access (`can_manage_stream`).
 | `POST /api/studio/layouts` | `{revision, layouts}` | 409 on a stale revision; 400 when a saved scene still fills a layout or slot it removes |
 | `POST /api/studio/scenes` | `{revision, scenes}` | 409 stale; 400 unknown source, two diagrams, or deleting the Program scene |
 | `POST /api/studio/take` | `{scene_id, transition}` | No revision: a cut always applies. Bumps the broadcast revision, so a stale broadcast form cannot revert it |
+| `GET /api/studio/obs-key` | | `{key_id}` of the clean OBS source, or `null`; never the address |
+| `POST /api/studio/obs-key` | `{}` or `{replace_key_id}` | 201 with `key_id` and the one-time `program_url`; 409 `obs_key_changed` when stale |
+| `DELETE /api/studio/obs-key/{key_id}` | | Revokes it: `{key_id: null}`; 409 when stale |
+
+The clean OBS source and what its address opens: [backend contract](../backend-contract.md#clean-obs-source).
 
 `POST /api/live_streams/control` keeps `broadcast.studio` as saved (a form
 never edits it) and accepts `layout: "studio"` only while the Program scene
@@ -122,3 +127,7 @@ including the programme state and the access checks), `media::cameras`
 (nothing starts at boot, discovery or view; start/stop and their access;
 restart comes back stopped) and the
 `contract_fixtures` `studio/*` files, which the UI decodes.
+`media::contract::audience` and `contract_fixtures::obs_program_keys` cover
+the OBS source key: manager-only issue, restart, rotation, revocation, the
+refused Preview and station routes, and the child tickets for cameras and
+replay clips.

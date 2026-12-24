@@ -752,3 +752,22 @@ field in [frontend/api.md](frontend/api.md) (`GET /api/action_policy`).
 - Update both stations together: an older RRLS rejects the 95-byte observation, so while the
   warning is on its primary view goes stale (controls disabled, Launch readiness "Update both
   stations"). Fails closed; ABORT does not depend on it.
+
+## Clean OBS source
+
+Stream managers and administrators (`can_manage_stream`) manage one durable, read-only source for the current Programme, separate from the signed-in Program and Preview monitors. A fresh station has no source key. The key ID is a public revision identifier; the station keeps only a SHA-256 digest of the credential, in its authentication database (`media_obs_key`), so the key survives a restart and is never readable again.
+
+| Request | Body | Success |
+| --- | --- | --- |
+| `GET /api/studio/obs-key` | None | `200 {"key_id":null}` or `{"key_id":"<ID>"}`. Never carries the credential. |
+| `POST /api/studio/obs-key` | `{}` | Creates the first key: `201 {"key_id","program_url"}`. |
+| `POST /api/studio/obs-key` | `{"replace_key_id":"<current ID>"}` | Replaces that key: `201` with the new ID and URL. |
+| `DELETE /api/studio/obs-key/{key_id}` | None | Revokes that key: `200 {"key_id":null}`. |
+
+The key ID uses only `A–Z a–z 0–9 _ -`. The app resolves the relative `program_url` against the station origin; its shape is `/api/media-assets/program?clean=1&ticket=obs1.<secret>`. Only the creation or replacement reply contains it, once. Replies use `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; the station does not log it. Keep the URL out of application logs, backups, screenshots and notifications. If the reply is lost, refresh the status and replace the displayed key to get a new URL.
+
+A stale create, replacement or revocation gets HTTP 409 `{"code":"obs_key_changed","reason":"The OBS source key changed. Refresh its status.","error":"…"}`. Other codes: `stream_manager_required` (401 without a session, 403 for a viewer), `obs_key_request_invalid` (unknown fields, bad JSON), `obs_key_generation_failed`, `obs_key_store_unavailable`, `obs_key_invalid` (401: a wrong, revoked or replaced key) and `obs_programme_only` (403). Display the station's `reason`.
+
+What the key opens: the programme page, its state, audio and vehicle geometry (`/api/media-assets/program{,/state,/audio,/vehicle-geometry}`), exactly as an audience viewer sees them. `scene=` and `source=` (Preview and single sources) need a manager's session and are refused with `obs_programme_only`. The state hands the source short-lived (120 s) child tickets (`obsc1.`) bound to the key and to one camera (`/api/media-assets/hls/{id}/…`) or one replay clip (`/api/media-assets/replay/{session}/{id}/…`); a playlist renews them. A child ticket opens nothing else, and the key itself is no session: it is refused as a Bearer token and on every other route. Replacing or revoking the key ends the old URL and all its child tickets at the next request; media already buffered in OBS can still play out. Creating, replacing or opening a source never starts provider publishing.
+
+Not yet open to the key: the saved-flight scene (`/api/media-assets/recorded-vehicle/*`), which still needs a signed-in ticket. See the [media access guide](media/access-and-broadcast.md) and the [programme output plan](media/programme-output-plan.md).
