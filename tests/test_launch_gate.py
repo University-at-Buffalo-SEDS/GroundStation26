@@ -41,7 +41,7 @@ def completed(stdout='', stderr='', code=0):
 
 
 class SummaryTests(unittest.TestCase):
-    def summarize(self, traces, failures=None, rerun=None):
+    def summarize(self, traces, failures=None, rerun=None, notes=()):
         versions = list(traces)
         failures = failures or {label: [] for label in versions}
         with tempfile.TemporaryDirectory() as out, redirect_stdout(io.StringIO()) as text:
@@ -53,6 +53,7 @@ class SummaryTests(unittest.TestCase):
                 50,
                 Path(out),
                 rerun,
+                notes,
             )
         return status, text.getvalue()
 
@@ -115,6 +116,53 @@ class SummaryTests(unittest.TestCase):
             {'a': full_trace(), 'b': changed}, rerun=lambda label: calls.append(label)
         )
         self.assertEqual((status, calls), (1, []))
+
+    OFFLINE = 'Board offline after launch: automatic abort off, warning only:'
+
+    def with_note(self, key, text, packets=None):
+        lines = trace(*key) if packets is None else trace(*key, packets)
+        return lines + [f'LAUNCH_GATE|{key[0]}|{key[1]}|NOTE|16400|{text}']
+
+    def test_an_expected_note_passes_and_is_listed(self):
+        key = ('Accepted', 'Normal')
+        b = full_trace({key: self.with_note(key, f'{self.OFFLINE} Valve Board.')})
+        status, text = self.summarize({'a': full_trace(), 'b': b}, notes=[self.OFFLINE])
+        self.assertEqual(status, 0, text)
+        self.assertIn('EXPECTED NOTES', text)
+        self.assertIn('Valve Board.', text)
+        self.assertIn('IDENTICAL (commands, packets, states); 1 expected notes', text)
+
+    def test_an_unlisted_note_fails(self):
+        key = ('Accepted', 'Normal')
+        b = full_trace({key: self.with_note(key, 'Something else')})
+        status, text = self.summarize({'a': full_trace(), 'b': b}, notes=[self.OFFLINE])
+        self.assertEqual(status, 1, text)
+        self.assertNotIn('IDENTICAL', text)
+
+    def test_an_expected_note_never_hides_a_packet_difference(self):
+        key = ('Accepted', 'Normal')
+        packets = (('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '07'),)
+        b = full_trace({key: self.with_note(key, f'{self.OFFLINE} Valve Board.', packets)})
+        status, text = self.summarize({'a': full_trace(), 'b': b}, notes=[self.OFFLINE])
+        self.assertEqual(status, 1, text)
+        self.assertNotIn('IDENTICAL', text)
+
+    def test_expected_notes_apply_only_to_the_version_under_test(self):
+        key = ('Accepted', 'Normal')
+        b = full_trace({key: self.with_note(key, f'{self.OFFLINE} Valve Board.')})
+        status, text = self.summarize({'a': full_trace(), 'b': b, 'c': full_trace()}, notes=[self.OFFLINE])
+        self.assertEqual(status, 1, text)
+
+    def test_only_notes_can_be_expected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'expected.json'
+            path.write_text('{"notes": [{"kind": "PKT", "prefix": "VALVE_COMMAND"}]}')
+            with self.assertRaises(ValueError):
+                gate.load_expected_notes(path)
+            path.write_text('{"notes": [{"kind": "NOTE", "prefix": " "}]}')
+            with self.assertRaises(ValueError):
+                gate.load_expected_notes(path)
+        self.assertEqual(gate.load_expected_notes(gate.EXPECTED_FILE), [self.OFFLINE])
 
     def test_a_missing_case_is_never_identical(self):
         missing = [line for line in full_trace() if '|ValveBoardNearLimit|TestFire|' not in line]

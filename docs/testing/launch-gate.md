@@ -36,6 +36,19 @@ python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
   run, so an exported version's newer file times never leave a stale library
   behind. The exported versions' folders are removed at the end
   (`--keep-targets` keeps them). A build per version takes a few minutes.
+- Expected notes: `scripts/launch_gate_expected.json` lists operator notes
+  that the version under test (the last version named) may add. It is
+  reviewed with the code that adds a note. Each entry is kind `NOTE` with an
+  exact text prefix and a reason. A note in the version under test that
+  starts with a listed prefix, where the reference's trace of that case has
+  no note with that prefix, is left out of the comparison and listed under
+  `EXPECTED NOTES`. The verdict then reads
+  `IDENTICAL (commands, packets, states); N expected notes`. Any other note,
+  and any packet, state, press, order or payload difference, still fails.
+  Packets can never be listed: an entry of another kind, or one without a
+  prefix, makes the gate exit 2. The one entry today is the round-4 notice
+  "Board offline after launch: automatic abort off, warning only:" (a board
+  that goes down after a launch only warns; display only).
 - Load: when the only differences of a version are times, that version and
   the reference are traced once more (the reference once for all versions)
   and the second runs decide. A difference in packets, order,
@@ -45,7 +58,10 @@ python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
   missing case gives status 2 without `IDENTICAL`, that a changed payload,
   an extra packet and a 60 ms time shift each count as a difference, that
   times are measured from the press, that a time-only difference is traced
-  once more (and only that), and that every version has its own build folder.
+  once more (and only that), that every version has its own build folder,
+  and that an expected note passes and is listed, an unlisted note fails, an
+  expected note never hides a packet difference, applies only to the version
+  under test, and that only kind `NOTE` can be listed.
 
 On its own, the trace test runs like any other backend test:
 

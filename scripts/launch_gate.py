@@ -43,6 +43,15 @@ times, that version and the reference are traced once more (the reference
 once for all versions) and the second runs decide; packets, order, payloads,
 notes and states are never retried.
 
+Expected notes: scripts/launch_gate_expected.json lists operator notes that
+the version under test (the last version named) may add: each entry is kind
+NOTE and an exact text prefix. A matching note in that version, with no note
+of the same prefix in the reference's trace of that case, is left out of the
+comparison and listed under EXPECTED NOTES; the verdict then reads
+"IDENTICAL (commands, packets, states); N expected notes". Any other note,
+and any packet, state, press, order or payload difference, still counts.
+Only kind NOTE is accepted; any other entry makes the gate exit 2.
+
 Builds: every version builds in its own folder inside CARGO_TARGET_DIR (or
 target/): launch-gate-<version>, and launch-gate-current for this checkout.
 No version ever shares a build folder with another, or with a plain cargo
@@ -53,6 +62,7 @@ itself needs.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -70,6 +80,7 @@ MODES = ("normal", "test_fire")
 # The mode names the trace lines carry.
 MODE_LABELS = {"normal": "Normal", "test_fire": "TestFire"}
 TAG = "LAUNCH_GATE|"
+EXPECTED_FILE = ROOT / "scripts" / "launch_gate_expected.json"
 
 
 class BuildFailed(Exception):
@@ -82,6 +93,44 @@ def expected_cases(test_source: str) -> set[tuple[str, str]]:
     if not cases:
         raise SystemExit(f"{TEST_FILE}: no gate!(name, Case) lines")
     return {(case, MODE_LABELS[mode]) for case in cases for mode in MODES}
+
+
+def load_expected_notes(path: Path) -> list[str]:
+    """The note prefixes the version under test may add. Only kind NOTE."""
+    data = json.loads(path.read_text())
+    prefixes = []
+    for entry in data.get("notes", []):
+        if entry.get("kind") != "NOTE":
+            raise ValueError(f"{path}: only kind NOTE can be expected, not {entry.get('kind')!r}")
+        prefix = entry.get("prefix") or ""
+        if not prefix.strip():
+            raise ValueError(f"{path}: an expected note needs a text prefix")
+        prefixes.append(prefix)
+    return prefixes
+
+
+def split_expected(reference, other, prefixes):
+    """`other` without the expected notes it adds, and those notes."""
+    if not prefixes:
+        return other, []
+    kept = {}
+    matched = []
+    for key, entries in other.items():
+        in_reference = {
+            prefix
+            for e in reference.get(key, [])
+            if e[0] == "NOTE"
+            for prefix in prefixes
+            if e[2].startswith(prefix)
+        }
+        kept[key] = []
+        for entry in entries:
+            prefix = next((p for p in prefixes if entry[0] == "NOTE" and entry[2].startswith(p)), None)
+            if prefix is not None and prefix not in in_reference:
+                matched.append(f"{key[0]}/{key[1]} {fmt(entry)}")
+            else:
+                kept[key].append(entry)
+    return kept, matched
 
 
 def target_dir(label: str) -> str:
@@ -277,6 +326,10 @@ def main() -> int:
         parser.error("name at least two versions (--ref ... / --current)")
     args.out.mkdir(parents=True, exist_ok=True)
     expected = expected_cases((ROOT / TEST_FILE).read_text())
+    try:
+        notes = load_expected_notes(EXPECTED_FILE)
+    except (OSError, ValueError) as error:
+        return report(args.out, [f"expected notes: {error}", "NOT COMPARED"], 2)
     work = Path(tempfile.mkdtemp(prefix="launch-gate-"))
     traces = {}
     failures = {}
@@ -312,7 +365,7 @@ def main() -> int:
                 return None
             return parse(lines), failed
 
-        return summarize(versions, traces, failures, expected, args.tolerance_ms, args.out, rerun)
+        return summarize(versions, traces, failures, expected, args.tolerance_ms, args.out, rerun, notes)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if not args.keep_targets:
@@ -321,7 +374,9 @@ def main() -> int:
                     shutil.rmtree(target_dir(label), ignore_errors=True)
 
 
-def summarize(versions, traces, failures, expected, tolerance: int, out: Path, rerun=None) -> int:
+def summarize(
+    versions, traces, failures, expected, tolerance: int, out: Path, rerun=None, notes=()
+) -> int:
     reference = versions[0]
     summary = []
     incomplete = False
@@ -338,8 +393,15 @@ def summarize(versions, traces, failures, expected, tolerance: int, out: Path, r
         return report(out, summary, 2)
     status = 0
     rerun_done: set[str] = set()
+    under_test = versions[-1]
+
+    def compared(label):
+        prefixes = notes if label == under_test else ()
+        other, matched = split_expected(traces[reference], traces[label], prefixes)
+        return compare(traces[reference], other, tolerance), matched
+
     for label in versions[1:]:
-        diffs = compare(traces[reference], traces[label], tolerance)
+        diffs, matched = compared(label)
         if diffs and rerun is not None and all(time_only for time_only, _ in diffs):
             summary.append(f"{label} vs {reference}: only times differ ({len(diffs)}); both traced once more")
             for name in ([reference] if reference not in rerun_done else []) + [label]:
@@ -349,11 +411,19 @@ def summarize(versions, traces, failures, expected, tolerance: int, out: Path, r
                     return report(out, summary, 2)
                 traces[name] = again[0]
                 rerun_done.add(name)
-            diffs = compare(traces[reference], traces[label], tolerance)
+            diffs, matched = compared(label)
+        if matched:
+            summary.append(f"EXPECTED NOTES ({label}, scripts/launch_gate_expected.json): {len(matched)}")
+            summary.extend(f"  {text}" for text in matched)
         if diffs:
             status = 1
             summary.append(f"{label} vs {reference}: {len(diffs)} difference(s)")
             summary.extend(f"  {text}" for _, text in diffs)
+        elif matched:
+            summary.append(
+                f"{label} vs {reference}: IDENTICAL (commands, packets, states); "
+                f"{len(matched)} expected notes"
+            )
         else:
             summary.append(f"{label} vs {reference}: IDENTICAL")
     return report(out, summary, status)
