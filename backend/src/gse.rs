@@ -20,8 +20,8 @@ mod rrls_http_tests;
 // Verified recovery coordinator uses the same bounded owner primitives.
 pub(crate) mod reset_generation;
 pub(crate) use automatic_abort::{
-    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, automatic_abort_ended,
-    decide_automatic_abort, decide_liveness_abort, hold_for_mode_switch,
+    AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, automatic_abort_closed,
+    automatic_abort_ended, decide_automatic_abort, decide_liveness_abort, hold_for_mode_switch,
     send_claimed as send_automatic_abort,
 };
 #[cfg(test)]

@@ -451,6 +451,17 @@ pub(crate) fn automatic_abort_ended(state: &AppState) -> bool {
             == 0
 }
 
+/// True while no automatic abort can be claimed for a reason that outlasts one
+/// check: another abort is latched or a reset is open, a Launch is admitted or
+/// locked, Fire is committed, or the stage is past the fill. None while a
+/// Launch is being saved or the mode is switching: undecided. Waits for nothing.
+pub(crate) fn automatic_abort_closed(state: &AppState) -> Option<bool> {
+    if !automatic_abort_ended(state) {
+        return Some(true);
+    }
+    abort_boundary(state).map(|within| !within)
+}
+
 /// Never waits for a disk, or for a lock that is held across a disk write.
 fn claim_from_source(
     state: &AppState,

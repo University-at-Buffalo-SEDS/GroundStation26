@@ -15,22 +15,21 @@ const BOARDS: [Board; 3] = [Board::GatewayBoard, Board::ValveBoard, Board::Actua
 /// The packet-silence warning, display only, as in Normal.
 const NO_PACKETS_MS: u64 = 10_000;
 
-/// One run of the watch. `after_abort`: as in [`safety_loop`], a board must
-/// be heard in this run before it can be lost.
+/// One run of the watch. Which boards it may lose: [`super::armed`].
 pub(super) async fn run(
     state: &Arc<AppState>,
     router: &Arc<Router>,
     shutdown: &mut broadcast::Receiver<()>,
     token: crate::runtime_mode::ModeToken,
-    after_abort: bool,
 ) -> SafetyExit {
     let stop = WatchStop::new();
     let (tx, mut done) = tokio::sync::oneshot::channel();
     let (updates, mut status) = tokio::sync::watch::channel(0u8);
+    let armed = super::armed::Armed::at_start(state);
     let worker = {
         let (state, router, stop) = (state.clone(), router.clone(), stop.0.clone());
         crate::runtime_mode::spawn_thread("safety_abort", move || {
-            let _ = tx.send(watch(&state, &router, &stop, token, after_abort, updates));
+            let _ = tx.send(watch(&state, &router, &stop, token, armed, updates));
         })
     };
     if let Err(error) = worker {
@@ -116,12 +115,9 @@ fn watch(
     router: &Arc<Router>,
     stop: &(std::sync::Mutex<bool>, std::sync::Condvar),
     token: crate::runtime_mode::ModeToken,
-    after_abort: bool,
+    mut armed: super::armed::Armed,
     updates: tokio::sync::watch::Sender<u8>,
 ) -> Result<(SafetyAbortReason, AbortSent), SafetyExit> {
-    // Boards that can be lost: at a start every board ever heard; after an
-    // abort only those heard again since.
-    let mut armed = 0u8;
     loop {
         {
             let stopped = stop.0.lock().unwrap();
@@ -139,14 +135,20 @@ fn watch(
             return Err(SafetyExit::Claimed);
         }
         let stage = state.local_flight_state_snapshot();
-        let lost = lost_board(state, &mut armed, after_abort, stage);
+        armed.update(state);
+        let lost = lost_board(state, &armed, stage);
         if let Some(reason) = lost.filter(|_| liveness_abort_allowed_in_state(stage))
             && let SafetyDispatch::Claimed(sent) =
                 dispatch_safety_abort_reason(state, router, &reason, token)
         {
             return Ok((reason, sent));
         }
-        updates.send_replace(((1 << BOARDS.len()) - 1) & !armed);
+        let waiting = BOARDS
+            .iter()
+            .enumerate()
+            .filter(|(_, board)| !armed.contains(board))
+            .fold(0u8, |mask, (i, _)| mask | (1 << i));
+        updates.send_replace(waiting);
         #[cfg(test)]
         state
             .gse
@@ -158,8 +160,7 @@ fn watch(
 
 fn lost_board(
     state: &AppState,
-    armed: &mut u8,
-    after_abort: bool,
+    armed: &super::armed::Armed,
     stage: FlightState,
 ) -> Option<SafetyAbortReason> {
     if crate::flight_sim::sim_mode_enabled() {
@@ -169,7 +170,7 @@ fn lost_board(
     let model_now_ms = crate::simulation_clock_ms();
     let boards = state.board_status.lock().unwrap();
     let mut lost = None;
-    for (index, board) in BOARDS.into_iter().enumerate() {
+    for board in BOARDS {
         let Some(status) = boards.get(&board) else {
             continue;
         };
@@ -181,12 +182,8 @@ fn lost_board(
         ) else {
             continue;
         };
-        let bit = 1 << index;
-        if !after_abort || age < BOARD_TIMEOUT_MS {
-            *armed |= bit;
-        }
         if lost.is_none()
-            && *armed & bit != 0
+            && armed.contains(&board)
             && age >= BOARD_TIMEOUT_MS
             && let Some(last_seen_ms) = status.last_seen_ms
         {

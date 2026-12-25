@@ -1,7 +1,9 @@
 //! The lost-board watch with the station's own supervisor: the Valve Board
 //! in Normal (to-do 216), Test Fire's watch of AB, VB and the Gateway before
 //! the Fire commitment (212), the watch running again after an automatic
-//! abort has ended (167), and no abort for a lost client (msg439).
+//! abort has ended (167), no abort for a lost client (msg439), and which
+//! boards a run arms (`armed`): only those heard within 12 s of its start,
+//! and while aborts are closed only those still heard.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,7 +41,8 @@ struct Scene {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// Every board heard now, the station in `stage`, the supervisor running.
+/// Every board heard now, the station in `stage`, the supervisor running and
+/// one check done (so every board is armed).
 async fn start_scene(stage: FlightState) -> Scene {
     assert!(!crate::flight_sim::sim_mode_enabled());
     let state = crate::state::tests::test_app_state().await;
@@ -68,13 +71,15 @@ async fn start_scene(stage: FlightState) -> Scene {
     }
     let (stop, receiver) = broadcast::channel(1);
     let task = tokio::spawn(safety_supervisor(state.clone(), router.clone(), receiver));
-    Scene {
+    let scene = Scene {
         state,
         router,
         aborts,
         stop,
         task,
-    }
+    };
+    scene.next_check(Board::ALL).await;
+    scene
 }
 
 /// `board` was last heard `silent_ms` ago.
@@ -110,6 +115,18 @@ impl Scene {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         self.aborts.load(Ordering::SeqCst) > before
+    }
+    /// Waits for the watch's next check while `fresh` is heard.
+    async fn next_check(&self, fresh: &[Board]) {
+        let before = self.state.gse.abort_watch_cycles_for_test();
+        let start = std::time::Instant::now();
+        while self.state.gse.abort_watch_cycles_for_test() == before {
+            assert!(start.elapsed() < Duration::from_secs(5), "no check ran");
+            for board in fresh {
+                heard(&self.state, *board, 0);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     async fn end(self) {
         let _ = self.stop.send(());
@@ -314,4 +331,149 @@ async fn a_lost_client_never_aborts() {
         .await;
     scene.end().await;
     assert!(!aborted, "a client or the station itself is no lost board");
+}
+
+/// Review SHOULD 1: switching into Test Fire while a control board has been
+/// gone for longer than 12 s gives no abort; the board only warns until it is
+/// heard. Heard again and then silent for 13 s, it aborts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_into_test_fire_arms_only_boards_heard_lately() {
+    crate::mode_suite!(Testing);
+    if in_own_process("switching_into_test_fire_arms_only_boards_heard_lately") {
+        return;
+    }
+    // Testing only warns for the Valve Board; it leaves.
+    let scene = start_scene(FlightState::Idle).await;
+    heard(&scene.state, Board::ValveBoard, 13_000);
+    let fresh = others(&[Board::ValveBoard]);
+    assert!(!scene.aborts_within(1_000, &fresh, 0).await);
+    crate::runtime_mode::switch_to(crate::station_mode::Mode::TestFire, || Ok(()), |_| {})
+        .expect("switch into Test Fire");
+    assert!(
+        !scene.aborts_within(3_000, &fresh, 0).await,
+        "a board gone before the switch only warns"
+    );
+    heard(&scene.state, Board::ValveBoard, 0);
+    scene.next_check(Board::ALL).await;
+    scene.next_check(Board::ALL).await;
+    heard(&scene.state, Board::ValveBoard, 13_000);
+    let aborted = scene.aborts_within(3_000, &fresh, 0).await;
+    scene.end().await;
+    assert!(aborted, "heard after the switch and then lost, it aborts");
+}
+
+/// A saved launch journal (the test station's is in memory only and cannot
+/// release), then Launch locked as by a real attempt.
+fn lock_launch(state: &AppState) {
+    let path = std::env::temp_dir().join(format!(
+        "gs-lost-board-{:032x}.json",
+        rand::random::<u128>()
+    ));
+    let now = get_current_timestamp_ms() as i64;
+    let mut history = state.launch_history.lock().unwrap();
+    *history = crate::launch_history::Store::open(path, false, None, now, 0).unwrap();
+    history.inhibit_automatic_actions().unwrap();
+}
+
+/// Review LOW 7: a board that drops out while Launch is locked (the burn) is
+/// not armed when the lock is released; it must be heard again first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_lock_release_arms_only_boards_heard_since() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("launch_lock_release_arms_only_boards_heard_since") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    lock_launch(&scene.state);
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let fresh = others(&[Board::ActuatorBoard]);
+    assert!(
+        !scene.aborts_within(1_500, &fresh, 0).await,
+        "Launch locked"
+    );
+    assert!(
+        scene
+            .state
+            .launch_history
+            .lock()
+            .unwrap()
+            .release_launch_lock()
+            .unwrap()
+    );
+    assert!(
+        !scene.aborts_within(3_000, &fresh, 0).await,
+        "a board lost while Launch was locked only warns after the release"
+    );
+    heard(&scene.state, Board::ActuatorBoard, 0);
+    scene.next_check(Board::ALL).await;
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let aborted = scene.aborts_within(3_000, &fresh, 0).await;
+    scene.end().await;
+    assert!(aborted, "heard after the release and then lost, it aborts");
+}
+
+/// Review LOW 8: a loss found while no abort can be claimed is never sent
+/// later. A board lost while Launch is locked and back before the release is
+/// not aborted for afterwards. (The arming rule already drops the board while
+/// aborts are closed; `SafetyDispatch::Refused` clearing the pending abort is
+/// the backstop for a claim that closes between the two.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_abort_is_dropped_when_the_board_returns() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_refused_abort_is_dropped_when_the_board_returns") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    lock_launch(&scene.state);
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let fresh = others(&[Board::ActuatorBoard]);
+    // Several checks select the loss and have it refused.
+    for _ in 0..3 {
+        scene.next_check(&fresh).await;
+    }
+    heard(&scene.state, Board::ActuatorBoard, 0);
+    scene.next_check(Board::ALL).await;
+    scene
+        .state
+        .launch_history
+        .lock()
+        .unwrap()
+        .release_launch_lock()
+        .unwrap();
+    let aborted = scene.aborts_within(3_000, Board::ALL, 0).await;
+    scene.end().await;
+    assert!(!aborted, "a refused abort must not be sent later");
+}
+
+/// Review LOW 8: an open reset (also one that failed and stays open) keeps
+/// the watch off, in Test Fire without any abort before it. Once it has
+/// ended the watch runs again, with the start rule: a board silent since
+/// before only warns until it is heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_keeps_the_watch_off_until_it_ends() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_reset_keeps_the_watch_off_until_it_ends") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    let barrier = &scene.state.operator_admission_barrier;
+    barrier.store(77, Ordering::Release);
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let fresh = others(&[Board::ActuatorBoard]);
+    assert!(
+        !scene.aborts_within(3_000, &fresh, 0).await,
+        "no abort while the reset is open"
+    );
+    barrier.store(0, Ordering::Release);
+    assert!(
+        !scene.aborts_within(2_000, &fresh, 0).await,
+        "a board silent since before the reset ended only warns"
+    );
+    heard(&scene.state, Board::ActuatorBoard, 0);
+    scene.next_check(Board::ALL).await;
+    scene.next_check(Board::ALL).await;
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let aborted = scene.aborts_within(3_000, &fresh, 0).await;
+    scene.end().await;
+    assert!(aborted, "the watch runs again after the reset");
 }

@@ -148,8 +148,12 @@ The rule is: whatever a fresh start in the new mode would have.
   - The full safety task runs in normal, testing and the integrated ground
     test. Test fire runs its control-board disconnect watch and the 10 s
     packet-silence warning. HITL idles. Each restarts fresh on a mode change.
-    After an automatic disconnect abort the watch stops, and it starts again
-    when that abort has ended: see
+    The board table (when each board was last heard) is not reset by a
+    switch; it carries over unchanged. A disconnect watch that starts after a
+    switch therefore watches only the boards heard in the 12 s before it
+    started. A board silent for longer gives a warning and no abort until it
+    is heard again. After an automatic disconnect abort the watch stops, and
+    it starts again when that abort has ended: see
     [the disconnect watch](../gse-pressure-and-liveness.md#disconnect-watch).
   - The sequence task runs the HITL loop or the automatic loop.
   - The paired settings and shared checklist workers pause in HITL.

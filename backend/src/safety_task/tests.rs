@@ -404,11 +404,24 @@ async fn actual_safety_scene(
             status.last_seen_model_ms = None;
             status.last_seen_instant = Some(std::time::Instant::now());
         }
+    }
+    assert!(state.board_required_for_progression(Board::ActuatorBoard));
+    // A run arms only the boards heard at its start: the Actuator Board is
+    // lost after the first check, and everything below meets the second.
+    let (stop, receiver) = broadcast::channel(1);
+    let task = tokio::spawn(safety_task(state.clone(), router, receiver));
+    let first = state.gse.abort_watch_cycles_for_test();
+    let started = std::time::Instant::now();
+    while state.gse.abort_watch_cycles_for_test() == first {
+        assert!(started.elapsed() < Duration::from_secs(5), "no check ran");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let mut boards = state.board_status.lock().unwrap();
         let ab = boards.get_mut(&Board::ActuatorBoard).unwrap();
         ab.last_seen_ms = Some(now - 13_000);
         ab.last_seen_instant = Some(std::time::Instant::now() - Duration::from_secs(13));
     }
-    assert!(state.board_required_for_progression(Board::ActuatorBoard));
     let packet = |kind: &str| {
         sedsnet::packet::Packet::new(
             crate::telemetry_schema::data_type(kind),
@@ -464,8 +477,6 @@ async fn actual_safety_scene(
     } else {
         None
     };
-    let (stop, receiver) = broadcast::channel(1);
-    let task = tokio::spawn(safety_task(state.clone(), router, receiver));
     tokio::time::timeout(Duration::from_secs(3), statuses.recv())
         .await
         .unwrap()

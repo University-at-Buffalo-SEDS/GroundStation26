@@ -125,16 +125,35 @@ In Test Fire the station names the control boards it has not heard yet ("Disconn
 watched until heard: …"), and warns after 10 s without any telemetry. Both
 are display only.
 
+### Which boards a watch can lose
+
+The same rule holds in every mode with a watch:
+
+- Each start of the watch watches only the boards heard in the 12 s before it.
+  A start is the station start, a mode switch, and the restart after an
+  automatic abort or a reset. The board table carries over a mode switch, so
+  a board that has been silent for longer gives the "No messages from" warning
+  and no abort. Once it has been heard, losing it again aborts.
+- While no automatic abort can be claimed, a board that is not heard stops
+  being watched. That is while another abort is latched, a reset is open,
+  Launch is admitted or locked, Fire is committed, or the station is in a
+  launch or flight state. When aborts can be claimed again, for example when
+  the launch lock is released after an attempt, a board that dropped out in
+  the meantime (during the burn) must be heard first.
+
 ### Disconnect watch after an abort
 
 After the watch has aborted for a lost board it stops, so one abort is never
 sent twice. It starts again when Reset all boards has completed or Clear GSE
 abort has succeeded. A reset that failed or has not finished keeps it off.
-It starts as it does after a restart of the station: a board heard in the
-last 12 s is watched at once. A board that has been silent longer gives the
-"No messages from" warning and no abort. Once that board has been heard,
-losing it again aborts (to-do 167). The same applies after a mode change while
-an abort is latched.
+The restart follows the rule above (to-do 167).
+
+Abort from another source or a reset that the watch did not cause: Test Fire's
+watch stops and starts again when it has ended. Normal, Testing and the
+integrated ground test keep their run going, but no claim is possible
+meanwhile, and the rule above stops watching every board that is not heard.
+So both behave the same: after the abort or reset, only boards heard since
+(or within the 12 s before its end) can be lost.
 
 ### A board disconnect and an error report in the same cycle
 

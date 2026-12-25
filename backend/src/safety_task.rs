@@ -1,3 +1,4 @@
+mod armed;
 mod test_fire;
 
 use crate::state::AppState;
@@ -378,8 +379,9 @@ enum SafetyExit {
 /// (fresh local state), exactly as a restarted process would.
 /// After a claimed abort the run ends and nothing is watched, so nothing aborts
 /// twice. Once that abort has ended ([`crate::gse::automatic_abort_ended`]:
-/// Clear GSE abort succeeded or Reset all boards finished) a fresh run starts,
-/// in which a board has to be heard before it can be lost (to-do 167).
+/// Clear GSE abort succeeded or Reset all boards finished) a fresh run starts
+/// (to-do 167). Every run arms only the boards heard within 12 s of its start
+/// ([`armed`]); the board table is kept across runs and mode switches.
 pub async fn safety_supervisor(
     state: Arc<AppState>,
     router: Arc<Router>,
@@ -456,7 +458,7 @@ async fn run_watch(
     after_abort: bool,
 ) -> SafetyExit {
     if token.mode == crate::station_mode::Mode::TestFire {
-        test_fire::run(state, router, shutdown, token, after_abort).await
+        test_fire::run(state, router, shutdown, token).await
     } else {
         safety_loop(state, router, shutdown, token, after_abort).await
     }
@@ -543,15 +545,15 @@ async fn safety_loop(
     let (findings, mut found) = tokio::sync::mpsc::unbounded_channel();
     let behind = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stop = WatchStop::new();
-    // As after a restart: nothing from before this run counts. A board silent
-    // since before it is warned about (again), and aborts only once heard.
-    let heard = after_abort.then(|| {
+    // After an abort nothing from before this run counts: a board silent
+    // since before it is warned about again.
+    if after_abort {
         state.safety_tap.lock().unwrap().take();
         for status in state.board_status.lock().unwrap().values_mut() {
             status.warned = false;
         }
-        HashSet::new()
-    });
+    }
+    let armed = armed::Armed::at_start(state);
     let watch = {
         let (state, router, required, stop, behind) = (
             state.clone(),
@@ -562,7 +564,7 @@ async fn safety_loop(
         );
         crate::runtime_mode::spawn_thread("safety_abort", move || {
             abort_watch(
-                &state, &router, token, heard, &required, &stop, &behind, &findings,
+                &state, &router, token, armed, &required, &stop, &behind, &findings,
             )
         })
     };
@@ -796,14 +798,13 @@ async fn safety_loop(
 
 /// Decides and sends the automatic aborts of one run. Nothing here waits for a
 /// disk, a log, or a lock that is held across either; every report is handed to
-/// `findings`. `heard`: in a run after an abort, the boards seen online in this
-/// run, the only ones it aborts for. None: every board ever seen, as at start.
+/// `findings`. `armed`: the boards this run may lose ([`armed`]).
 #[allow(clippy::too_many_arguments)]
 fn abort_watch(
     state: &Arc<AppState>,
     router: &Arc<Router>,
     token: crate::runtime_mode::ModeToken,
-    mut heard: Option<HashSet<Board>>,
+    mut armed: armed::Armed,
     required: &RequiredBoards,
     stop: &(std::sync::Mutex<bool>, std::sync::Condvar),
     behind: &std::sync::atomic::AtomicUsize,
@@ -862,6 +863,7 @@ fn abort_watch(
         let mut board_warnings = Vec::new();
         let mut condition_evidence = Vec::new();
         let mut board_log_only = Vec::new();
+        armed.update(state);
         let required = required.lock().unwrap().clone();
         if let Some(required) = required {
             let mut board_status = state.board_status.lock().unwrap();
@@ -965,7 +967,7 @@ fn abort_watch(
                     if liveness_abort_allowed_in_state(current_state)
                         && abort_eligible
                         && !in_flight_ignored_board
-                        && heard.as_ref().is_none_or(|heard| heard.contains(board))
+                        && armed.contains(board)
                         && let Some(last_seen_ms) = status.last_seen_ms
                         && let Some(offline_ms) = liveness_age_ms
                         && offline_ms >= BOARD_OFFLINE_ABORT_TRIGGER_MS
@@ -996,9 +998,6 @@ fn abort_watch(
                     }
                 } else {
                     status.warned = false;
-                    if let Some(heard) = &mut heard {
-                        heard.insert(*board);
-                    }
                 }
             }
         }
