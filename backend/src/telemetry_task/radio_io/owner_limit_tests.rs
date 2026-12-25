@@ -335,7 +335,7 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
     ));
     // The umbilical side as main.rs adds it, with its owner bookkeeping.
     let activity = Arc::new(TransportTxActivity::default());
-    let up: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
+    let (up, mut queue) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
     let opts = RouterSideOptions {
         reliable_enabled: false,
         ..Default::default()
@@ -346,10 +346,10 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
         let classifier = RecoveryFrameClassifier::default();
         gs.add_side_packed_with_priority_and_options(
             "umbilical_comms",
-            move |pkt, _| {
+            move |pkt, priority| {
                 activity.try_enqueue_owned(classifier.classify(pkt), pkt.to_vec(), |owned| {
-                    up.lock().unwrap().push(owned);
-                    Ok(())
+                    up.send((priority, owned))
+                        .map_err(|_| sedsnet::TelemetryError::HandlerError("closed"))
                 })
             },
             opts.clone(),
@@ -367,10 +367,10 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
             opts,
         )
     };
-    // The worker: written while present; while away, frames are held with
-    // their owners, housekeeping expires and commands are dropped
-    // (away_drops), as in move_queue_while_away.
-    let mut retained: Vec<Vec<u8>> = Vec::new();
+    // The worker: written while present; while away, the real
+    // move_queue_while_away holds, expires, drops and replaces frames.
+    let mut backlog = WireBacklog::new(true);
+    let mut drops = super::away_drops::AwayDrops::default();
     let mut step = |away: bool| {
         now.fetch_add(50, Ordering::Relaxed);
         for r in [&gs, &vb] {
@@ -378,19 +378,19 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
             let _ = r.process_all_queues();
         }
         let back_frames = std::mem::take(&mut *back.lock().unwrap());
-        for frame in std::mem::take(&mut *up.lock().unwrap()) {
-            if !away {
+        if away {
+            assert!(backlog.move_queue_while_away(
+                &mut queue,
+                || true,
+                None,
+                Some(&activity),
+                &mut drops,
+            ));
+        } else {
+            while let Ok((_, frame)) = queue.try_recv() {
                 let _ = vb.rx_packed_from_side(&frame, vb_side);
                 activity.complete_frame(&frame);
-            } else if super::away_drops::expires_while_away(&frame)
-                || super::away_drops::classify(&frame).is_some()
-            {
-                activity.complete_frame(&frame);
-            } else {
-                retained.push(frame);
             }
-        }
-        if !away {
             for frame in back_frames {
                 let _ = gs.rx_packed_from_side(&frame, gs_side);
             }
@@ -434,9 +434,10 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
             owners_at.push(activity.owners.lock().unwrap().len());
         }
     }
+    drop(step);
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-    for f in &retained {
-        let k = serialize::peek_frame_info_unchecked(f)
+    for (_, f) in std::iter::from_fn(|| backlog.pop()) {
+        let k = serialize::peek_frame_info_unchecked(&f)
             .map(|i| format!("{:?}", i.envelope.ty))
             .unwrap_or_else(|_| format!("opaque {:02x}", f[0]));
         *kinds.entry(k).or_default() += 1;
@@ -446,33 +447,162 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
 
 #[test]
 fn a_long_absence_with_abort_resends_keeps_the_owner_count_bounded() {
-    // One ABORT and one FLIGHT_STATE=15: their retries stop once the side's
-    // route lapses, and the count stops growing.
-    let (owners, kinds) = absence(12_001, 12_001);
-    eprintln!("single: owners per minute away {owners:?}, held {kinds:?}");
-    assert!(owners[0] <= 32, "{owners:?}");
-    assert!(owners.iter().all(|n| *n == owners[0]), "{owners:?}");
-    // Re-sent every 5 s, the fastest steady cadence of manual_abort_resend
-    // (one copy at a time, after the last ran out of retries, 4.8 s): each
-    // send adds at most two owners, and nothing else grows.
-    let (owners, kinds) = absence(100, 100);
-    eprintln!("every 5 s: owners per minute away {owners:?}, held {kinds:?}");
-    let sends_per_minute = 2 * 12;
-    for pair in owners.windows(2) {
-        let growth = pair[1] - pair[0];
-        assert!(growth <= 2 * sends_per_minute, "{owners:?}");
+    // One ABORT and one FLIGHT_STATE=15, re-sent every 5 s (the fastest
+    // steady cadence of manual_abort_resend: one copy at a time, after the
+    // last ran out of retries, 4.8 s), and every second: while the umbilical
+    // is away each new copy replaces the one held, so the count stays flat
+    // and one of each is held.
+    for (every, label) in [(12_001, "once"), (100, "every 5 s"), (20, "every 1 s")] {
+        let (owners, kinds) = absence(every, every);
+        eprintln!("{label}: owners per minute away {owners:?}, held {kinds:?}");
+        assert!(owners[0] <= 32, "{label}: {owners:?}");
+        assert!(
+            owners.iter().all(|n| *n == owners[0]),
+            "{label}: owners grow while away: {owners:?}"
+        );
+        for kind in ["ABORT", "FLIGHT_STATE"] {
+            assert_eq!(
+                kinds.iter().find(|(k, _)| k == kind).map(|(_, n)| *n),
+                Some(1),
+                "{label}: {kinds:?}"
+            );
+        }
     }
-    // At that rate the limit is hours away: more than 2.5 h of continuous
-    // re-sending with the umbilical out.
-    let per_minute = (owners[9] - owners[1]) / 8;
-    assert!((LIMIT - owners[9]) / per_minute.max(1) > 150, "{owners:?}");
-    let other: usize = kinds
-        .iter()
-        .filter(|(k, _)| k != "ABORT" && k != "FLIGHT_STATE")
-        .map(|(_, n)| n)
-        .sum();
-    assert!(
-        other <= 16,
-        "only ABORT and FLIGHT_STATE accumulate: {kinds:?}"
+}
+
+fn enqueue_to(
+    activity: &TransportTxActivity,
+    sender: &mpsc::UnboundedSender<(u8, Vec<u8>)>,
+    priority: u8,
+    bytes: Vec<u8>,
+) {
+    let classifier = RecoveryFrameClassifier::default();
+    activity
+        .try_enqueue_owned(classifier.classify(&bytes), bytes, |owned| {
+            sender
+                .send((priority, owned))
+                .map_err(|_| sedsnet::TelemetryError::HandlerError("closed"))
+        })
+        .unwrap();
+}
+
+#[test]
+fn while_away_only_the_newest_abort_and_abort_state_are_held() {
+    let activity = TransportTxActivity::default();
+    let (sender, mut queue) = mpsc::unbounded_channel();
+    let mut backlog = WireBacklog::new(true);
+    let mut drops = super::away_drops::AwayDrops::default();
+    let opaque = vec![0xA5, 1, 0];
+    let other_state = canonical("FLIGHT_STATE", 4, &[3]);
+    let newest_state = canonical("FLIGHT_STATE", 5, &[15]);
+    for (priority, bytes) in [
+        (0, canonical("ABORT", 1, b"operator")),
+        (16, canonical("FLIGHT_STATE", 2, &[15])),
+        (16, opaque.clone()),
+        (0, canonical("ABORT", 3, b"operator")),
+        (16, other_state.clone()),
+        (16, newest_state.clone()),
+        (0, canonical("ABORT", 6, b"SEDS_AUTO_ABORT_V1:x")),
+    ] {
+        enqueue_to(&activity, &sender, priority, bytes);
+    }
+    assert!(backlog.move_queue_while_away(&mut queue, || true, None, Some(&activity), &mut drops));
+    // A later pass: the newest ABORT replaces the one already held.
+    let newest_abort = canonical("ABORT", 7, b"operator");
+    enqueue_to(&activity, &sender, 0, newest_abort.clone());
+    assert!(backlog.move_queue_while_away(&mut queue, || true, None, Some(&activity), &mut drops));
+    assert_eq!(
+        activity.owners.lock().unwrap().len(),
+        4,
+        "the replaced copies' owners are released"
     );
+    let mut held: Vec<Vec<u8>> = std::iter::from_fn(|| backlog.pop().map(|(_, b)| b)).collect();
+    let mut expected = vec![opaque, other_state, newest_state, newest_abort];
+    held.sort();
+    expected.sort();
+    assert_eq!(held, expected, "only the newest ABORT and FLIGHT_STATE=15");
+    // While the peer is there nothing is replaced.
+    for stamp in [8, 9] {
+        enqueue_to(
+            &activity,
+            &sender,
+            0,
+            canonical("ABORT", stamp, b"operator"),
+        );
+    }
+    assert!(backlog.move_queue_while_away(&mut queue, || false, None, Some(&activity), &mut drops));
+    assert_eq!(std::iter::from_fn(|| backlog.pop()).count(), 2);
+}
+
+#[tokio::test]
+async fn the_newest_abort_and_abort_state_are_sent_once_the_umbilical_returns() {
+    let name = "owner_limit_fixture_newest_abort";
+    let fx = Fixture::start(name, false, false).await;
+    let opaque = vec![0xA5, 2, 0];
+    let mut newest = Vec::new();
+    for stamp in 1..=3u64 {
+        let abort = canonical("ABORT", stamp, b"operator");
+        let state = canonical("FLIGHT_STATE", 10 + stamp, &[15]);
+        newest = vec![abort.clone(), state.clone()];
+        enqueue_to(&fx.activity, &fx.sender, 0, abort);
+        enqueue_to(&fx.activity, &fx.sender, 16, state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    enqueue_to(&fx.activity, &fx.sender, 16, opaque.clone());
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        fx.attempts.load(Ordering::Acquire),
+        0,
+        "no write while away"
+    );
+    assert_eq!(fx.activity.owners.lock().unwrap().len(), 3);
+    fx.ready.store(1, Ordering::Release);
+    let mut sent = fx.collect(3, Duration::from_millis(500)).unwrap();
+    assert!(
+        fx.collect(1, Duration::from_millis(200)).is_err(),
+        "an older copy was written"
+    );
+    let mut expected = newest;
+    expected.push(opaque);
+    sent.sort();
+    expected.sort();
+    assert_eq!(sent, expected);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while fx.activity.has_pending() {
+        assert!(Instant::now() < deadline, "owners not released");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(changes(name), vec![false, true]);
+    fx.stop();
+}
+
+/// The ceiling for safing frames past the limit is the away coalescing: a
+/// flood of ABORTs and FLIGHT_STATE=15 for the absent umbilical, far past
+/// the 4096-owner limit, is never refused and leaves one of each held.
+#[test]
+fn a_flood_of_aborts_while_away_stays_bounded() {
+    let activity = TransportTxActivity::default();
+    let (sender, mut queue) = mpsc::unbounded_channel();
+    let mut backlog = WireBacklog::new(true);
+    let mut drops = super::away_drops::AwayDrops::default();
+    let mut peak = 0;
+    for n in 0..3 * LIMIT as u64 {
+        enqueue_to(&activity, &sender, 0, canonical("ABORT", n, b"operator"));
+        enqueue_to(&activity, &sender, 16, canonical("FLIGHT_STATE", n, &[15]));
+        // The worker moves the queue about once a millisecond.
+        if n % 64 == 63 {
+            peak = peak.max(activity.owners.lock().unwrap().len());
+            assert!(backlog.move_queue_while_away(
+                &mut queue,
+                || true,
+                None,
+                Some(&activity),
+                &mut drops,
+            ));
+            assert_eq!(activity.owners.lock().unwrap().len(), 2, "after pass {n}");
+        }
+    }
+    assert!(peak <= 2 + 2 * 64, "peak {peak} owners");
+    let held: Vec<_> = std::iter::from_fn(|| backlog.pop()).collect();
+    assert_eq!(held.len(), 2, "one ABORT and one FLIGHT_STATE=15 held");
 }

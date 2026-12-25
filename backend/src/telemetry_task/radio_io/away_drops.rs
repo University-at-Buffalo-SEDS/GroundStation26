@@ -22,7 +22,10 @@
 //! Heartbeats, time sync and discovery announcements queued while the peer
 //! is away expire the same way (`expires_while_away`), silently: the router
 //! replaces each with the next copy, and their owners would otherwise fill
-//! the side's 4096-owner list in about an hour (rows 391, 426).
+//! the side's 4096-owner list in about an hour (rows 391, 426). ABORT and
+//! the Abort's FLIGHT_STATE=15 are kept, but a newer copy queued while the
+//! peer is away replaces the one held: the return writes only the newest of
+//! each.
 //!
 //! Each report is one journal line; when it includes actuating commands
 //! (valve, actuator, flight), also one operator notification naming only
@@ -164,6 +167,28 @@ pub(super) fn expires_while_away(payload: &[u8]) -> bool {
     ) || ty == crate::telemetry_schema::data_type("HEARTBEAT")
 }
 
+/// An Abort's frames that a newer copy replaces while the peer is away:
+/// ABORT and the Abort's FLIGHT_STATE=15. Each is held for the return, but
+/// only the newest of each (rows 391, 426): re-sends during a long absence
+/// do not stack. Canonical frames only; the SDK sends both canonical.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replaced {
+    Abort,
+    AbortState,
+}
+
+fn replaced_kind(payload: &[u8]) -> Option<Replaced> {
+    if sedsnet::side_peek::is_side_transport_frame(payload) {
+        return None;
+    }
+    if serialize::peek_frame_info_unchecked(payload)
+        .is_ok_and(|info| info.envelope.ty == crate::telemetry_schema::data_type("ABORT"))
+    {
+        return Some(Replaced::Abort);
+    }
+    crate::comms::is_abort_flight_state(payload).then_some(Replaced::AbortState)
+}
+
 /// Commands dropped since the last report: copies and distinct packets per
 /// kind and origin (end-to-end retries of one command share its packet id).
 #[derive(Default)]
@@ -294,9 +319,10 @@ fn release(
 impl WireBacklog {
     /// Move every queued frame into the backlog. When `still_away()` (read
     /// after the move) says the peer is still away, the commands among the
-    /// moved frames are dropped and the housekeeping frames expire, their
-    /// owners released as a retired write's are. Each frame is classified
-    /// once, here. False: queue closed.
+    /// moved frames are dropped, the housekeeping frames expire, and a moved
+    /// ABORT or FLIGHT_STATE=15 replaces the one held, their owners released
+    /// as a retired write's are. Each frame is classified once, here.
+    /// False: queue closed.
     pub(super) fn move_queue_while_away(
         &mut self,
         receiver: &mut mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
@@ -325,10 +351,38 @@ impl WireBacklog {
                     release(budget, activity, priority, &bytes);
                     drops.note(dropped);
                 }
-                None => self.push(priority, bytes, false),
+                None => {
+                    if let Some(kind) = filter.then(|| replaced_kind(&bytes)).flatten() {
+                        self.release_replaced(kind, budget, activity);
+                    }
+                    self.push(priority, bytes, false)
+                }
             }
         }
         open
+    }
+
+    /// Release the held frames of `kind`: a newer copy replaces them.
+    fn release_replaced(
+        &mut self,
+        kind: Replaced,
+        budget: Option<&TxQueueBudget>,
+        activity: Option<&TransportTxActivity>,
+    ) {
+        let keep = |priority: u8, bytes: &[u8]| {
+            if replaced_kind(bytes) != Some(kind) {
+                return true;
+            }
+            release(budget, activity, priority, bytes);
+            false
+        };
+        self.ordered.retain(|(p, b)| keep(*p, b));
+        self.routing.retain(|(p, b)| keep(*p, b));
+        self.receipts.retain(|(p, b)| keep(*p, b));
+        self.priorities.retain(|p, q| {
+            q.retain(|b| keep(*p, b));
+            !q.is_empty()
+        });
     }
 
     /// Drop the commands already in the backlog (moved while the peer was

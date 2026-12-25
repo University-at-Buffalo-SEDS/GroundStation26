@@ -263,15 +263,12 @@ impl RecoveryFrameClassifier {
 /// not safing (`is_safing_frame`) with `side owner tracking busy`.
 ///
 /// Safing frames have no second ceiling past this limit; their number
-/// relies on upstream bounds. Safing commands queued while the umbilical is
-/// away are dropped (`away_drops`). ABORT and FLIGHT_STATE=15 are kept: the
-/// SDK's retries for an absent side stop once its discovery route lapses
-/// (30 s TTL), but each new send still adds about one owner while the side
-/// is away. `manual_abort_resend` sends one copy at a time, only after the
-/// last ran out of retries (4.8 s), and only while an AV-bay board does not
-/// read Aborted: at most about 12 a minute each, hours from this limit
-/// (`owner_limit_tests`). `complete_frame` searches the list linearly under
-/// its lock, so the list must stay short.
+/// relies on the umbilical's away handling (`away_drops`): safing commands
+/// queued while it is away are dropped, and a newer ABORT or FLIGHT_STATE=15
+/// replaces the one held, so one of each waits for the return however often
+/// they are re-sent (`owner_limit_tests`). While the side is present its
+/// frames are written and their owners complete. `complete_frame` searches
+/// the list linearly under its lock, so the list must stay short.
 pub(crate) const OWNER_LIMIT: usize = 4096;
 /// ABORT, the Abort's FLIGHT_STATE=15 and the safing directions of
 /// `gse::abort_safe_control` (Pilot close, Vent open, Dump open, Igniter off,
