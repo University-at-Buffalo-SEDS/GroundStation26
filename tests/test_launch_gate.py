@@ -109,6 +109,27 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(status, 1, text)
             self.assertNotIn('IDENTICAL', text)
 
+    def test_an_entry_inside_the_press_on_one_side_only_is_timed(self):
+        moved = (self.PRESS_PACKETS[0], ('3050', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'))
+        status, text = self.summarize(
+            {'a': self.pressed(self.PRESS_PACKETS, press=40), 'b': self.pressed(moved, press=40)}
+        )
+        self.assertEqual(status, 1, text)
+        self.assertNotIn('IDENTICAL', text)
+
+    def test_a_slower_press_beyond_the_bound_fails(self):
+        slow = (self.PRESS_PACKETS[0], ('300', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'))
+        status, text = self.summarize(
+            {'a': self.pressed(self.PRESS_PACKETS, press=20), 'b': self.pressed(slow, press=320, note=1300)}
+        )
+        self.assertEqual(status, 1, text)
+        self.assertIn('(> 250 ms)', text)
+        self.assertNotIn('IDENTICAL', text)
+        late_return = self.pressed(self.PRESS_PACKETS, press=400, note=1380)
+        status, text = self.summarize({'a': self.pressed(self.PRESS_PACKETS, press=20), 'b': late_return})
+        self.assertEqual(status, 1, text)
+        self.assertIn('returned after 20 ms <> 400 ms', text)
+
     def test_a_post_press_shift_of_60_ms_still_fails(self):
         status, text = self.summarize(
             {'a': self.pressed(self.PRESS_PACKETS), 'b': self.pressed(self.PRESS_PACKETS, note=1060)}
@@ -154,7 +175,7 @@ class SummaryTests(unittest.TestCase):
         )
         self.assertEqual((status, calls), (1, []))
 
-    OFFLINE = 'Board offline after launch: automatic abort off, warning only:'
+    OFFLINE = 'Board offline since the launch: automatic abort off until heard:'
 
     def with_note(self, key, text, packets=None):
         lines = trace(*key) if packets is None else trace(*key, packets)

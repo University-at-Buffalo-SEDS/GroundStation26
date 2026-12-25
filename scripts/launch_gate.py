@@ -18,6 +18,7 @@ with --ref, runs it there in Normal and Test Fire, and compares the traces:
   --current       this checkout as it is (with uncommitted changes)
   --out DIR       where the traces and the summary go (default target/launch-gate)
   --tolerance-ms  allowed difference of a packet's or note's time (default 50)
+  --press-bound-ms  allowed difference of the press's own times (default 250)
   --keep-targets  keep the exported versions' build folders (default: removed)
 
 The first version named is the reference; every other is compared with it.
@@ -35,11 +36,14 @@ endpoints and payload; the same notifications in the same order; the same
 state lines; the same presses; packet and note times after the press within
 the tolerance. Times after the press are measured from the moment the first
 press returned, so a press that takes longer under load shifts nothing after
-it. Entries written during the press itself (before it returned, in either
-version) are compared by count, order, kind and payload, never by time:
-their times only show how long the press's own work (disk writes included)
-took on this machine. Their spread is reported in its own informational
-section (PRESS-INTERNAL TIMES), so a real slowdown stays visible.
+it. Entries written during the press itself (before it returned, in both
+versions) are compared by count, order, kind and payload; their times only
+show how long the press's own work (disk writes included) took on this
+machine, so they need to agree only within --press-bound-ms (default 250),
+as does the time the press took to return. Their gaps are reported in their
+own section (PRESS-INTERNAL TIMES), so a slowdown below the bound stays
+visible. An entry inside the press in one version only is compared by its
+time from the press like any other, so a move out of the press fails.
 
 Load: the runs use real time. When the only differences of a version are
 times, that version and the reference are traced once more (the reference
@@ -278,7 +282,12 @@ def from_press(at: int, press: int) -> int:
     return at - press if at >= press else at
 
 
-def compare(reference, other, tolerance: int, spread=None) -> list[tuple[bool, str]]:
+PRESS_BOUND_MS = 250
+
+
+def compare(
+    reference, other, tolerance: int, spread=None, press_bound: int = PRESS_BOUND_MS
+) -> list[tuple[bool, str]]:
     """(time only, text) for every difference. The time gaps of entries
     written during the press go to `spread` (case, kind, index, ms, ms)."""
     diffs: list[tuple[bool, str]] = []
@@ -289,6 +298,11 @@ def compare(reference, other, tolerance: int, spread=None) -> list[tuple[bool, s
             diffs.append((False, f"{name}: present in only one version"))
             continue
         pa, pb = press_ms(a), press_ms(b)
+        if abs(pa - pb) > press_bound:
+            diffs.append((
+                True,
+                f"{name} PRESS first: returned after {pa} ms <> {pb} ms (> {press_bound} ms)",
+            ))
         for kind in ("PKT", "NOTE", "STATE", "PRESS", "RAW"):
             xs = [e for e in a if e[0] == kind]
             ys = [e for e in b if e[0] == kind]
@@ -300,9 +314,15 @@ def compare(reference, other, tolerance: int, spread=None) -> list[tuple[bool, s
                     continue
                 if x[1] is None or (kind == "PRESS" and x[2] == "first"):
                     continue
-                if x[1] < pa or y[1] < pb:
+                if x[1] < pa and y[1] < pb:
                     if spread is not None:
                         spread.append((name, kind, i, x[1], y[1]))
+                    if abs(x[1] - y[1]) > press_bound:
+                        diffs.append((
+                            True,
+                            f"{name} {kind} #{i}: during the press at {x[1]} ms <> {y[1]} ms "
+                            f"(> {press_bound} ms): {x[2]}",
+                        ))
                     continue
                 rx, ry = from_press(x[1], pa), from_press(y[1], pb)
                 if abs(rx - ry) > tolerance:
@@ -327,6 +347,7 @@ def main() -> int:
     parser.add_argument("--current", action="store_true", help="also this checkout as it is")
     parser.add_argument("--out", type=Path, default=ROOT / "target" / "launch-gate")
     parser.add_argument("--tolerance-ms", type=int, default=50)
+    parser.add_argument("--press-bound-ms", type=int, default=PRESS_BOUND_MS)
     parser.add_argument("--keep-targets", action="store_true")
     args = parser.parse_args()
     versions = list(args.ref) + (["current"] if args.current else [])
@@ -373,7 +394,10 @@ def main() -> int:
                 return None
             return parse(lines), failed
 
-        return summarize(versions, traces, failures, expected, args.tolerance_ms, args.out, rerun, notes)
+        return summarize(
+            versions, traces, failures, expected, args.tolerance_ms, args.out, rerun, notes,
+            args.press_bound_ms,
+        )
     finally:
         shutil.rmtree(work, ignore_errors=True)
         if not args.keep_targets:
@@ -383,7 +407,8 @@ def main() -> int:
 
 
 def summarize(
-    versions, traces, failures, expected, tolerance: int, out: Path, rerun=None, notes=()
+    versions, traces, failures, expected, tolerance: int, out: Path, rerun=None, notes=(),
+    press_bound: int = PRESS_BOUND_MS,
 ) -> int:
     reference = versions[0]
     summary = []
@@ -407,7 +432,7 @@ def summarize(
         prefixes = notes if label == under_test else ()
         other, matched = split_expected(traces[reference], traces[label], prefixes)
         spread.clear()
-        return compare(traces[reference], other, tolerance, spread), matched
+        return compare(traces[reference], other, tolerance, spread, press_bound), matched
 
     spread: list = []
 
