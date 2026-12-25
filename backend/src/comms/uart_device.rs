@@ -106,7 +106,10 @@ impl CommsDevice for UartComms {
                 )
             };
             let now = abort_state_now_ms();
-            let due = {
+            // PILOT is due: no ABORT gap copy goes (abort_after_pilot).
+            let due = if crate::abort_after_pilot::ended() {
+                None
+            } else {
                 let mut copies = ABORT_GAP_COPIES
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -157,7 +160,7 @@ impl CommsDevice for UartComms {
         }
         // Radio FEC: an overdue block's repairs at the end of the window.
         self.service_fec_flush();
-        if self.recovery.is_some() {
+        if self.recovery.is_some() && !crate::abort_after_pilot::ended() {
             let due = ABORT_STATE_BURST
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

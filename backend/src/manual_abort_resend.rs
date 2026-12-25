@@ -203,6 +203,8 @@ pub(crate) struct Observation {
     pub owed: u8,
     /// In-scope boards (BOARDS mask) not heard recently and not reading Aborted.
     pub unheard: u8,
+    /// PILOT is due (crate::abort_after_pilot): nothing is repeated.
+    pub pilot_due: bool,
 }
 
 /// A present AV-bay board still not reading Aborted this long after the last
@@ -364,6 +366,11 @@ impl AbortResend {
         recovery: Option<String>,
         mark: SendMark,
     ) {
+        // PILOT is due: the press itself was sent; nothing repeats it.
+        if crate::abort_after_pilot::ended() {
+            log::info!("operator Abort sent once: PILOT is due, so it is not repeated");
+            return;
+        }
         crate::comms::set_abort_sticky_owed(true);
         *self.armed.lock().unwrap() = Some(Armed {
             epoch,
@@ -399,6 +406,21 @@ impl AbortResend {
                 );
             }
             *self.suspended.lock().unwrap() = Some(armed);
+        }
+    }
+    /// PILOT is due: stop for good, also a re-send a recovery paused (it is
+    /// not resumed), and drop the radio's owed Aborted FLIGHT_STATE and
+    /// sticky ABORT copies.
+    pub(crate) fn end_after_pilot(&self) {
+        crate::comms::set_abort_gap_flight_state(None);
+        crate::comms::set_abort_sticky_owed(false);
+        FLIGHT_STATE_UNACKED.store(0, Ordering::Release);
+        self.suspended.lock().unwrap().take();
+        if let Some(armed) = self.armed.lock().unwrap().take() {
+            log::warn!(
+                "operator Abort re-send stopped after {} re-send(s): PILOT is due",
+                armed.resends
+            );
         }
     }
     /// The recovery that paused the re-send reset no board: resume it. A
@@ -437,6 +459,11 @@ impl AbortResend {
             armed.adopt_recovery = false;
         }
         let unheard = seen.unheard & AV_BAY_MASK;
+        if seen.pilot_due {
+            drop(guard);
+            self.end_after_pilot();
+            return None;
+        }
         if seen.epoch != armed.epoch
             || !seen.station_aborted
             || seen.recovery != armed.recovery
@@ -761,6 +788,7 @@ pub(crate) fn observe(state: &crate::state::AppState, now_ms: u64) -> Option<Obs
         recovery,
         owed: scope & present & !aborted,
         unheard: scope & !present & !aborted,
+        pilot_due: crate::abort_after_pilot::ended(),
     })
 }
 
@@ -782,6 +810,8 @@ pub(crate) async fn service(
             _ = shutdown.recv() => return,
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
         }
+        // Also on a listening RRLS: its repeat of the primary's ABORT stops too.
+        crate::abort_after_pilot::watch(&state, &router);
         if !service_runs() || state.abort_resend.active_resends().is_none() {
             continue;
         }

@@ -12,13 +12,24 @@ fn abort_across_a_deaf_rf(resend: bool, deaf_ms: u64, run_ms: u64) -> (Option<u6
     abort_across_rf(resend, deaf_ms, run_ms, false)
 }
 
-/// `readback_never`: the AV bay never reads back Aborted (its readback is
-/// stuck elsewhere) even though RF acknowledged the ABORT.
 fn abort_across_rf(
     resend: bool,
     deaf_ms: u64,
     run_ms: u64,
     readback_never: bool,
+) -> (Option<u64>, u64) {
+    abort_across_rf_until_pilot(resend, deaf_ms, run_ms, readback_never, None)
+}
+
+/// `readback_never`: the AV bay never reads back Aborted (its readback is
+/// stuck elsewhere) even though RF acknowledged the ABORT. `pilot_due_ms`:
+/// PILOT is due from this long after the Abort (abort_after_pilot).
+fn abort_across_rf_until_pilot(
+    resend: bool,
+    deaf_ms: u64,
+    run_ms: u64,
+    readback_never: bool,
+    pilot_due_ms: Option<u64>,
 ) -> (Option<u64>, u64) {
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
@@ -128,6 +139,8 @@ fn abort_across_rf(
                         recovery: None,
                         owed,
                         unheard: 0,
+                        pilot_due: pilot_due_ms
+                            .is_some_and(|due| now.load(Ordering::Relaxed) >= abort_at + due),
                     },
                 )
                 .is_some()
@@ -182,6 +195,7 @@ fn resend_stops_on_readback_reset_or_recovery() {
         recovery: recovery.map(str::to_string),
         owed,
         unheard: 0,
+        pilot_due: false,
     };
     for (owed, aborted, recovery) in [
         (0u8, true, None),
@@ -245,6 +259,23 @@ fn abort_across_a_radio_outage(
     abort_after_ms: u64,
     unheard_until_ms: u64,
     run_ms: u64,
+) -> (Option<u64>, Option<u64>) {
+    abort_across_a_radio_outage_until_pilot(
+        outage_ms,
+        abort_after_ms,
+        unheard_until_ms,
+        run_ms,
+        None,
+    )
+}
+
+/// `pilot_due_ms`: PILOT is due from this long after the Abort.
+fn abort_across_a_radio_outage_until_pilot(
+    outage_ms: u64,
+    abort_after_ms: u64,
+    unheard_until_ms: u64,
+    run_ms: u64,
+    pilot_due_ms: Option<u64>,
 ) -> (Option<u64>, Option<u64>) {
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
@@ -359,7 +390,13 @@ fn abort_across_a_radio_outage(
             (false, true) => (0b111, 0),
             (false, false) => (0, 0b111),
         };
-        resender.step(&gs, observation(t, owed, unheard));
+        resender.step(
+            &gs,
+            Observation {
+                pilot_due: pilot_due_ms.is_some_and(|due| t >= abort_at + due),
+                ..observation(t, owed, unheard)
+            },
+        );
     }
     sedsnet::config::set_runtime_tuning_config(previous).unwrap();
     let since = |got: &Arc<Mutex<Option<u64>>>| got.lock().unwrap().map(|t| t - abort_at);
@@ -427,6 +464,7 @@ fn observation(now_ms: u64, owed: u8, unheard: u8) -> Observation {
         recovery: None,
         owed,
         unheard,
+        pilot_due: false,
     }
 }
 
@@ -464,6 +502,7 @@ fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset(
         recovery: None,
         owed,
         unheard: 0,
+        pilot_due: false,
     };
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
@@ -682,5 +721,170 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     assert!(
         rf_ms.is_some_and(|ms| ms <= 200),
         "RF applied the Aborted FLIGHT_STATE {rf_ms:?} ms after the press"
+    );
+}
+
+// --- No ABORT repeats once PILOT is due (to-do 774/358) ---
+// Rylan: "once pilot triggers it should drop pending aborts since the motor
+// will keep burning once pilot opens and aborting will only cause the fc to
+// not trigger chutes." `Observation::pilot_due` comes from
+// crate::abort_after_pilot (the launch clock past T0).
+
+/// Row 1: the re-send of an ABORT that ran out of retries. With PILOT due
+/// from the press, the ABORT goes once and is never re-sent; with PILOT due
+/// at 7 s, the re-send at about 4.8 s still goes and the one at 9.6 s does
+/// not. Before PILOT nothing changes.
+#[test]
+fn row1_no_abort_is_resent_once_pilot_is_due() {
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 20_000, false, Some(0));
+    assert_eq!(sent, 0, "PILOT due from the press: no re-send");
+    assert_eq!(latched, None, "and nothing reaches RF after its hold");
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 20_000, false, Some(7_000));
+    assert_eq!(sent, 1, "only the re-send before PILOT was due");
+    assert_eq!(latched, None);
+    // PILOT due only after the run: exactly as before.
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 20_000, false, Some(30_000));
+    assert!(
+        latched.is_some() && (1..=2).contains(&sent),
+        "{latched:?} {sent}"
+    );
+}
+
+/// Rows 2 and 3: the ABORT sent again to an AV-bay board that had no route
+/// when it was pressed, once the route is back. Not once PILOT is due; the
+/// umbilical still gets the press itself at once.
+#[test]
+fn rows2_3_no_abort_is_sent_to_a_returning_av_bay_once_pilot_is_due() {
+    let (rf, gb) = abort_across_a_radio_outage_until_pilot(40_000, 39_500, 0, 20_000, Some(0));
+    assert!(gb.is_some_and(|ms| ms < 500), "the press is sent: {gb:?}");
+    assert_eq!(rf, None, "route expired: not sent again after PILOT");
+    let (rf, gb) = abort_across_a_radio_outage_until_pilot(40_000, 35_000, 6_000, 20_000, Some(0));
+    assert!(gb.is_some_and(|ms| ms < 500), "the press is sent: {gb:?}");
+    assert_eq!(rf, None, "unheard AV bay: not sent again after PILOT");
+    // PILOT due only after the run: the AV bay gets it, as before.
+    let (rf, _) = abort_across_a_radio_outage_until_pilot(40_000, 39_500, 0, 20_000, Some(30_000));
+    assert!(rf.is_some(), "before PILOT the re-send still reaches RF");
+}
+
+/// Row 4: the raw ABORT (and Aborted FLIGHT_STATE) written straight onto the
+/// radio every second for an AV-bay board without a route. None once PILOT
+/// is due; the re-send stops.
+#[test]
+fn row4_no_raw_radio_abort_once_pilot_is_due() {
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let written = Arc::new(Mutex::new(0usize));
+    let count = written.clone();
+    set_radio_injector(Some(Box::new(move |_bytes: Vec<u8>| {
+        *count.lock().unwrap() += 1;
+        true
+    })));
+    let run = |pilot_due: bool| {
+        *written.lock().unwrap() = 0;
+        let resender = AbortResend::default();
+        // No route to the AV bay when it was pressed, and none now.
+        arm_now(&resender, SendMark::default());
+        for k in 0..30u64 {
+            resender.step(
+                &gs,
+                Observation {
+                    pilot_due,
+                    ..observation(100_000 + k * 100, 0b111, 0)
+                },
+            );
+        }
+        (*written.lock().unwrap(), resender.active_resends())
+    };
+    let (before, armed) = run(false);
+    let (after, stopped) = run(true);
+    set_radio_injector(None);
+    assert!(
+        before >= 3 && armed.is_some(),
+        "before PILOT: {before} raw writes"
+    );
+    assert_eq!(after, 0, "after PILOT: no raw radio ABORT");
+    assert_eq!(stopped, None, "the re-send stopped");
+}
+
+/// Row 5: the station's Aborted FLIGHT_STATE sent again while an AV-bay board
+/// still does not read Aborted. Not once PILOT is due.
+#[test]
+fn row5_no_aborted_flight_state_resend_once_pilot_is_due() {
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::telemetry_schema::initialize().unwrap();
+    let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+    let run = |pilot_due: bool| {
+        let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+        gs.enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_WRITE)
+            .unwrap();
+        let own = sedsnet::packet::Packet::new(
+            ty,
+            &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+            "GS",
+            1_767_225_600_000,
+            Arc::from([15u8]),
+        )
+        .unwrap();
+        gs.set_network_variable(own).unwrap();
+        let first = gs.own_network_variable(ty).unwrap().packet_id();
+        let resender = AbortResend::default();
+        // An Abort pressed with no route to the AV bay: its Aborted
+        // FLIGHT_STATE is owed again once the AV bay is routed.
+        arm_now(&resender, SendMark::default());
+        // PB does not read Aborted, from the press on, past the readback
+        // re-send time.
+        for at in [100_000, 100_000 + readback_resend_ms()] {
+            resender.step(
+                &gs,
+                Observation {
+                    pilot_due,
+                    ..observation(at, 0b100, 0)
+                },
+            );
+        }
+        let resent = gs.own_network_variable(ty).unwrap().packet_id() != first;
+        (resent, gs, first)
+    };
+    let (resent, gs, first) = run(true);
+    assert!(!resent, "after PILOT: not sent again");
+    assert_eq!(
+        resender_owed_flight_state(),
+        None,
+        "nothing owed on the radio"
+    );
+    // The same write is sent again by the re-send's own call, before PILOT.
+    assert!(crate::network_variables::resend_aborted_flight_state(&gs).unwrap());
+    assert_ne!(gs.own_network_variable(ty).unwrap().packet_id(), first);
+}
+fn resender_owed_flight_state() -> Option<u64> {
+    crate::comms::abort_gap_flight_state_for_test()
+}
+
+/// Every station repeat ends when PILOT becomes due, also one a recovery
+/// paused: it is not resumed afterwards.
+#[test]
+fn a_paused_resend_is_not_resumed_after_pilot() {
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    resender.disarm("recovery prepared");
+    resender.end_after_pilot();
+    resender.resume();
+    assert_eq!(resender.active_resends(), None);
+    assert_eq!(
+        resender.step(
+            &gs,
+            Observation {
+                pilot_due: true,
+                ..observation(100_000, 0b111, 0)
+            }
+        ),
+        None
     );
 }

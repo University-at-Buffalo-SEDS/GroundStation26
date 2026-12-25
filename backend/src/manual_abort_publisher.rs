@@ -98,6 +98,9 @@ impl Unrecorded {
 /// What is left to record once the SDK owns this claim's Abort. None: refused,
 /// and the bounded RAM intent is kept and retried without any I/O.
 fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Option<Unrecorded> {
+    // Whether PILOT is due, read now (never waiting): a press after it is
+    // sent once and never armed for re-sending.
+    crate::abort_after_pilot::watch(state, router);
     // Read before the publish: a route that appears in between costs at
     // most one extra ABORT, never a missing one.
     let mark = crate::manual_abort_resend::send_mark(router);

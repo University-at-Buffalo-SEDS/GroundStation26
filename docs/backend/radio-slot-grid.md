@@ -160,7 +160,9 @@ sequence numbers they missed for the link metric below.
   the radio (the operator Abort re-send's owed set is empty). The operator ends
   it explicitly by leaving Aborted (Reset); a recovery that takes over also
   ends it. Acknowledgements in the SDK do not end it. Automatic aborts keep the
-  4.8 s copy window. The Abort readback queries follow the copy in the same
+  4.8 s copy window. Once PILOT is due (T0 on the launch clock) every copy is
+  dropped and none is scheduled again, also for a new ABORT pressed after it
+  (sent once; see docs/abort-confirmation.md). The Abort readback queries follow the copy in the same
   window (the first plan left every fourth slot 0 to them).
 - **One Abort per window.** The SDK's own re-send of an ABORT that the window
   already carried this turn (first write or copy: the same packet ID) is
@@ -170,7 +172,9 @@ sequence numbers they missed for the link metric below.
   same frame (same packet ID) in its slot once per turn, in the same turn when
   it heard that turn's copy, while it has heard a GS copy within the last
   second and the AV bay does not show the Abort. When the GS stops (confirmed,
-  or Reset) the RRLS stops within 1 s.
+  or Reset) the RRLS stops within 1 s. Once PILOT is due on the RRLS's launch
+  clock (the primary's, mirrored) it drops the repeat at once and repeats
+  nothing more.
 - **RF deduplicates.** Copies from the GS and the RRLS carry the same packet ID;
   RF forwards the first to CAN and drops the rest (RFBoard26).
 - **RRLS operator Abort.** On the locked grid its first write waits for the

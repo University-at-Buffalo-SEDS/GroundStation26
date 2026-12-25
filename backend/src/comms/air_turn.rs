@@ -501,6 +501,32 @@ pub(crate) fn abort_owed() -> bool {
 }
 pub(super) static ABORT_GAP_COPIES: std::sync::Mutex<Option<AbortGapCopies>> =
     std::sync::Mutex::new(None);
+/// PILOT is due (crate::abort_after_pilot): drop every queued ABORT copy of
+/// this writer: the ABORT gap copies (sticky ones too), the early Aborted
+/// FLIGHT_STATE copies, the owed FLIGHT_STATE that rides the gap copies and
+/// a standby RRLS's repeat. While PILOT stays due none is scheduled again.
+pub(crate) fn drop_abort_repeats() {
+    set_abort_sticky_owed(false);
+    set_abort_gap_flight_state(None);
+    if let Some(copies) = ABORT_GAP_COPIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        copies.current = None;
+    }
+    if let Some(burst) = ABORT_STATE_BURST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+    {
+        burst.copies.clear();
+    }
+    RRLS_ABORT_REPEAT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .current = None;
+}
 #[cfg(test)]
 pub(crate) fn sending_abort_gap_copy_for_test() -> bool {
     SENDING_ABORT_GAP_COPY.load(std::sync::atomic::Ordering::Acquire)
@@ -676,6 +702,10 @@ impl UartComms {
     /// safety slot (slot 1) of the locked grid, once per turn while due
     /// (RrlsAbortRepeat).
     pub(super) fn service_rrls_abort_repeat(&mut self) {
+        // PILOT is due: the RRLS repeats no ABORT.
+        if crate::abort_after_pilot::ended() {
+            return;
+        }
         let wall = Instant::now();
         let clock = crate::simulation_clock_ms();
         let local = slot_grid::local_ms(wall, clock);
@@ -878,7 +908,10 @@ pub(crate) static SENDING_RRLS_ABORT_REPEAT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// An RRLS heard a station frame: remember an operator ABORT in it.
 fn rrls_abort_repeat_note_heard(payload: &[u8], local: u64) {
-    if !crate::rrls::is_rrls() || !matches!(crate::rrls::kind_of(payload), Some(5)) {
+    if !crate::rrls::is_rrls()
+        || crate::abort_after_pilot::ended()
+        || !matches!(crate::rrls::kind_of(payload), Some(5))
+    {
         return;
     }
     let Some(sdk) = crate::rrls::payload_unchecked(payload).filter(|sdk| is_abort_frame(sdk))

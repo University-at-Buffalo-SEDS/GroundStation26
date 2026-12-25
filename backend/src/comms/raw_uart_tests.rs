@@ -2,6 +2,7 @@ use super::*;
 
 use std::sync::{Arc, Mutex};
 
+mod abort_after_pilot;
 mod abort_gap;
 mod abort_turn;
 mod abort_writer;

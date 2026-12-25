@@ -28,7 +28,7 @@ stage is `confirmed` with its time.
   FLIGHT_STATE. FLIGHT_STATE keeps its data priority: scheduled above all data
   (tried), AB and VB latched an Abort at Launch in 2 of about 15 ground-test
   runs, possibly because the Launch write overtook their valve commands.
-* Until every AV-bay board shows the Abort, a copy of the ABORT goes in every
+* Until every AV-bay board shows the Abort (or PILOT is due, see below), a copy of the ABORT goes in every
   heard gap after RF's burst (sticky gap copies, `comms/air_turn.rs`), and each
   copy carries the station's owed Aborted FLIGHT_STATE in the same write, as
   the SDK wrote it (with its reliable header). At 0 % loss RF and PB once
@@ -49,6 +49,40 @@ stage is `confirmed` with its time.
 * The boards act on the first copy and ignore the rest (FC's manual-stop latch
   and the FLIGHT_STATE cache are idempotent; the SDK drops duplicate packet
   IDs).
+
+## No repeats once PILOT is due
+
+Rylan (to-do 774/358): "once pilot triggers it should drop pending aborts
+since the motor will keep burning once pilot opens and aborting will only
+cause the fc to not trigger chutes."
+
+PILOT is due at T0 on the station's launch clock: the Valve Board's sequence
+report starts the 10 s countdown, and its PILOT open report (or an FC flight
+state of Ascent or InFlight) moves the clock to T+. The station only reads
+that clock (`backend/src/abort_after_pilot.rs`, every 100 ms and before each
+operator Abort is published); nothing on the Launch path changes.
+
+When PILOT becomes due:
+
+* the operator Abort re-send stops for good (a recovery cannot resume it):
+  no re-sent ABORT, no ABORT written straight onto the radio for a board
+  without a route, no send to an AV-bay board that had no route, and no
+  Aborted FLIGHT_STATE re-send;
+* the radio drops its queued copies: the sticky ABORT gap copies, the
+  FLIGHT_STATE=15 that rides them and the early FLIGHT_STATE=15 copies; a
+  standby RRLS drops its repeat;
+* the station's own pending Aborted FLIGHT_STATE write is completed, so
+  SEDSnet sends it no more;
+* no Aborted FLIGHT_STATE is sent again (the copy of a write dropped behind
+  an exhausted one, the settle copy).
+
+An operator ABORT pressed after that is still sent once, as before, with
+SEDSnet's own reliable delivery; nothing above repeats it and it starts no
+gap copies. SEDSnet does not let the station cancel an ABORT it already took
+(`complete_reliable` refuses ABORT), so an ABORT sent before PILOT was due
+keeps SEDSnet's own retries until every owner acknowledges it or its 4.8 s
+window ends. A T-clock reset (also part of Reset all boards) allows repeats
+again. With the clock idle (no Launch, a cold flow) nothing changes.
 
 ## Confirmation (AV bay to station)
 

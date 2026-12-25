@@ -688,12 +688,15 @@ impl UartComms {
                 for written in core::iter::once(sdk_payload)
                     .chain(follower.filter(|_| follower_framed.is_some()))
                 {
-                    // An Abort's FLIGHT_STATE=15 write: schedule its early copies.
-                    ABORT_STATE_BURST
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get_or_insert_with(Default::default)
-                        .note_written(abort_state_now_ms(), written);
+                    // An Abort's FLIGHT_STATE=15 write: schedule its early
+                    // copies (none once PILOT is due: abort_after_pilot).
+                    if !crate::abort_after_pilot::ended() {
+                        ABORT_STATE_BURST
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_or_insert_with(Default::default)
+                            .note_written(abort_state_now_ms(), written);
+                    }
                     // Its later copies (re-sends) take the station's gap.
                     if let Some(id) = abort_critical_id(written) {
                         ABORT_COPIES
@@ -704,6 +707,7 @@ impl UartComms {
                     }
                 }
                 if is_abort_frame(sdk_payload)
+                    && !crate::abort_after_pilot::ended()
                     && !SENDING_ABORT_GAP_COPY.load(std::sync::atomic::Ordering::Acquire)
                     && !SENDING_RRLS_ABORT_REPEAT.load(std::sync::atomic::Ordering::Acquire)
                     && let Ok(packet) = serialize::unpack_packet(sdk_payload)

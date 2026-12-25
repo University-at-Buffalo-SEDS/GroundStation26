@@ -465,6 +465,7 @@ mod tests {
             "no-automatic-abort-after-launch",
             "launch-partial-delivery-abort",
             "manual-stop",
+            "abort-no-repeat-after-pilot",
             "reset-all-boards",
             "recover-station",
             "radio-reject-test",

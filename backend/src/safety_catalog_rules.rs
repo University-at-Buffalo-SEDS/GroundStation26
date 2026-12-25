@@ -616,6 +616,24 @@ const STOP: &[Spec] = &[
         config_keys: &[],
     },
     Spec {
+        id: "abort-no-repeat-after-pilot",
+        title: "No Abort repeats once PILOT is due",
+        summary: "Once PILOT is due (T0 on the launch clock: 10 s after the Valve Board's sequence report starts the countdown, or its PILOT open report), the station repeats no ABORT: the motor keeps burning once PILOT opens, and an Abort would only stop the flight computer from firing the parachutes. An operator ABORT pressed after that is still sent once.",
+        details: &[
+            "At that moment the operator Abort re-send stops (re-sent ABORTs, the ABORT written straight onto the radio for a board without a route, the sends to an AV-bay board that had no route, the Aborted FLIGHT_STATE re-sends), the radio's queued ABORT copies (the sticky gap copies and the early Aborted FLIGHT_STATE copies) and a standby RRLS's repeat are dropped, and the station's own pending Aborted FLIGHT_STATE write is completed so SEDSnet sends it no more.",
+            "While PILOT stays due a new ABORT press goes out once with SEDSnet's own delivery, and none of the above repeats it; no Aborted FLIGHT_STATE is sent again.",
+            "SEDSnet does not let the station cancel an ABORT it already took: one sent before PILOT was due keeps SEDSnet's own retries until each owner acknowledges it or its 4.8 s window ends.",
+            "Only the launch clock is read; nothing on the Launch path changes. With the clock idle (no Launch, a cold flow, or after a T-clock reset or Reset all boards) the repeats work as before.",
+        ],
+        modes: ALL,
+        enforced_in: &[
+            "backend/src/abort_after_pilot.rs:watch",
+            "backend/src/manual_abort_resend.rs:end_after_pilot",
+            "backend/src/comms/air_turn.rs:drop_abort_repeats",
+        ],
+        config_keys: &[],
+    },
+    Spec {
         id: "reset-all-boards",
         title: "Reset all boards",
         summary: "Reset all boards resets every present board into its safe outputs: Valve Board Vent and Dump open, PILOT off; Actuator Board and flight computer all outputs off (supplies and igniter off). These are commanded registers, not verified positions.",

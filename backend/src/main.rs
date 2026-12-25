@@ -1,3 +1,4 @@
+mod abort_after_pilot;
 mod abort_input;
 mod abort_progress;
 mod abort_retirement;
