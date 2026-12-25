@@ -93,14 +93,16 @@ class SummaryTests(unittest.TestCase):
         calls = []
 
         def settles(label):
+            # The second runs agree.
             calls.append(label)
             return gate.parse(full_trace()), []
 
         status, text = self.summarize({'a': full_trace(), 'b': late}, rerun=settles)
-        self.assertEqual((status, calls), (0, ['b']), text)
+        self.assertEqual((status, calls), (0, ['a', 'b']), text)
         self.assertIn('b vs a: IDENTICAL', text)
         status, text = self.summarize(
-            {'a': full_trace(), 'b': late}, rerun=lambda label: (gate.parse(late), [])
+            {'a': full_trace(), 'b': late},
+            rerun=lambda label: (gate.parse(late if label == 'b' else full_trace()), []),
         )
         self.assertEqual(status, 1)
         self.assertNotIn('IDENTICAL', text)

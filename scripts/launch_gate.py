@@ -39,8 +39,9 @@ under load shifts nothing after it); an entry during the press (its own
 packets) is measured from the press start.
 
 Load: the runs use real time. When the only differences of a version are
-times, its traces are run once more and that second run decides; packets,
-order, payloads, notes and states are never retried.
+times, that version and the reference are traced once more (the reference
+once for all versions) and the second runs decide; packets, order, payloads,
+notes and states are never retried.
 
 Builds: every version builds in its own folder inside CARGO_TARGET_DIR (or
 target/): launch-gate-<version>, and launch-gate-current for this checkout.
@@ -336,15 +337,18 @@ def summarize(versions, traces, failures, expected, tolerance: int, out: Path, r
         summary.append("NOT COMPARED: a version failed or is missing cases")
         return report(out, summary, 2)
     status = 0
+    rerun_done: set[str] = set()
     for label in versions[1:]:
         diffs = compare(traces[reference], traces[label], tolerance)
         if diffs and rerun is not None and all(time_only for time_only, _ in diffs):
-            summary.append(f"{label} vs {reference}: only times differ ({len(diffs)}); traced once more")
-            again = rerun(label)
-            if again is None or again[1] or expected - set(again[0]):
-                summary.append("NOT COMPARED: the second run failed or is missing cases")
-                return report(out, summary, 2)
-            traces[label] = again[0]
+            summary.append(f"{label} vs {reference}: only times differ ({len(diffs)}); both traced once more")
+            for name in ([reference] if reference not in rerun_done else []) + [label]:
+                again = rerun(name)
+                if again is None or again[1] or expected - set(again[0]):
+                    summary.append(f"NOT COMPARED: the second run of {name} failed or is missing cases")
+                    return report(out, summary, 2)
+                traces[name] = again[0]
+                rerun_done.add(name)
             diffs = compare(traces[reference], traces[label], tolerance)
         if diffs:
             status = 1

@@ -36,8 +36,9 @@ python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
   run, so an exported version's newer file times never leave a stale library
   behind. The exported versions' folders are removed at the end
   (`--keep-targets` keeps them). A build per version takes a few minutes.
-- Load: when the only differences of a version are times, its traces are run
-  once more and the second run decides. A difference in packets, order,
+- Load: when the only differences of a version are times, that version and
+  the reference are traced once more (the reference once for all versions)
+  and the second runs decide. A difference in packets, order,
   payloads, notes or states is never retried.
 - `tests/test_launch_gate.py` is the script's self-test (it runs with the
   other Python tests). It checks that a failed build, a failed cargo run or a
