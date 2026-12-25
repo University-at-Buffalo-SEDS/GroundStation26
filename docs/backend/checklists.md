@@ -51,3 +51,21 @@ is a separate integration. Operational Fire consumes the nitrogen requirement
 and clears only its linked checklist items through the same durable event/receipt
 mechanism. The dedicated cold-flow override records override provenance in linked
 items; simply checking a box never runs valves or changes operational qualification.
+
+## Station rules every checklist assumes
+
+- **A manual ABORT is always sent to every board, in every state.** Rylan:
+  "manual abort should always get sent to all boards in any state". An
+  operator ABORT press goes to the flight computer, the Valve Board, the
+  Actuator Board, RF and every other ABORT owner in Idle, fill, Armed,
+  Launch, flight, recovery and Aborted, and after PILOT has opened. Nothing
+  refuses or filters it by state; only the command permission of the
+  signed-in session applies. No checklist item, timer or trigger sends it or
+  holds it back.
+- **No ABORT repeats once PILOT is due.** From T0 on the launch clock the
+  station drops its queued and repeated ABORT copies (automatic aborts, the
+  operator Abort re-send, the radio's ABORT copies, Aborted FLIGHT_STATE
+  re-sends): the motor keeps burning once PILOT opens, and a repeated Abort
+  would only stop the flight computer from firing the parachutes. A fresh
+  press after PILOT is still sent, once, with SEDSnet's own delivery (see
+  `docs/abort-confirmation.md`).

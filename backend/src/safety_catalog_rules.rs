@@ -618,7 +618,7 @@ const STOP: &[Spec] = &[
     Spec {
         id: "abort-no-repeat-after-pilot",
         title: "No Abort repeats once PILOT is due",
-        summary: "Once PILOT is due (T0 on the launch clock: 10 s after the Valve Board's sequence report starts the countdown, or its PILOT open report), the station repeats no ABORT: the motor keeps burning once PILOT opens, and an Abort would only stop the flight computer from firing the parachutes. An operator ABORT pressed after that is still sent once.",
+        summary: "Once PILOT is due (T0 on the launch clock: 10 s after the Valve Board's sequence report starts the countdown, or its PILOT open report), the station repeats no ABORT: the motor keeps burning once PILOT opens, and an Abort would only stop the flight computer from firing the parachutes. An operator ABORT is always sent to every board in every state (Rylan: \"manual abort should always get sent to all boards in any state\"); pressed after PILOT is due it is sent once, with no repeats.",
         details: &[
             "At that moment the operator Abort re-send stops (re-sent ABORTs, the ABORT written straight onto the radio for a board without a route, the sends to an AV-bay board that had no route, the Aborted FLIGHT_STATE re-sends), the radio's queued ABORT copies (the sticky gap copies and the early Aborted FLIGHT_STATE copies) and a standby RRLS's repeat are dropped, and the station's own pending Aborted FLIGHT_STATE write is completed so SEDSnet sends it no more.",
             "While PILOT stays due a new ABORT press goes out once with SEDSnet's own delivery, and none of the above repeats it; no Aborted FLIGHT_STATE is sent again.",

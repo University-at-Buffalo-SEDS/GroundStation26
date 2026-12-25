@@ -251,3 +251,155 @@ fn no_aborted_flight_state_is_resent_after_pilot() {
         "before PILOT the Abort re-send sends it again"
     );
 }
+
+/// The station and four boards on one bus: FC, VB, AB and RF (which owns the
+/// ABORT endpoint here). Each board records the operator ABORTs it receives.
+struct Bay {
+    gs: Arc<Router>,
+    boards: Vec<(&'static str, Arc<Router>, Arc<std::sync::Mutex<Vec<u64>>>)>,
+    pump: Box<dyn Fn()>,
+}
+
+fn bay() -> Bay {
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Arc::new(Router::new(RouterConfig::new([]).with_sender("GS")));
+    let to_boards = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let to_gs = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let w = to_boards.clone();
+    let gs_side = gs.add_side_packed("bus", move |b| {
+        w.lock().unwrap().push(b.to_vec());
+        Ok(())
+    });
+    let mut boards = Vec::new();
+    for (name, endpoint) in [
+        ("FC", "FLIGHT_CONTROLLER"),
+        ("VB", "VALVE_BOARD"),
+        ("AB", "ACTUATOR_BOARD"),
+        ("RF", "ABORT"),
+    ] {
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = got.clone();
+        let board = Arc::new(Router::new(
+            RouterConfig::new([EndpointHandler::new_packet_handler(
+                crate::telemetry_schema::endpoint(endpoint),
+                move |p| {
+                    if p.data_type() == crate::telemetry_schema::data_type("ABORT")
+                        && p.payload().starts_with(b"SEDS_MANUAL_ABORT_V1:")
+                    {
+                        seen.lock().unwrap().push(p.packet_id());
+                    }
+                    Ok(())
+                },
+            )])
+            .with_sender(name),
+        ));
+        let w = to_gs.clone();
+        board.add_side_packed("bus", move |b| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        });
+        boards.push((name, board, got));
+    }
+    let (g, b) = (
+        gs.clone(),
+        boards.iter().map(|(_, r, _)| r.clone()).collect::<Vec<_>>(),
+    );
+    let pump = Box::new(move || {
+        let _ = g.process_all_queues();
+        for r in &b {
+            let _ = r.process_all_queues();
+        }
+        for bytes in std::mem::take(&mut *to_boards.lock().unwrap()) {
+            for r in &b {
+                let _ = r.rx_packed_from_side(&bytes, 0);
+            }
+        }
+        for bytes in std::mem::take(&mut *to_gs.lock().unwrap()) {
+            let _ = g.rx_packed_from_side(&bytes, gs_side);
+        }
+    });
+    gs.announce_discovery().unwrap();
+    for (_, r, _) in &boards {
+        r.announce_discovery().unwrap();
+    }
+    for _ in 0..50 {
+        pump();
+    }
+    Bay { gs, boards, pump }
+}
+
+/// Press ABORT the way the operator's request does and wait until every
+/// board received a new operator ABORT. Returns the boards that did not.
+fn press_reaches_every_board(state: &Arc<AppState>, bay: &Bay) -> Vec<&'static str> {
+    let before: Vec<usize> = bay
+        .boards
+        .iter()
+        .map(|(_, _, got)| got.lock().unwrap().len())
+        .collect();
+    state.manual_abort_intent.request();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        (bay.pump)();
+        let missing: Vec<&'static str> = bay
+            .boards
+            .iter()
+            .zip(&before)
+            .filter(|((_, _, got), n)| got.lock().unwrap().len() <= **n)
+            .map(|((name, _, _), _)| *name)
+            .collect();
+        if missing.is_empty() || std::time::Instant::now() > deadline {
+            return missing;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Rylan: "manual abort should always get sent to all boards in any state".
+/// An operator ABORT reaches FC, VB, AB and RF in Idle, fill, Armed, Launch,
+/// flight, recovery and Aborted, and once PILOT is due (sent once there: no
+/// re-send is armed for it).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manual_abort_reaches_every_board_in_every_state_and_after_pilot() {
+    const NAME: &str = "abort_after_pilot::tests::a_manual_abort_reaches_every_board_in_every_state_and_after_pilot";
+    if !in_child(NAME) {
+        return;
+    }
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    let bay = bay();
+    crate::manual_abort_publisher::spawn(state.clone(), bay.gs.clone()).unwrap();
+    for phase in [
+        FlightState::Idle,
+        FlightState::NitrousFill,
+        FlightState::Armed,
+        FlightState::Launch,
+        FlightState::InFlight,
+        FlightState::Descent,
+        FlightState::Landed,
+        FlightState::Recovery,
+        FlightState::Aborted,
+    ] {
+        state.set_preexisting_flight_state_for_test(phase);
+        let missing = press_reaches_every_board(&state, &bay);
+        assert!(missing.is_empty(), "{phase:?}: no ABORT at {missing:?}");
+        // The FC in flight moves the launch clock to T+: PILOT is due from
+        // there on, and a press is sent once, with no re-send armed.
+        if ended() {
+            assert_eq!(
+                state.abort_resend.active_resends(),
+                None,
+                "{phase:?}: after PILOT the press is sent once"
+            );
+        }
+    }
+    assert!(ended(), "the flight states put the launch clock past T0");
+    // PILOT reported open on a fresh clock: the press still reaches every board.
+    *state.launch_clock.lock().unwrap() = LaunchClockMsg {
+        kind: LaunchClockKind::TPlus,
+        anchor_timestamp_ms: Some(crate::telemetry_task::procedure_clock::timestamp_ms() - 1_000),
+        duration_ms: None,
+    };
+    let missing = press_reaches_every_board(&state, &bay);
+    assert!(missing.is_empty(), "after PILOT: no ABORT at {missing:?}");
+    assert_eq!(state.abort_resend.active_resends(), None);
+}
