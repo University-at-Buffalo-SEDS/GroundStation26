@@ -18,6 +18,10 @@
 //!   then the control boards go silent and a board reports GENERIC_ERROR every
 //!   half second for longer than any lost-board limit. No automatic ABORT may
 //!   follow (no automatic abort after Launch).
+//! - a press while the Valve Board has been silent for 11.5 s and stays
+//!   silent: the lost-board limit (12 s) passes while the press is admitted
+//!   (recording start, preflight, the Fire record). No automatic ABORT may
+//!   follow.
 //!
 //! The peers answer the readiness queries before the press. After it they take
 //! no further part (their acknowledgements are not simulated), so the station
@@ -52,6 +56,21 @@ enum Case {
     RefusedVentOpen,
     /// An automatic abort is latched: the press is refused.
     RefusedAfterAutomaticAbort,
+    /// The Valve Board has been silent for 11.5 s at the press and stays
+    /// silent: a lost-board watch crosses 12 s during the admission.
+    ValveBoardNearLimit,
+}
+
+/// Valve Board silence at the press in [`Case::ValveBoardNearLimit`].
+const NEAR_LIMIT_MS: u64 = 11_500;
+
+/// `board` was last heard `silent_ms` ago.
+fn silent_for(state: &AppState, board: Board, silent_ms: u64) {
+    let mut boards = state.board_status.lock().unwrap();
+    let status = boards.get_mut(&board).unwrap();
+    status.last_seen_ms = Some(get_current_timestamp_ms() - silent_ms);
+    status.last_seen_model_ms = None;
+    status.last_seen_instant = Instant::now().checked_sub(Duration::from_millis(silent_ms));
 }
 
 struct Rig {
@@ -276,7 +295,13 @@ async fn trace(case: Case) {
             drop(claim);
             state.gse.abort.settle();
         }
+        Case::ValveBoardNearLimit => silent_for(&state, Board::ValveBoard, NEAR_LIMIT_MS),
     }
+    let others: Vec<Board> = everyone
+        .iter()
+        .copied()
+        .filter(|board| case != Case::ValveBoardNearLimit || *board != Board::ValveBoard)
+        .collect();
     let mut trace = Trace {
         case,
         mode: format!("{:?}", crate::runtime_mode::current()),
@@ -289,10 +314,10 @@ async fn trace(case: Case) {
     trace.line("PRESS", format!("first|{}", trace.at()));
     trace.notes(&state);
     trace.state("after_press", &state);
-    let run_ms: u128 = if case == Case::Accepted {
-        19_000
-    } else {
-        2_000
+    let run_ms: u128 = match case {
+        Case::Accepted => 19_000,
+        Case::ValveBoardNearLimit => 4_000,
+        _ => 2_000,
     };
     let (mut second, mut clock, mut lost) = (false, false, false);
     let mut last_error = 0;
@@ -325,7 +350,7 @@ async fn trace(case: Case) {
                 board_error(&state);
             }
         } else {
-            mark_seen(&state, &everyone);
+            mark_seen(&state, &others);
         }
         crate::gse::tick(&state, true);
         trace.notes(&state);
@@ -336,13 +361,13 @@ async fn trace(case: Case) {
     trace.packets(&rig);
     let _ = shutdown.send(());
     let _ = tokio::time::timeout(Duration::from_secs(3), watch).await;
-    if case == Case::Accepted {
+    if matches!(case, Case::Accepted | Case::ValveBoardNearLimit) {
         let abort = crate::telemetry_schema::data_type("ABORT");
         assert!(
             rig.written.lock().unwrap().iter().all(|(_, wire)| {
                 serialize::unpack_packet(wire).map_or(true, |p| p.data_type() != abort)
             }),
-            "no automatic ABORT after an accepted Launch"
+            "no automatic ABORT after the Launch press"
         );
     }
 }
@@ -365,3 +390,4 @@ macro_rules! gate {
 gate!(accepted, Accepted);
 gate!(refused_vent_open, RefusedVentOpen);
 gate!(refused_after_automatic_abort, RefusedAfterAutomaticAbort);
+gate!(valve_board_near_limit, ValveBoardNearLimit);

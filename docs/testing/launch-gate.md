@@ -20,10 +20,24 @@ python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
 - Each version is built and traced in Normal and in Test Fire. The output goes
   to `target/launch-gate/`: one `.trace` and one `.log` per version, and
   `summary.txt`.
-- Exit status: 0 when every trace is equal and every case passed, 1 when there
-  is a difference or a failed case, 2 when a version does not build.
-- `CARGO_TARGET_DIR` is used if it is set. A build per version takes a few
-  minutes.
+- Exit status:
+  - 0: every version built, every case ran and passed in both modes, and
+    every trace is equal.
+  - 1: the traces differ. The summary lists each difference.
+  - 2: a version did not build, a cargo run exited with an error (a failed
+    case included), or a case or mode is missing from a version. Nothing is
+    compared then, and `IDENTICAL` is never printed.
+- The expected cases are read from the trace test's `gate!(name, Case)` lines.
+  Every one of them must appear in Normal and in Test Fire in every version.
+- Builds: the exported versions share `CARGO_TARGET_DIR` (or `target/`). Every
+  exported file gets a new file time, so cargo never takes a library built
+  from other sources as current. `--current` builds in its own folder,
+  `launch-gate-current` inside that target directory, for the same reason. A
+  build per version takes a few minutes.
+- `tests/test_launch_gate.py` is the script's self-test (it runs with the
+  other Python tests). It checks that a failed build, a failed cargo run or a
+  missing case gives status 2 without `IDENTICAL`, and that a changed payload,
+  an extra packet and a 60 ms time shift each count as a difference.
 
 On its own, the trace test runs like any other backend test:
 
@@ -51,6 +65,7 @@ retransmissions do not.
 | `accepted` | Launch is pressed. A second press follows 1 s later. At 2 s the Valve Board's sequence status starts the T-clock. From 4 s on, the Valve Board, Actuator Board, Gateway and DAQ go silent, and the DAQ reports GENERIC_ERROR every 0.5 s until 19 s, which is longer than any lost-board limit. | The commands sent, their order and their times. The refusal of a second press. The T-clock start. That no automatic ABORT and no other command follows after Launch (the test fails if an ABORT is written). The station state after Launch. |
 | `refused_vent_open` | Vent is reported open. Launch is pressed. | Denial: the reason, no packet. |
 | `refused_after_automatic_abort` | An automatic abort is latched. Launch is pressed. | Denial: the reason, no packet. |
+| `valve_board_near_limit` | The Valve Board has been silent for 11.5 s when Launch is pressed, and stays silent for the 4 s traced. Every other board is heard. | The lost-board limit (12 s) passes while the press is admitted (recording start, the preflight and the Fire record in `telemetry_task/launch.rs`). No automatic ABORT may follow; the test fails if one is written. |
 
 Each trace line starts with `LAUNCH_GATE|<case>|<mode>|`:
 
@@ -66,8 +81,8 @@ Each trace line starts with `LAUNCH_GATE|<case>|<mode>|`:
 
 Two traces are equal when they have the same packets in the same order (type,
 sender, endpoints and payload), the same notes, presses and state lines, and
-packet and note times within 400 ms of each other (`--tolerance-ms`). The runs
-use real time.
+packet and note times within 50 ms of each other (`--tolerance-ms`). The runs
+use real time; the jitter seen between versions is about 5 ms.
 
 ## Limits
 
@@ -79,6 +94,11 @@ use real time.
 - After the press the peers do not answer: their acknowledgements are not
   simulated. The station therefore sees its Launch go out with no board
   answer, the same in every version.
+- A Launch the boards deny is not traced: the Valve Board starting its
+  sequence only with the Actuator Board's acceptance (msg210) is decided on
+  the boards. The harness has no board model after the press (see above), and
+  adding one would mean simulating the AB and VB launch handshake. This is a
+  known gap; the firmware and simulator suites cover the boards' side.
 - An operator's ABORT after Launch is not traced. Its approved changes
   ("an ABORT beats an older Launch", the button lock) are not Launch changes
   and have their own tests.
