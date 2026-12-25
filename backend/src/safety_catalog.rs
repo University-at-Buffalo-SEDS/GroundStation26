@@ -226,7 +226,7 @@ fn proximity_values(state: &AppState) -> Value {
         "enabled": s.enabled,
         "radius_m": s.radius_m,
         "exit_margin_m": s.exit_margin_m,
-        "stale_policy": match s.stale_policy { crate::proximity_lock::StalePolicy::Warn => "warn", crate::proximity_lock::StalePolicy::Block => "block" },
+        "stale_policy": match s.stale_policy { crate::proximity_lock::StalePolicy::Warn => "warn" },
         "heartbeat_timeout_s": s.heartbeat_timeout_s,
         "heartbeat_interval_s": crate::proximity_lock::HEARTBEAT_INTERVAL_S,
         "blocked_classes": if classes.is_empty() { "none".to_owned() } else { classes.join(", ") },

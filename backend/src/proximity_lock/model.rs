@@ -2,12 +2,6 @@
 
 use super::*;
 
-pub(super) fn stale_label(policy: StalePolicy) -> &'static str {
-    match policy {
-        StalePolicy::Warn => "warn",
-        StalePolicy::Block => "block",
-    }
-}
 /// `PUT /api/proximity/settings`: partial, admin only.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +10,7 @@ pub(super) struct SettingsUpdate {
     pub(super) radius_m: Option<u32>,
     pub(super) exit_margin_m: Option<u32>,
     pub(super) blocks: Option<Blocks>,
-    pub(super) stale_policy: Option<StalePolicy>,
+    pub(super) stale_policy: Option<StalePolicyChoice>,
     pub(super) heartbeat_timeout_s: Option<u32>,
     pub(super) exempt_commands: Option<Vec<String>>,
     pub(super) auto_pause_fill: Option<bool>,
@@ -28,7 +22,11 @@ impl SettingsUpdate {
             radius_m: self.radius_m.unwrap_or(current.radius_m),
             exit_margin_m: self.exit_margin_m.unwrap_or(current.exit_margin_m),
             blocks: self.blocks.unwrap_or(current.blocks),
-            stale_policy: self.stale_policy.unwrap_or(current.stale_policy),
+            stale_policy: self
+                .stale_policy
+                .map_or(current.stale_policy, |StalePolicyChoice::Warn| {
+                    StalePolicy::Warn
+                }),
             heartbeat_timeout_s: self
                 .heartbeat_timeout_s
                 .unwrap_or(current.heartbeat_timeout_s),

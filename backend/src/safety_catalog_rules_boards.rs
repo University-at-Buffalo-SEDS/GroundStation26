@@ -563,7 +563,7 @@ const PROXIMITY: &[Spec] = &[
     Spec {
         id: "proximity-stale",
         title: "Devices that stop reporting",
-        summary: "A participating device with no report for {proximity.heartbeat_timeout_s} s, or one that cannot tell, is unknown. Unknown devices {proximity.stale_policy}: \"warn\" lists them prominently without blocking; \"block\" refuses like a device in range. Opted-out devices are never unknown.",
+        summary: "A participating device with no report for {proximity.heartbeat_timeout_s} s, or one that cannot tell, is unknown. Unknown devices only warn ({proximity.stale_policy}): they are listed by name and never block arming, fill or launch, and the warning clears by itself when the device reports again. Opted-out devices are never unknown.",
         details: &[
             "An administrator can remove a device that has left (it is listed by name). A station restart forgets every device until they report again.",
         ],

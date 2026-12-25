@@ -475,7 +475,7 @@ async fn an_unchanged_report_keeps_a_device_current_and_silence_makes_it_unknown
 }
 
 #[tokio::test]
-async fn stale_devices_warn_by_default_and_block_when_configured() {
+async fn stale_devices_only_warn_and_clear_when_they_report_again() {
     let state = crate::state::tests::test_app_state().await;
     enable(&state, json!({}));
     let now = Instant::now();
@@ -504,19 +504,20 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
     // "cannot tell" (in_range null) is unknown too.
     send(&state, "cy", &report("cy-1", "Cy's phone", true, None), now).unwrap();
     assert_eq!(state.proximity.status_at(now, pad()).counts.unknown, 1);
-    enable(&state, json!({"stale_policy": "block"}));
-    let status = state.proximity.status_at(stale, pad());
-    assert!(status.active);
-    assert!(
-        status
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("unknown devices block"),
-        "{status:?}"
+    // Unknown devices only warn; "block" can no longer be chosen.
+    assert_eq!(
+        update_settings(&state, &admin(), br#"{"stale_policy":"block"}"#)
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
     );
-    assert!(refusal_at(&state, &TelemetryCommand::StartFill, stale).is_some());
-    // Reporting again clears it.
+    let status = state.proximity.status_at(stale, pad());
+    assert!(!status.active && status.reason.is_none(), "{status:?}");
+    assert_eq!(
+        refusal_at(&state, &TelemetryCommand::StartFill, stale),
+        None
+    );
+    // Reporting again clears the warning.
     send(
         &state,
         "bo",
@@ -531,15 +532,12 @@ async fn stale_devices_warn_by_default_and_block_when_configured() {
         stale,
     )
     .unwrap();
-    assert_eq!(
-        refusal_at(&state, &TelemetryCommand::StartFill, stale),
-        None
-    );
+    assert_eq!(state.proximity.status_at(stale, pad()).warning, None);
     // An administrator may remove a device that left.
     let status = state
         .proximity
         .status_at(stale + Duration::from_secs(120), pad());
-    assert!(status.active);
+    assert_eq!(status.counts.unknown, 2, "{status:?}");
     for id in status
         .devices
         .iter()
@@ -943,6 +941,7 @@ async fn settings_are_admin_only_validated_audited_and_persisted() {
         r#"{"exit_margin_m":4}"#,
         r#"{"heartbeat_timeout_s":10}"#,
         r#"{"stale_policy":"ignore"}"#,
+        r#"{"stale_policy":"block"}"#,
         r#"{"surprise":true}"#,
     ] {
         assert_eq!(
@@ -956,7 +955,7 @@ async fn settings_are_admin_only_validated_audited_and_persisted() {
     let status = update_settings(
         &state,
         &admin(),
-        br#"{"enabled":true,"radius_m":300,"exit_margin_m":40,"stale_policy":"block","heartbeat_timeout_s":90}"#,
+        br#"{"enabled":true,"radius_m":300,"exit_margin_m":40,"stale_policy":"warn","heartbeat_timeout_s":90}"#,
     )
     .unwrap();
     assert_eq!(status.settings.radius_m, 300);
@@ -973,8 +972,7 @@ async fn settings_are_admin_only_validated_audited_and_persisted() {
     let audit = state.proximity.audit();
     assert_eq!(audit.len(), 1);
     assert!(
-        audit[0].text.contains("unknown devices block")
-            && audit[0].text.contains("heartbeat timeout 60 s -> 90 s"),
+        audit[0].text.contains("heartbeat timeout 60 s -> 90 s"),
         "{}",
         audit[0].text
     );

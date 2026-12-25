@@ -20,9 +20,9 @@
 //! automatically (`auto_pause_fill`, the operator's Pause fill); nothing
 //! else is actuated automatically: someone entering range
 //! during a fill raises a warning, the fill continues under the operator's
-//! control. A participating device that stops reporting is "unknown"; the
-//! stale policy decides whether unknown devices block or only warn (without
-//! a pad they only warn). Anyone who may send commands may override the lock,
+//! control. A participating device that stops reporting is "unknown": it
+//! only warns, never blocks (an offline client must not block launch), and
+//! the warning clears when it reports again. Anyone who may send commands may override the lock,
 //! or ignore one device, for a limited time.
 //!
 //! State is in memory only (device flags, the override); the settings are
@@ -49,6 +49,8 @@ use tokio::sync::watch;
 
 #[cfg(test)]
 mod override_tests;
+#[cfg(test)]
+mod stale_warn_tests;
 #[cfg(test)]
 mod tests;
 
@@ -79,15 +81,26 @@ const NAME_MAX: usize = 48;
 // ---------------------------------------------------------------------------
 // Settings
 
+/// What a participating device with no fresh report does: it is listed and
+/// warned about, never blocks (Rylan, 2026-12-24: "a phone that drops should
+/// only warn since we do not want to block launch for an offline client").
+/// The warning is part of the live status, so it clears by itself when the
+/// device reports again. A settings file saved with the retired "block"
+/// loads as warn; a settings change asking for it is refused
+/// ([`StalePolicyChoice`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StalePolicy {
-    /// A participating device with no fresh report is listed and warned
-    /// about, but does not block (the default).
     #[default]
+    #[serde(alias = "block")]
     Warn,
-    /// A participating device with no fresh report blocks like one in range.
-    Block,
+}
+
+/// `stale_policy` in `PUT /api/proximity/settings`: only "warn".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StalePolicyChoice {
+    Warn,
 }
 
 /// Which command classes the lock refuses.
@@ -281,12 +294,6 @@ impl Settings {
             if before != after {
                 out.push(format!("block {name} {}", on_off(after)));
             }
-        }
-        if self.stale_policy != next.stale_policy {
-            out.push(format!(
-                "unknown devices {}",
-                stale_label(next.stale_policy)
-            ));
         }
         if self.heartbeat_timeout_s != next.heartbeat_timeout_s {
             out.push(format!(

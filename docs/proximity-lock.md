@@ -28,10 +28,10 @@ only while an operator runs a search, and the proximity lock does not use it.
 | What a device sends | `participating`, `in_range` (true / false / null = cannot tell), an accuracy class, the kind of reference, a heartbeat counter. Never a latitude, longitude, distance or bearing. |
 | What is refused | New **arming**, **fill sequence** and **launch sequence** commands, per class as configured, minus the exemptions. Manual valve commands are never refused. Served as `blocked_commands`. |
 | What is never refused | The always-allowed set `NEVER_GATED` (no class exists for them, whatever the settings say): Abort, Pause fill, Cancel fill, Dump, NormallyOpen, NitrogenClose, NitrousClose, and the manual valve opens Nitrogen, Nitrous and Pilot (the single-valve toggles the valve controls send: pad crew work valves by hand next to the vehicle); plus Stop, vent, PILOT close, igniter off, Rewind, Reset, Recover and every FC evaluation/abort command (unclassified). By default also the valve self-test and the nitrogen pressure test (exempt; an administrator may gate them again). Served as `allowed_commands`. |
-| No pad set | With the lock on and no pad position saved, distance cannot be checked: nothing is refused for proximity, the status warns ("no pad location is set at the station, so distance cannot be checked … (warning only)"), devices near the pad are not detected and the automatic fill pause cannot trigger. Unknown devices only warn then, whatever the stale policy. |
+| No pad set | With the lock on and no pad position saved, distance cannot be checked: nothing is refused for proximity, the status warns ("no pad location is set at the station, so distance cannot be checked … (warning only)"), devices near the pad are not detected and the automatic fill pause cannot trigger. Unknown devices only warn then, as always. |
 | Pad cleared or moved | An in-range or out-of-range report holds only for the pad it was measured against. When the pad is cleared every such report is dropped at once (the device shows "cannot tell: no pad location set at the station"), so an old "someone near the pad" never outlives the pad; when it is moved, devices are unknown until their next report. |
 | Already running | Continues, except a fill or supercharge, which a confirmed in-range report pauses automatically (`auto_pause_fill`, see below). Nothing else is actuated. |
-| Devices that stop reporting | "Unknown" after the heartbeat timeout (default 60 s). Policy: **warn** (default) or **block**. |
+| Devices that stop reporting | "Unknown" after the heartbeat timeout (default 60 s). They **only warn**: listed by name, never refused for (arming, fill, launch); the warning clears by itself when the device reports again. |
 | Override | Anyone with command permission (`send_commands`), 1–30 min, with a reason and a confirmation; logged and shown to every client; ends early on request. Two scopes: the whole lock, or one device (ignore a stuck or crashed device). Available in every station mode. |
 
 ## Settings
@@ -51,7 +51,7 @@ settings: configure the primary and the RRLS.
 | `blocks.fill` | true | | Fill sequences: StartFill (and the recorded Fill), ContinueFillSequence, Turbocharge, and NitrogenTest and ValveSelfTest unless exempt. |
 | `blocks.manual_valves` | — | | Retired: still accepted in a request or saved file and ignored, no longer served. Manual valve commands are never gated. |
 | `blocks.launch` | true | | Launch, GroundStationLaunch, IgniterSequence, Igniter that would turn on, Pilot that would open. Launch also needs Armed. |
-| `stale_policy` | `warn` | `warn` / `block` | What an unknown device does. |
+| `stale_policy` | `warn` | `warn` | What an unknown device does: always warn. The retired `block` is refused in a request (400) and read as `warn` from a saved file. |
 | `heartbeat_timeout_s` | 60 | 30–600 | A participating device silent this long is unknown. Devices report every 15 s. |
 | `exempt_commands` | `["Abort", "CancelFill", "PauseFill", "ValveSelfTest", "NitrogenTest"]` | names from `gateable_commands` or the never-gated safing commands, once each | Commands that run whatever the lock says. Removing a never-gated safing command changes nothing. |
 | `auto_pause_fill` | true | | A confirmed in-range report pauses a running fill or supercharge (below). |
@@ -122,7 +122,7 @@ opted-out devices repeat every 5 minutes.
 ## Enforcement (safety model)
 
 While the lock is on and at least one participating device with a fresh report
-is in range (or, under `block`, is unknown), the station refuses the blocked
+is in range, the station refuses the blocked
 commands with **409**:
 
 ```
@@ -164,8 +164,8 @@ operation in progress.
 
 - Never resumes: the operator resumes (Start fill), which stays gated while
   someone is in range (or needs the override or an ignore).
-- Unknown, stale or non-reporting devices never pause; they warn (and block
-  new commands under `block`).
+- Unknown, stale or non-reporting devices never pause and never block; they
+  warn.
 - Not while the lock is overridden, and not for the valve self-test, the
   nitrogen pressure test or cold flow; nothing else (aborts, automatic
   aborts, launch) is touched.
@@ -179,7 +179,7 @@ toast. When someone attempts a refused command, only that client is told:
 the 409 body above on `POST /api/command`, and in the action policy each
 control the lock alone disables carries `attempt_message`, the one short line
 the clients show at that control when it is tried ("Refused: proximity lock
-(rylan's browser within 150 m)", or "(… location unknown)" under `block`),
+(rylan's browser within 150 m)"),
 with `disabled_reason` as the detail. A control also disabled for another
 reason has no `attempt_message` and shows its reasons as before. Clients
 may mark gated controls with a small lock badge; manual valve controls are
@@ -201,29 +201,27 @@ Test: `an_unchanged_report_keeps_a_device_current_and_silence_makes_it_unknown`
 (the same report every 15 s for 12 minutes stays current; silence is unknown
 after 61 s).
 
-**Decision (2026-12-08): stale is warn only.** The default stays `warn`, the
-recommended setting. An unknown device never blocks under it, but it is not
-silent: the status warning names it with its reason ("… not reporting or
-cannot tell (…); unknown devices only warn"), and the device without a
-current fix shows its own warning that the station cannot tell and does not
-block.
+**Decision (2026-12-08): stale is warn only. Since 2026-12-24 it is the
+only behaviour** (Rylan: "a phone that drops should only warn since we do not
+want to block launch for an offline client, if that client reconnects its
+warning should auto dismiss rather than staying on screen"). An unknown
+device never blocks arming, fill or launch, but it is not silent: the status
+warning names it with its reason ("… not reporting or cannot tell (…);
+unknown devices only warn"), and the device without a current fix shows its
+own warning that the station cannot tell and does not block. The warning is
+part of the live status, so it goes away by itself as soon as the device
+reports again (test `the_warning_clears_by_itself_when_that_phone_reports_again`).
+The trade-off: a person whose phone stopped reporting near the pad is not
+caught. The `block` choice is gone: a settings change asking for it is
+refused (400) and a settings file saved with it loads as `warn`, the rest of
+the file kept (`proximity_lock/stale_warn_tests.rs`). A fresh in-range report
+still blocks and still pauses a fill.
 
-- **warn** (default): unknown devices are listed in the status (Settings >
-  Safety), and do not block. A dead phone or a dropped connection
-  does not stop the operation; the trade-off is that a person whose phone
-  stopped reporting near the pad is not caught.
-- **block**: unknown devices block like a device in range until they report
-  again, an administrator removes them (`POST /api/proximity/dismiss
-  {"id"}`, listed by name in Settings), or 12 h pass. Safest, but one dead
-  phone stops arming and filling for everyone until someone acts.
-
-Recommendation: **warn**, with a pre-operation check that every pad-team
-phone shows "reporting" and the team briefed that the lock is a backstop, not
-a substitute for the range-safety roll call. Use **block** when the pad is
-not visible from the control point.
-
-A station restart forgets every device; with `block`, the lock is therefore
-open until the devices report again (within one heartbeat, 15 s).
+Recommendation: a pre-operation check that every pad-team phone shows
+"reporting", and the team briefed that the lock is a backstop, not a
+substitute for the range-safety roll call. An administrator can remove a
+device that left (`POST /api/proximity/dismiss {"id"}`, listed by name in
+Settings).
 
 ### Override
 
@@ -311,14 +309,14 @@ A device in state `unknown` also carries `unknown_reason` (words: "no
 report for over 60 s", "cannot tell: no recent location fix on the device")
 and, while it still reports, `cannot_tell` (the report's reason).
 
-The unknown warning (and the reason under `block`) names each unknown
+The unknown warning names each unknown
 device with its reason, e.g. "Proximity lock: 1 participating device not
 reporting or cannot tell (rylan's iPhone: cannot tell: no pad location set
 at the station); unknown devices only warn". Set the pad in Station
 positions.
 
 `active` is true while the lock refuses; `condition` is true while someone is
-in range (or unknown under `block` with a pad set), overridden or not. A
+in range, overridden or not. A
 missing pad is only a `warning`.
 
 ## Platform limits (summary)
@@ -332,7 +330,7 @@ missing pad is only a `warning`.
 | Watches | Do not take part. |
 
 When a device cannot report (app killed, suspended, page closed), its
-heartbeats stop and the stale policy applies.
+heartbeats stop: after the heartbeat timeout it only warns.
 
 ## Code
 

@@ -83,15 +83,8 @@ pub(super) fn status_of(inner: &Inner, now: Instant, pad: Option<Pad>) -> Status
             ),
             unknown_names(&unknown, now, timeout)
         );
-        match settings.stale_policy {
-            // Without a pad no device can tell; that only warns (above).
-            StalePolicy::Block if pad.is_some() => {
-                reasons.push(format!("Proximity lock: {text}; unknown devices block"))
-            }
-            StalePolicy::Block | StalePolicy::Warn => {
-                warnings.push(format!("Proximity lock: {text}; unknown devices only warn"))
-            }
-        }
+        // An offline client never blocks: unknown devices only warn.
+        warnings.push(format!("Proximity lock: {text}; unknown devices only warn"));
     }
     let condition = !reasons.is_empty();
     let override_view = inner
@@ -255,8 +248,7 @@ impl Tracker {
         event
     }
 }
-/// The short refusal for an active lock, naming who is near the pad (or,
-/// under "block", whose location is unknown).
+/// The short refusal for an active lock, naming who is near the pad.
 pub(super) fn short_refusal(status: &Status) -> String {
     let named = |state: DeviceState| {
         status
@@ -273,10 +265,6 @@ pub(super) fn short_refusal(status: &Status) -> String {
             "Refused: proximity lock ({near} within {} m)",
             status.settings.radius_m
         );
-    }
-    let unknown = named(DeviceState::Unknown);
-    if !unknown.is_empty() {
-        return format!("Refused: proximity lock ({unknown} location unknown)");
     }
     "Refused: proximity lock".into()
 }

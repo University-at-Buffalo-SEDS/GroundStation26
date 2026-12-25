@@ -69,8 +69,7 @@ async fn the_geofence_is_the_pad_and_no_pad_only_warns() {
     }
     // Bo's verdict was measured against the pad that is now gone.
     assert_eq!(no_pad.counts.unknown, 1, "{no_pad:?}");
-    // A device that cannot tell (no pad) only warns, even under `block`.
-    update_settings(&state, &admin(), br#"{"stale_policy":"block"}"#).unwrap();
+    // A device that cannot tell (no pad) only warns.
     let mut cannot_tell = report("phone-c", "Cy's phone", true, None);
     cannot_tell["cannot_tell"] = json!("no_reference");
     send(&state, "cy", &cannot_tell, now).unwrap();
@@ -176,7 +175,7 @@ async fn exemptions_come_from_the_settings_and_safing_cannot_be_gated() {
 async fn abort_cancel_and_pause_run_in_range_unknown_and_without_a_pad() {
     let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
     let state = crate::state::tests::test_app_state().await;
-    enable(&state, json!({"stale_policy": "block"}));
+    enable(&state, json!({}));
     let now = Instant::now();
     let check = |label: &str| {
         assert!(status(&state).active, "{label}: the lock is active");
@@ -199,15 +198,33 @@ async fn abort_cancel_and_pause_run_in_range_unknown_and_without_a_pad() {
     let mut unknown = report("phone-a", "Alex's iPhone", true, None);
     unknown["cannot_tell"] = json!("no_fix");
     send(&state, "alex", &unknown, now).unwrap();
-    check("unknown under block");
-    // Without a pad nothing is refused (warning only), even under `block`.
+    // An unknown device only warns: nothing is refused.
+    assert!(!status(&state).active, "unknown only warns");
+    for name in ALWAYS.into_iter().chain(["StartFill"]) {
+        assert_eq!(refusal_at(&state, &cmd(name), now), None, "unknown: {name}");
+    }
+    // Without a pad nothing is refused (warning only).
+    send(
+        &state,
+        "alex",
+        &report("phone-a", "Alex's iPhone", true, Some(true)),
+        now,
+    )
+    .unwrap();
     set_pad(None);
     assert!(!status(&state).active, "no pad only warns");
     for name in ALWAYS.into_iter().chain(["StartFill"]) {
         assert_eq!(refusal_at(&state, &cmd(name), now), None, "no pad: {name}");
     }
     set_pad(pad());
-    check("unknown under block, pad set again");
+    send(
+        &state,
+        "alex",
+        &report("phone-a", "Alex's iPhone", true, Some(true)),
+        now,
+    )
+    .unwrap();
+    check("in range, pad set again");
     // Over the command path too: Abort is accepted while locked.
     let (code, _) = crate::web::dispatch_authorized_command(
         state.clone(),
