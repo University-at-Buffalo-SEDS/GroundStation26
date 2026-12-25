@@ -130,6 +130,18 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(status, 1, text)
         self.assertIn('returned after 20 ms <> 400 ms', text)
 
+    def test_an_entry_on_the_press_boundary_passes(self):
+        # Just after the return (50 ms, returned at 50) vs just before it
+        # (60 ms, returned at 61): both about 0 ms from the return.
+        a = self.pressed((self.PRESS_PACKETS[0], ('50', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06')), press=50, note=1050)
+        b = self.pressed((self.PRESS_PACKETS[0], ('60', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06')), press=61, note=1061)
+        status, text = self.summarize({'a': a, 'b': b})
+        self.assertEqual(status, 0, text)
+        self.assertIn('b vs a: IDENTICAL', text)
+        far = self.pressed((self.PRESS_PACKETS[0], ('5', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06')), press=61, note=1061)
+        status, text = self.summarize({'a': a, 'b': far})
+        self.assertEqual(status, 1, text)
+
     def test_a_post_press_shift_of_60_ms_still_fails(self):
         status, text = self.summarize(
             {'a': self.pressed(self.PRESS_PACKETS), 'b': self.pressed(self.PRESS_PACKETS, note=1060)}
@@ -138,9 +150,11 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn('IDENTICAL', text)
 
     def test_times_are_measured_from_the_press(self):
+        # The press's own packet (at 0 ms) is inside the press in both.
         key = ('Accepted', 'Normal')
+        quick = full_trace({key: trace(*key, press=10, note=1010)})
         slow = trace(*key, press=120, note=1120)
-        status, text = self.summarize({'a': full_trace(), 'b': full_trace({key: slow})})
+        status, text = self.summarize({'a': quick, 'b': full_trace({key: slow})})
         self.assertEqual(status, 0, text)
         late = trace(*key, press=0, note=1120)
         status, text = self.summarize({'a': full_trace(), 'b': full_trace({key: late})})

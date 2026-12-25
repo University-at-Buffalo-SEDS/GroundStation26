@@ -279,7 +279,8 @@ def press_ms(entries) -> int:
 
 
 def from_press(at: int, press: int) -> int:
-    return at - press if at >= press else at
+    """Signed time from the moment the press returned (negative: during it)."""
+    return at - press
 
 
 PRESS_BOUND_MS = 250
@@ -452,7 +453,7 @@ def summarize(
             worst = max(spread, key=lambda e: abs(e[3] - e[4]))
             gap = abs(worst[3] - worst[4])
             summary.append(
-                f"PRESS-INTERNAL TIMES ({label} vs {reference}, informational, not compared): "
+                f"PRESS-INTERNAL TIMES ({label} vs {reference}, checked against the {press_bound} ms press bound): "
                 f"{len(spread)} entries, largest gap {gap} ms "
                 f"({worst[0]} {worst[1]} #{worst[2]}: {worst[3]} ms <> {worst[4]} ms from the press start)"
             )

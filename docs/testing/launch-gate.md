@@ -112,7 +112,9 @@ sender, endpoints and payload), the same notes, presses and state lines, and
 packet and note times after the press within 50 ms of each other
 (`--tolerance-ms`). Times after the press are measured from the moment the
 first press returned (`PRESS|first|<ms>`), so a press that takes longer on a
-loaded machine shifts nothing after it.
+loaded machine shifts nothing after it. The time is signed: an entry just
+before the return counts as a few ms before it, so an entry on the boundary
+(just inside in one version, just after in the other) compares as equal.
 
 The entries the press itself writes (before it returned, in both versions)
 are compared by count, order, kind and payload. Their times only show how
