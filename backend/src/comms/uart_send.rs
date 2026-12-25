@@ -689,7 +689,7 @@ impl UartComms {
                     .chain(follower.filter(|_| follower_framed.is_some()))
                 {
                     // An Abort's FLIGHT_STATE=15 write: schedule its early
-                    // copies (none once PILOT is due: abort_after_pilot).
+                    // copies (none once PILOT is open: abort_after_pilot).
                     if !crate::abort_after_pilot::ended() {
                         ABORT_STATE_BURST
                             .lock()

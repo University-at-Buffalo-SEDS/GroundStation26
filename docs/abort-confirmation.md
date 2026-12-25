@@ -28,7 +28,7 @@ stage is `confirmed` with its time.
   FLIGHT_STATE. FLIGHT_STATE keeps its data priority: scheduled above all data
   (tried), AB and VB latched an Abort at Launch in 2 of about 15 ground-test
   runs, possibly because the Launch write overtook their valve commands.
-* Until every AV-bay board shows the Abort (or PILOT is due, see below), a copy of the ABORT goes in every
+* Until every AV-bay board shows the Abort (or PILOT has opened, see below), a copy of the ABORT goes in every
   heard gap after RF's burst (sticky gap copies, `comms/air_turn.rs`), and each
   copy carries the station's owed Aborted FLIGHT_STATE in the same write, as
   the SDK wrote it (with its reliable header). At 0 % loss RF and PB once
@@ -50,24 +50,49 @@ stage is `confirmed` with its time.
   and the FLIGHT_STATE cache are idempotent; the SDK drops duplicate packet
   IDs).
 
-## No repeats once PILOT is due
+## No repeats once PILOT has opened
 
 Rylan (to-do 774/358): "once pilot triggers it should drop pending aborts
 since the motor will keep burning once pilot opens and aborting will only
-cause the fc to not trigger chutes."
+cause the fc to not trigger chutes." And: "manual abort should always get
+sent to all boards in any state".
 
-PILOT is due at T0 on the station's launch clock: the Valve Board's sequence
-report starts the 10 s countdown, and its PILOT open report (or an FC flight
-state of Ascent or InFlight) moves the clock to T+. The station only reads
-that clock (`backend/src/abort_after_pilot.rs`, every 100 ms and before each
-operator Abort is published); nothing on the Launch path changes.
+PILOT counts as open only on evidence (`backend/src/abort_after_pilot.rs`):
 
-When PILOT becomes due:
+* the Valve Board's PILOT-open report, or
+* the flight computer reporting a flight phase (Ascent to Reefing, InFlight),
 
-* the operator Abort re-send stops for good (a recovery cannot resume it):
-  no re-sent ABORT, no ABORT written straight onto the radio for a board
-  without a route, no send to an AV-bay board that had no route, and no
-  Aborted FLIGHT_STATE re-send;
+received while the station is in Launch or flight (not Aborted), after a
+Launch this station process admitted. An Abort before that evidence keeps
+every repeat. The station's launch clock is never evidence: an Abort does
+not stop it, its T0 comes from the station's own admission (also when the
+Valve Board never took Launch), and it is restored after a restart. A Launch
+lock restored from the journal is not this process's attempt, and the
+evidence lives in RAM only, so it never survives a restart. A flight
+computer on the bench or in HITL reporting flight with no admitted Launch
+does not count.
+
+It ends with the attempt:
+
+* the station back in Startup, Idle, a fill phase or Armed (a test fire
+  rewound to safing, Recover to Idle, Reset all boards);
+* the Launch lock released or replaced (Reset all boards, an undone Launch,
+  a newer attempt);
+* a T-clock reset;
+* in test fire, also the longest planned burn (20 s) after the evidence: the
+  stand's safing Aborts repeat again.
+
+Any read that would wait (the launch journal's lock is held across disk
+writes) counts as "not open": a busy disk never suppresses a repeat. The
+station reads it every 100 ms and before each operator Abort is published;
+nothing on the Launch path changes.
+
+When PILOT opens:
+
+* the operator Abort re-send of an earlier press stops for good (a recovery
+  cannot resume it): no re-sent ABORT, no ABORT written straight onto the
+  radio for a board without a route, no send to an AV-bay board that had no
+  route, and no Aborted FLIGHT_STATE re-send;
 * the radio drops its queued copies: the sticky ABORT gap copies, the
   FLIGHT_STATE=15 that rides them and the early FLIGHT_STATE=15 copies; a
   standby RRLS drops its repeat;
@@ -76,13 +101,18 @@ When PILOT becomes due:
 * no Aborted FLIGHT_STATE is sent again (the copy of a write dropped behind
   an exhausted one, the settle copy).
 
-An operator ABORT pressed after that is still sent once, as before, with
-SEDSnet's own reliable delivery; nothing above repeats it and it starts no
-gap copies. SEDSnet does not let the station cancel an ABORT it already took
-(`complete_reliable` refuses ABORT), so an ABORT sent before PILOT was due
-keeps SEDSnet's own retries until every owner acknowledges it or its 4.8 s
-window ends. A T-clock reset (also part of Reset all boards) allows repeats
-again. With the clock idle (no Launch, a cold flow) nothing changes.
+An operator ABORT pressed while PILOT is open still reaches every board. It
+goes out with SEDSnet's own reliable delivery; an AV-bay board with no route
+of its own then is sent it once when its route appears (and a send that went
+nowhere toward the AV bay once more when the AV bay is routed), with the
+Aborted FLIGHT_STATE once after it. Nothing repeats it: no re-send on
+exhaustion, no raw radio copy, no gap or sticky copies. SEDSnet does not let
+the station cancel an ABORT it already took (`complete_reliable` refuses
+ABORT), so an ABORT sent before PILOT opened keeps SEDSnet's own retries
+until every owner acknowledges it or its 4.8 s window ends.
+
+Open for Rylan (not built): whether the flight computer should ignore ABORT
+once it is in Ascent.
 
 ## Confirmation (AV bay to station)
 

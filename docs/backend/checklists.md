@@ -62,10 +62,14 @@ items; simply checking a box never runs valves or changes operational qualificat
   refuses or filters it by state; only the command permission of the
   signed-in session applies. No checklist item, timer or trigger sends it or
   holds it back.
-- **No ABORT repeats once PILOT is due.** From T0 on the launch clock the
-  station drops its queued and repeated ABORT copies (automatic aborts, the
+- **No ABORT repeats once PILOT has opened.** Once the Valve Board reports
+  PILOT open, or the flight computer reports flight, in a Launch this station
+  admitted, the station drops its queued and repeated ABORT copies (the
   operator Abort re-send, the radio's ABORT copies, Aborted FLIGHT_STATE
   re-sends): the motor keeps burning once PILOT opens, and a repeated Abort
-  would only stop the flight computer from firing the parachutes. A fresh
-  press after PILOT is still sent, once, with SEDSnet's own delivery (see
-  `docs/abort-confirmation.md`).
+  would only stop the flight computer from firing the parachutes. The launch
+  clock passing T0 is not enough: an Abort before PILOT opens keeps every
+  repeat. A fresh press after PILOT still reaches every board, once each
+  (see `docs/abort-confirmation.md`). The attempt ends, and repeats return,
+  when the station is back before Launch (test-fire safing, Recover to Idle,
+  Reset all boards), the Launch lock is released, or the T-clock is reset.

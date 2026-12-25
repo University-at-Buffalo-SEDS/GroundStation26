@@ -173,6 +173,14 @@ pub fn observe(state: &crate::state::AppState, value: u8, source: Source, event_
     let now = crate::telemetry_task::get_current_timestamp_ms();
     let before = state.fc_phase.snapshot().map(|seen| seen.phase);
     let previous = state.fc_phase.record(next, source, now);
+    if next.is_in_flight() {
+        // The FC is in flight: PILOT opened (abort_after_pilot counts it only
+        // for a Launch this station admitted).
+        crate::abort_after_pilot::note_evidence(
+            state,
+            crate::abort_after_pilot::Evidence::FcInFlight,
+        );
+    }
     if let (Some(previous), Some(current)) = (previous, state.fc_phase.snapshot()) {
         crate::recovery_events::observe_fc_state(state, previous, current.phase, event_ms);
     }

@@ -257,6 +257,14 @@ pub(super) fn apply_captured_status_inner(
                     crate::igniter_fire_confirm::Evidence::BoardReport,
                 );
             }
+            if fresh_confirmation && key_on && key_cmd_id == ValveBoardCommands::PilotOpen as u8 {
+                // The VB reports PILOT open: ABORT repeats stop for this
+                // Launch attempt (abort_after_pilot; reads only).
+                crate::abort_after_pilot::note_evidence(
+                    state,
+                    crate::abort_after_pilot::Evidence::ValvePilotOpen,
+                );
+            }
             if fresh_confirmation {
                 crate::gse::qd_confirmation(
                     state,

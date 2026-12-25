@@ -314,7 +314,7 @@ pub(super) fn resend_latest_flight_state(
         .copied()
         .and_then(NetworkFlightState::from_u8)
         .filter(|value| latest.payload().len() == 1 && wanted(*value))
-        // PILOT is due: an Aborted value is not sent again (abort_after_pilot).
+        // PILOT is open: an Aborted value is not sent again (abort_after_pilot).
         .filter(|value| {
             *value != NetworkFlightState::Aborted || !crate::abort_after_pilot::ended()
         })

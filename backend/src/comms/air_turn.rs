@@ -501,7 +501,7 @@ pub(crate) fn abort_owed() -> bool {
 }
 pub(super) static ABORT_GAP_COPIES: std::sync::Mutex<Option<AbortGapCopies>> =
     std::sync::Mutex::new(None);
-/// PILOT is due (crate::abort_after_pilot): drop every queued ABORT copy of
+/// PILOT is open (crate::abort_after_pilot): drop every queued ABORT copy of
 /// this writer: the ABORT gap copies (sticky ones too), the early Aborted
 /// FLIGHT_STATE copies, the owed FLIGHT_STATE that rides the gap copies and
 /// a standby RRLS's repeat. While PILOT stays due none is scheduled again.
@@ -702,7 +702,7 @@ impl UartComms {
     /// safety slot (slot 1) of the locked grid, once per turn while due
     /// (RrlsAbortRepeat).
     pub(super) fn service_rrls_abort_repeat(&mut self) {
-        // PILOT is due: the RRLS repeats no ABORT.
+        // PILOT is open: the RRLS repeats no ABORT.
         if crate::abort_after_pilot::ended() {
             return;
         }

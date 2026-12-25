@@ -106,7 +106,7 @@ impl CommsDevice for UartComms {
                 )
             };
             let now = abort_state_now_ms();
-            // PILOT is due: no ABORT gap copy goes (abort_after_pilot).
+            // PILOT is open: no ABORT gap copy goes (abort_after_pilot).
             let due = if crate::abort_after_pilot::ended() {
                 None
             } else {

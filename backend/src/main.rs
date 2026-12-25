@@ -497,6 +497,9 @@ async fn main() -> anyhow::Result<()> {
     let (restored_recovery_owner, restored_generation) =
         launch_history.lock().unwrap().restored_recovery_barrier();
     let restored_clock = launch_history.lock().unwrap().snapshot().clock;
+    // A Launch lock restored from the journal is no attempt of this process:
+    // PILOT evidence never counts for it (abort_after_pilot).
+    let restored_launch_lock = launch_history.lock().unwrap().launch_locked_at();
     let (restored_daq, restored_stamp) = launch_history.lock().unwrap().daq_snapshot();
     if network_variables::persisted_daq_log_clock_with_revision().is_none() && restored_stamp != 0 {
         network_variables::restore_persisted_daq_log_clock_snapshot(restored_daq, restored_stamp)?;
@@ -554,7 +557,9 @@ async fn main() -> anyhow::Result<()> {
         operator_queue: Arc::new(crate::operator_queue::Control::default()),
         operator_dispatch_inflight: Arc::new(AtomicUsize::new(0)),
         manual_abort_intent: Arc::new(crate::manual_abort_intent::ManualAbortIntent::default()),
-        abort_resend: Arc::new(crate::manual_abort_resend::AbortResend::default()),
+        abort_resend: Arc::new(crate::manual_abort_resend::AbortResend::with_restored_lock(
+            restored_launch_lock,
+        )),
         recovery_events: Arc::default(),
         deferred_abort: Arc::new(crate::deferred_abort::Inbox::default()),
         igniter_sense: Arc::new(crate::unpin::Mutex::new(igniter_sense::Tracker::default())),

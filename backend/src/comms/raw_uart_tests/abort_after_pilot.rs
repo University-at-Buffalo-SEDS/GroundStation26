@@ -1,10 +1,10 @@
-//! No ABORT copy on the radio once PILOT is due (to-do 774/358).
+//! No ABORT copy on the radio once PILOT is open (to-do 774/358).
 
 use super::*;
 
 /// Rows 6, 7 and 8 of docs/station-command-repeats.md, on the real writer
 /// with RF's turns heard: an unconfirmed operator Abort's sticky ABORT gap
-/// copies and the early Aborted FLIGHT_STATE copies go before PILOT is due.
+/// copies and the early Aborted FLIGHT_STATE copies go before PILOT is open.
 /// From PILOT on (abort_after_pilot) none goes, a standby RRLS's repeat is
 /// dropped, and a new ABORT written after it (a press after PILOT) goes once,
 /// with no copies.

@@ -184,6 +184,15 @@ struct Armed {
     /// When the ABORT (and the Aborted FLIGHT_STATE) were last written
     /// straight onto the radio for a board without a route.
     injected_ms: Option<u64>,
+    /// Pressed while PILOT is open (crate::abort_after_pilot): every board
+    /// gets this ABORT once and nothing repeats it. An AV-bay board without
+    /// a route when it was sent is sent it once when its route appears; a
+    /// send that went nowhere toward the AV bay is sent once more when the
+    /// AV bay is routed. No re-send on exhaustion, no raw radio copy, no
+    /// sticky or gap copies.
+    post_pilot: bool,
+    /// Post-PILOT only: the one follow-up send for an unrouted AV bay went.
+    route_delivered: bool,
 }
 
 #[derive(Default)]
@@ -191,6 +200,8 @@ pub(crate) struct AbortResend {
     armed: Mutex<Option<Armed>>,
     /// Held while a recovery is being prepared; restored if it resets nothing.
     suspended: Mutex<Option<Armed>>,
+    /// The current Launch attempt's PILOT evidence.
+    pub(crate) pilot: crate::abort_after_pilot::PilotWatch,
 }
 
 /// What the caller observed this pass.
@@ -203,7 +214,7 @@ pub(crate) struct Observation {
     pub owed: u8,
     /// In-scope boards (BOARDS mask) not heard recently and not reading Aborted.
     pub unheard: u8,
-    /// PILOT is due (crate::abort_after_pilot): nothing is repeated.
+    /// PILOT is open (crate::abort_after_pilot): nothing is repeated.
     pub pilot_due: bool,
 }
 
@@ -357,6 +368,14 @@ fn sent_toward_av_bay(router: &Router, mark: &SendMark) -> bool {
 }
 
 impl AbortResend {
+    /// The re-send of a station whose launch journal restored `restored_lock`
+    /// (its lock start): that lock is no Launch attempt of this process.
+    pub(crate) fn with_restored_lock(restored_lock: std::time::Instant) -> Self {
+        Self {
+            pilot: crate::abort_after_pilot::PilotWatch::with_restored_lock(restored_lock),
+            ..Self::default()
+        }
+    }
     /// The SDK accepted the operator Abort `epoch` with `wire`; `mark` was
     /// taken just before it was sent.
     pub(crate) fn arm(
@@ -366,12 +385,16 @@ impl AbortResend {
         recovery: Option<String>,
         mark: SendMark,
     ) {
-        // PILOT is due: the press itself was sent; nothing repeats it.
-        if crate::abort_after_pilot::ended() {
-            log::info!("operator Abort sent once: PILOT is due, so it is not repeated");
-            return;
+        // PILOT is open: the press is still delivered once to every board,
+        // and nothing repeats it.
+        let post_pilot = crate::abort_after_pilot::ended();
+        if post_pilot {
+            log::info!(
+                "operator Abort sent: PILOT is open, so each board gets it once and it is not repeated"
+            );
+        } else {
+            crate::comms::set_abort_sticky_owed(true);
         }
-        crate::comms::set_abort_sticky_owed(true);
         *self.armed.lock().unwrap() = Some(Armed {
             epoch,
             wire,
@@ -389,6 +412,8 @@ impl AbortResend {
             last_topology_request_ms: None,
             unrouted_reported: false,
             injected_ms: None,
+            post_pilot,
+            route_delivered: false,
         });
     }
     /// A recovery is being prepared: stop re-sending at once, before the
@@ -408,17 +433,21 @@ impl AbortResend {
             *self.suspended.lock().unwrap() = Some(armed);
         }
     }
-    /// PILOT is due: stop for good, also a re-send a recovery paused (it is
-    /// not resumed), and drop the radio's owed Aborted FLIGHT_STATE and
-    /// sticky ABORT copies.
+    /// PILOT is open: stop the re-send of an earlier press for good, also
+    /// one a recovery paused (it is not resumed), and drop the radio's owed
+    /// Aborted FLIGHT_STATE and sticky ABORT copies. A press made while PILOT
+    /// is open keeps its one delivery per board.
     pub(crate) fn end_after_pilot(&self) {
         crate::comms::set_abort_gap_flight_state(None);
         crate::comms::set_abort_sticky_owed(false);
         FLIGHT_STATE_UNACKED.store(0, Ordering::Release);
         self.suspended.lock().unwrap().take();
-        if let Some(armed) = self.armed.lock().unwrap().take() {
+        let mut armed = self.armed.lock().unwrap();
+        if armed.as_ref().is_some_and(|armed| !armed.post_pilot)
+            && let Some(armed) = armed.take()
+        {
             log::warn!(
-                "operator Abort re-send stopped after {} re-send(s): PILOT is due",
+                "operator Abort re-send stopped after {} re-send(s): PILOT is open",
                 armed.resends
             );
         }
@@ -459,7 +488,7 @@ impl AbortResend {
             armed.adopt_recovery = false;
         }
         let unheard = seen.unheard & AV_BAY_MASK;
-        if seen.pilot_due {
+        if seen.pilot_due && !armed.post_pilot {
             drop(guard);
             self.end_after_pilot();
             return None;
@@ -485,6 +514,16 @@ impl AbortResend {
             crate::comms::set_abort_gap_flight_state(None);
             crate::comms::set_abort_sticky_owed(false);
             return None;
+        }
+        if armed.post_pilot {
+            let sent = Self::step_post_pilot(armed, router, &seen, owed | unheard);
+            let done = armed.unaddressed & (owed | unheard) == 0
+                && (!armed.unrouted || armed.route_delivered)
+                && !armed.flight_state_owed;
+            if done {
+                *guard = None;
+            }
+            return sent;
         }
         // The station's own Aborted FLIGHT_STATE rides every ABORT gap copy
         // while it is owed: still pending in the SDK, or a board does not read
@@ -545,6 +584,66 @@ impl AbortResend {
             }
         }
         sent
+    }
+
+    /// `step` for a press made while PILOT is open: one delivery per board.
+    /// An AV-bay board without a route when the ABORT was sent gets it once
+    /// when its route appears; a send that went nowhere toward the AV bay is
+    /// sent once more when the AV bay is routed. The Aborted FLIGHT_STATE
+    /// follows such a delivery once (PB takes an Abort only from it).
+    fn step_post_pilot(
+        armed: &mut Armed,
+        router: &Router,
+        seen: &Observation,
+        owed: u8,
+    ) -> Option<u8> {
+        let abort = crate::telemetry_schema::data_type("ABORT");
+        let abort_rows: Vec<(u8, u32)> = router
+            .export_reliable_pending_stats()
+            .iter()
+            .filter(|row| row.data_type == abort)
+            .map(|row| {
+                (
+                    board_mask(router, &row.pending_destinations) & AV_BAY_MASK,
+                    row.retries,
+                )
+            })
+            .collect();
+        if let Some(sent) = Self::send_to_unaddressed(armed, router, seen, owed, &abort_rows) {
+            return Some(sent);
+        }
+        if abort_rows.iter().any(|(boards, _)| *boards != 0)
+            || (armed.verify.is_some() && sent_toward_av_bay(router, &armed.mark))
+        {
+            armed.unrouted = false;
+            armed.verify = None;
+        } else if let Some(since) = armed.verify {
+            match since {
+                None => armed.verify = Some(Some(seen.now_ms)),
+                Some(since) if seen.now_ms.saturating_sub(since) >= ROUTE_VERIFY_MS => {
+                    armed.unrouted = true;
+                    armed.verify = None;
+                }
+                Some(_) => {}
+            }
+        }
+        if armed.unrouted && !armed.route_delivered {
+            let sent = Self::send_when_routed(armed, router, seen, owed).flatten();
+            if sent.is_some() {
+                armed.route_delivered = true;
+                armed.verify = None;
+            }
+            return sent;
+        }
+        if armed.flight_state_owed && (!armed.unrouted || armed.route_delivered) {
+            armed.flight_state_owed = false;
+            match crate::network_variables::resend_aborted_flight_state(router) {
+                Ok(true) => log::info!("Aborted FLIGHT_STATE sent once after the post-PILOT Abort"),
+                Ok(false) => {}
+                Err(error) => log::warn!("Aborted FLIGHT_STATE send refused: {error}"),
+            }
+        }
+        None
     }
 
     /// The ABORT part of `step`.

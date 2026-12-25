@@ -23,7 +23,7 @@ fn abort_across_rf(
 
 /// `readback_never`: the AV bay never reads back Aborted (its readback is
 /// stuck elsewhere) even though RF acknowledged the ABORT. `pilot_due_ms`:
-/// PILOT is due from this long after the Abort (abort_after_pilot).
+/// PILOT is open from this long after the Abort (abort_after_pilot).
 fn abort_across_rf_until_pilot(
     resend: bool,
     deaf_ms: u64,
@@ -269,7 +269,7 @@ fn abort_across_a_radio_outage(
     )
 }
 
-/// `pilot_due_ms`: PILOT is due from this long after the Abort.
+/// `pilot_due_ms`: PILOT is open from this long after the Abort.
 fn abort_across_a_radio_outage_until_pilot(
     outage_ms: u64,
     abort_after_ms: u64,
@@ -277,6 +277,36 @@ fn abort_across_a_radio_outage_until_pilot(
     run_ms: u64,
     pilot_due_ms: Option<u64>,
 ) -> (Option<u64>, Option<u64>) {
+    let run = abort_across_a_radio_outage_counted(
+        outage_ms,
+        abort_after_ms,
+        unheard_until_ms,
+        run_ms,
+        pilot_due_ms,
+    );
+    (run.rf, run.gb)
+}
+
+/// What `abort_across_a_radio_outage_counted` saw.
+struct OutageRun {
+    /// When RF and GB first got an ABORT, after the press (ms).
+    rf: Option<u64>,
+    gb: Option<u64>,
+    /// Distinct ABORT packets RF received.
+    rf_aborts: usize,
+    /// Most re-sends the station counted while armed.
+    max_resends: u32,
+    /// Still armed at the end.
+    armed_at_end: bool,
+}
+
+fn abort_across_a_radio_outage_counted(
+    outage_ms: u64,
+    abort_after_ms: u64,
+    unheard_until_ms: u64,
+    run_ms: u64,
+    pilot_due_ms: Option<u64>,
+) -> OutageRun {
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -289,8 +319,10 @@ fn abort_across_a_radio_outage_until_pilot(
         Box::new(move || n.load(Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync>
     };
     let abort = crate::telemetry_schema::data_type("ABORT");
-    let board = |name: &str, got: &Arc<Mutex<Option<u64>>>| {
-        let (seen, at) = (got.clone(), now.clone());
+    let board = |name: &str,
+                 got: &Arc<Mutex<Option<u64>>>,
+                 ids: &Arc<Mutex<std::collections::BTreeSet<u64>>>| {
+        let (seen, at, ids) = (got.clone(), now.clone(), ids.clone());
         Arc::new(Router::new_with_clock(
             RouterConfig::new([EndpointHandler::new_packet_handler(
                 crate::telemetry_schema::endpoint("ABORT"),
@@ -299,6 +331,7 @@ fn abort_across_a_radio_outage_until_pilot(
                         seen.lock()
                             .unwrap()
                             .get_or_insert(at.load(Ordering::Relaxed));
+                        ids.lock().unwrap().insert(p.packet_id());
                     }
                     Ok(())
                 },
@@ -311,11 +344,13 @@ fn abort_across_a_radio_outage_until_pilot(
         Arc::new(Mutex::new(None::<u64>)),
         Arc::new(Mutex::new(None::<u64>)),
     );
+    let (rf_ids, gb_ids): (Arc<Mutex<std::collections::BTreeSet<u64>>>, _) =
+        (Default::default(), Arc::new(Mutex::new(Default::default())));
     let gs = Arc::new(Router::new_with_clock(
         RouterConfig::new([]).with_sender("GS"),
         clock(&now),
     ));
-    let (rf, gb) = (board("RF", &rf_got), board("GB", &gb_got));
+    let (rf, gb) = (board("RF", &rf_got, &rf_ids), board("GB", &gb_got, &gb_ids));
     type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
     let (to_rf, rf_to_gs, to_gb, gb_to_gs): (Wire, Wire, Wire, Wire) = Default::default();
     let link: crate::comms_config::CommsLinkConfig =
@@ -380,6 +415,7 @@ fn abort_across_a_radio_outage_until_pilot(
     let routed = av_bay_routed_now(&gs);
     crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
     arm_now(&resender, routed);
+    let mut max_resends = 0;
     while now.load(Ordering::Relaxed) < abort_at + run_ms {
         pump(5);
         let t = now.load(Ordering::Relaxed);
@@ -397,10 +433,18 @@ fn abort_across_a_radio_outage_until_pilot(
                 ..observation(t, owed, unheard)
             },
         );
+        max_resends = max_resends.max(resender.active_resends().unwrap_or(0));
     }
     sedsnet::config::set_runtime_tuning_config(previous).unwrap();
     let since = |got: &Arc<Mutex<Option<u64>>>| got.lock().unwrap().map(|t| t - abort_at);
-    (since(&rf_got), since(&gb_got))
+    let rf_aborts = rf_ids.lock().unwrap().len();
+    OutageRun {
+        rf: since(&rf_got),
+        gb: since(&gb_got),
+        rf_aborts,
+        max_resends,
+        armed_at_end: resender.active_resends().is_some(),
+    }
 }
 
 /// rrls_takeover on GS fc0de4d: the radio was out 40 s, the Abort came 0.4 s
@@ -724,7 +768,7 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     );
 }
 
-// --- No ABORT repeats once PILOT is due (to-do 774/358) ---
+// --- No ABORT repeats once PILOT is open (to-do 774/358) ---
 // Rylan: "once pilot triggers it should drop pending aborts since the motor
 // will keep burning once pilot opens and aborting will only cause the fc to
 // not trigger chutes." `Observation::pilot_due` comes from
@@ -751,7 +795,7 @@ fn row1_no_abort_is_resent_once_pilot_is_due() {
 }
 
 /// Rows 2 and 3: the ABORT sent again to an AV-bay board that had no route
-/// when it was pressed, once the route is back. Not once PILOT is due; the
+/// when it was pressed, once the route is back. Not once PILOT is open; the
 /// umbilical still gets the press itself at once.
 #[test]
 fn rows2_3_no_abort_is_sent_to_a_returning_av_bay_once_pilot_is_due() {
@@ -764,6 +808,36 @@ fn rows2_3_no_abort_is_sent_to_a_returning_av_bay_once_pilot_is_due() {
     // PILOT due only after the run: the AV bay gets it, as before.
     let (rf, _) = abort_across_a_radio_outage_until_pilot(40_000, 39_500, 0, 20_000, Some(30_000));
     assert!(rf.is_some(), "before PILOT the re-send still reaches RF");
+}
+
+/// Review SHOULD 6 under Rylan's rule ("manual abort should always get sent
+/// to all boards in any state"): a press made while PILOT is open still
+/// reaches an AV-bay board that had no route when it was pressed, once its
+/// route appears: one delivery, no repeat after it. The radio was out 40 s
+/// and the press came 0.5 s before it returned (route expired).
+#[test]
+fn a_press_after_pilot_reaches_a_returning_av_bay_once() {
+    const NAME: &str =
+        "manual_abort_resend::tests::a_press_after_pilot_reaches_a_returning_av_bay_once";
+    if !crate::abort_after_pilot::tests::in_child(NAME) {
+        return;
+    }
+    crate::abort_after_pilot::set_ended_for_test(true);
+    let run = abort_across_a_radio_outage_counted(40_000, 39_500, 0, 20_000, Some(0));
+    assert!(
+        run.gb.is_some_and(|ms| ms < 500),
+        "the press is sent: {:?}",
+        run.gb
+    );
+    assert!(run.rf.is_some(), "RF gets the press once its route appears");
+    assert_eq!(run.rf_aborts, 1, "one delivery to RF");
+    assert!(
+        run.max_resends <= 1,
+        "one follow-up send at most: {}",
+        run.max_resends
+    );
+    assert!(!run.armed_at_end, "nothing left to repeat");
+    assert!(!crate::comms::abort_sticky_owed(), "no sticky radio copies");
 }
 
 /// Row 4: the raw ABORT (and Aborted FLIGHT_STATE) written straight onto the
@@ -810,7 +884,7 @@ fn row4_no_raw_radio_abort_once_pilot_is_due() {
 }
 
 /// Row 5: the station's Aborted FLIGHT_STATE sent again while an AV-bay board
-/// still does not read Aborted. Not once PILOT is due.
+/// still does not read Aborted. Not once PILOT is open.
 #[test]
 fn row5_no_aborted_flight_state_resend_once_pilot_is_due() {
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
