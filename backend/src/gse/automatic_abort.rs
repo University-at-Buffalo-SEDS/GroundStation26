@@ -451,33 +451,40 @@ pub(crate) fn automatic_abort_ended(state: &AppState) -> bool {
             == 0
 }
 
-/// True while no automatic abort can be claimed for a reason that outlasts one
-/// check: another abort is latched, being sent or cleared, a mode switch is
-/// replacing the claim, a reset is open, a Launch is admitted or locked, Fire
-/// is committed, or the stage is past the fill. None when that cannot be read
-/// at once (a Launch is being saved, or the launch journal is busy):
-/// undecided. Never waits and never spins, unlike the claim, which still
-/// decides on its own.
-pub(crate) fn automatic_abort_closed(state: &AppState) -> Option<bool> {
-    if !automatic_abort_ended(state) {
+/// True from the Launch press on until Launch is unlocked again: Fire is
+/// committed, Launch is locked by a real attempt (the launch journal), or the
+/// station is in a launch, flight, landed or recovery state. Launch is
+/// unlocked again only by the station's own release (every board reads back
+/// healthy in Startup or Idle, which Reset all boards also reaches) or by the
+/// undo of a Launch that reached no board; the station is then before a new
+/// launch. None when that cannot be read at once (a Launch is being saved,
+/// or the journal is busy): undecided. Reads only; never waits or spins.
+pub(crate) fn launch_happened(state: &AppState) -> Option<bool> {
+    let owner = &state.gse.abort;
+    if owner.fire_committed()
+        || matches!(
+            state.local_flight_state_snapshot(),
+            FlightState::Launch
+                | FlightState::Ascent
+                | FlightState::Coast
+                | FlightState::Apogee
+                | FlightState::Descent
+                | FlightState::Reefing
+                | FlightState::InFlight
+                | FlightState::Landed
+                | FlightState::Recovery
+        )
+    {
         return Some(true);
     }
-    let owner = &state.gse.abort;
     if owner.launch_saving() {
         return None;
     }
-    let inhibited = match state.launch_history.try_lock() {
-        Ok(history) => history.automatic_actions_inhibited(),
-        Err(TryLockError::Poisoned(poisoned)) => {
-            poisoned.into_inner().automatic_actions_inhibited()
-        }
-        Err(TryLockError::WouldBlock) => return None,
-    };
-    Some(
-        inhibited
-            || owner.fire_committed()
-            || !stage_allows_automatic_abort(state.local_flight_state_snapshot()),
-    )
+    match state.launch_history.try_lock() {
+        Ok(history) => Some(history.launch_locked()),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner().launch_locked()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Never waits for a disk, or for a lock that is held across a disk write.

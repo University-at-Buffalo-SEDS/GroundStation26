@@ -21,13 +21,13 @@ pub(super) async fn run(
     router: &Arc<Router>,
     shutdown: &mut broadcast::Receiver<()>,
     token: crate::runtime_mode::ModeToken,
-    handover: &super::armed::Handover,
-    after_switch: bool,
+    start: super::Start<'_>,
 ) -> SafetyExit {
     let stop = WatchStop::new();
     let (tx, mut done) = tokio::sync::oneshot::channel();
-    let (updates, mut status) = tokio::sync::watch::channel(Vec::new());
-    let armed = super::armed::Armed::at_start(state, handover, after_switch);
+    let (updates, mut status) = tokio::sync::watch::channel(Unwatched::default());
+    let armed =
+        super::armed::Armed::at_start(state, start.lost_after_launch, start.after_own_abort);
     let worker = {
         let (state, router, stop) = (state.clone(), router.clone(), stop.0.clone());
         crate::runtime_mode::spawn_thread("safety_abort", move || {
@@ -40,7 +40,8 @@ pub(super) async fn run(
         return SafetyExit::ModeChanged;
     }
     let mut last_warning = 0;
-    let mut notice = super::armed::NotWatched::new(state);
+    let mut never_heard = super::armed::Notice::never_heard(state);
+    let mut after_launch = super::armed::Notice::after_launch(state);
     loop {
         tokio::select! {
             biased;
@@ -59,16 +60,27 @@ pub(super) async fn run(
             },
             Ok(()) = status.changed() => {
                 let stage = state.local_flight_state_snapshot();
+                let unwatched = status.borrow_and_update().clone();
+                after_launch.show(if token.is_current() { &unwatched.after_launch } else { &[] });
                 if token.is_current() && liveness_abort_allowed_in_state(stage) {
-                    notice.show(&status.borrow_and_update());
+                    never_heard.show(&unwatched.never_heard);
                     packet_warning(state, &mut last_warning);
                 } else {
-                    notice.show(&[]);
+                    never_heard.show(&[]);
                     last_warning = 0;
                 }
             }
         }
     }
+}
+
+/// The control boards the watch cannot lose now, for the notices.
+#[derive(Clone, Default)]
+struct Unwatched {
+    /// Not heard since the station started.
+    never_heard: Vec<Board>,
+    /// Went down after a launch, not heard since.
+    after_launch: Vec<Board>,
 }
 
 /// Display and log only: nothing heard for 10 s, again every 10 s.
@@ -92,7 +104,7 @@ fn watch(
     stop: &(std::sync::Mutex<bool>, std::sync::Condvar),
     token: crate::runtime_mode::ModeToken,
     mut armed: super::armed::Armed,
-    updates: tokio::sync::watch::Sender<Vec<Board>>,
+    updates: tokio::sync::watch::Sender<Unwatched>,
 ) -> Result<(SafetyAbortReason, AbortSent), SafetyExit> {
     loop {
         {
@@ -108,7 +120,7 @@ fn watch(
         // Another automatic abort or a recovery since this run started: the
         // supervisor starts a new run once it has ended.
         if !crate::gse::automatic_abort_ended(state) {
-            return Err(SafetyExit::Claimed);
+            return Err(SafetyExit::Paused);
         }
         let stage = state.local_flight_state_snapshot();
         armed.update(state);
@@ -119,12 +131,22 @@ fn watch(
         {
             return Ok((reason, sent));
         }
-        let waiting: Vec<Board> = BOARDS
+        let never_heard = {
+            let boards = state.board_status.lock().unwrap();
+            BOARDS
+                .into_iter()
+                .filter(|board| boards.get(board).is_none_or(|s| s.last_seen_ms.is_none()))
+                .collect()
+        };
+        let after_launch = BOARDS
             .into_iter()
-            .filter(|board| !armed.contains(board))
+            .filter(|board| armed.lost_after_launch(board))
             .collect();
         // Every check: the packet warning runs on each.
-        updates.send_replace(waiting);
+        updates.send_replace(Unwatched {
+            never_heard,
+            after_launch,
+        });
         #[cfg(test)]
         state
             .gse

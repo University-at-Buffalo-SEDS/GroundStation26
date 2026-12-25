@@ -149,10 +149,10 @@ The rule is: whatever a fresh start in the new mode would have.
     test. Test fire runs its control-board disconnect watch and the 10 s
     packet-silence warning. HITL idles. Each restarts fresh on a mode change.
     The board table (when each board was last heard) is not reset by a
-    switch; it carries over unchanged. A disconnect watch that starts after a
-    switch therefore watches only the boards heard in the 12 s before it
-    started, plus those the previous run heard at its last check. A board silent for longer gives a warning and no abort until it
-    is heard again. After an automatic disconnect abort the watch stops, and
+    switch; it carries over unchanged. Before a launch, a disconnect watch
+    that starts after a switch therefore watches every board heard since the
+    station started, however long ago; a board lost after a launch stays
+    warning-only across the switch until it is heard again. After an automatic disconnect abort the watch stops, and
     it starts again when that abort has ended: see
     [the disconnect watch](../gse-pressure-and-liveness.md#disconnect-watch).
   - The sequence task runs the HITL loop or the automatic loop.

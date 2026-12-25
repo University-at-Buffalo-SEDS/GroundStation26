@@ -1,9 +1,10 @@
 //! The lost-board watch with the station's own supervisor: the Valve Board
 //! in Normal (to-do 216), Test Fire's watch of AB, VB and the Gateway before
 //! the Fire commitment (212), the watch running again after an automatic
-//! abort has ended (167), no abort for a lost client (msg439), and which
-//! boards a run arms (`armed`): only those heard within 12 s of its start,
-//! and while aborts are closed only those still heard.
+//! abort has ended (167), no abort for a lost client (msg439), and the
+//! pre-launch / post-launch rule (`armed`): before a launch every board heard
+//! since the station started can be lost; one that goes down from the Launch
+//! press on only warns until it is heard again.
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -242,9 +243,27 @@ async fn test_fire_waits_12_s_needs_contact_and_stops_at_launch() {
     scene.end().await;
 }
 
-/// After an automatic abort has been cleared the watch runs again: a board
-/// heard again and then lost aborts again. A board silent since before the
-/// restart is not lost until it has been heard (as after a station start).
+/// Clear GSE abort as the operator does, retrying while the ABORT's delivery
+/// still holds the clear (at most 5 s); the station is back in Idle.
+async fn clear_gse_abort(scene: &Scene, fresh: &[Board], before: usize) {
+    let start = std::time::Instant::now();
+    loop {
+        match crate::gse::clear_ground_abort_for_test(&scene.state) {
+            Ok(()) => break,
+            Err(why) if start.elapsed() < Duration::from_secs(8) => {
+                eprintln!("Clear GSE abort refused for now: {why}");
+                scene.aborts_within(250, fresh, before).await;
+            }
+            Err(why) => panic!("Clear GSE abort: {why}"),
+        }
+    }
+    scene.state.set_local_flight_state(FlightState::Idle);
+}
+
+/// After this watch's own automatic abort has been cleared it runs again: a
+/// board heard again and then lost aborts again. A board silent at the
+/// restart is not lost until it has been heard, so the clear does not repeat
+/// the abort at once (to-do 167).
 async fn watch_restarts(lost: Board) {
     let scene = start_scene(FlightState::Idle).await;
     heard(&scene.state, lost, 13_000);
@@ -258,20 +277,7 @@ async fn watch_restarts(lost: Board) {
     // and the Gateway silent since before the clear.
     heard(&scene.state, Board::GatewayBoard, 30_000);
     let fresh = others(&[lost, Board::GatewayBoard]);
-    // The operator retries while the ABORT's delivery still holds the clear
-    // (at most 5 s).
-    let start = std::time::Instant::now();
-    loop {
-        match crate::gse::clear_ground_abort_for_test(&scene.state) {
-            Ok(()) => break,
-            Err(why) if start.elapsed() < Duration::from_secs(8) => {
-                eprintln!("Clear GSE abort refused for now: {why}");
-                scene.aborts_within(250, &fresh, first).await;
-            }
-            Err(why) => panic!("Clear GSE abort: {why}"),
-        }
-    }
-    scene.state.set_local_flight_state(FlightState::Idle);
+    clear_gse_abort(&scene, &fresh, first).await;
     assert!(
         !scene.aborts_within(2_000, &fresh, first).await,
         "a board silent since before the restart only warns"
@@ -333,13 +339,13 @@ async fn a_lost_client_never_aborts() {
     assert!(!aborted, "a client or the station itself is no lost board");
 }
 
-/// Review SHOULD 1: switching into Test Fire while a control board has been
-/// gone for longer than 12 s gives no abort; the board only warns until it is
-/// heard. Heard again and then silent for 13 s, it aborts.
+/// Round 4 (a): a board heard earlier and silent for longer than 12 s when the
+/// station switches into Test Fire is lost: the switch aborts for it (before
+/// a launch every board heard since the station started counts).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_into_test_fire_arms_only_boards_heard_lately() {
+async fn a_switch_into_test_fire_aborts_for_a_board_lost_earlier() {
     crate::mode_suite!(Testing);
-    if in_own_process("switching_into_test_fire_arms_only_boards_heard_lately") {
+    if in_own_process("a_switch_into_test_fire_aborts_for_a_board_lost_earlier") {
         return;
     }
     // Testing only warns for the Valve Board; it leaves.
@@ -349,17 +355,12 @@ async fn switching_into_test_fire_arms_only_boards_heard_lately() {
     assert!(!scene.aborts_within(1_000, &fresh, 0).await);
     crate::runtime_mode::switch_to(crate::station_mode::Mode::TestFire, || Ok(()), |_| {})
         .expect("switch into Test Fire");
-    assert!(
-        !scene.aborts_within(3_000, &fresh, 0).await,
-        "a board gone before the switch only warns"
-    );
-    heard(&scene.state, Board::ValveBoard, 0);
-    scene.next_check(Board::ALL).await;
-    scene.next_check(Board::ALL).await;
-    heard(&scene.state, Board::ValveBoard, 13_000);
     let aborted = scene.aborts_within(3_000, &fresh, 0).await;
     scene.end().await;
-    assert!(aborted, "heard after the switch and then lost, it aborts");
+    assert!(
+        aborted,
+        "a board lost before the switch aborts in Test Fire"
+    );
 }
 
 /// A saved launch journal (the test station's is in memory only and cannot
@@ -375,12 +376,13 @@ fn lock_launch(state: &AppState) {
     history.inhibit_automatic_actions().unwrap();
 }
 
-/// Review LOW 7: a board that drops out while Launch is locked (the burn) is
-/// not armed when the lock is released; it must be heard again first.
+/// Round 4 (b): a board that goes down while Launch is locked (the burn) only
+/// warns, also once the lock is released after the burn. Heard again, it is
+/// watched again (before the next launch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn launch_lock_release_arms_only_boards_heard_since() {
+async fn a_board_lost_after_launch_only_warns_after_the_release() {
     crate::mode_suite!(Normal, TestFire);
-    if in_own_process("launch_lock_release_arms_only_boards_heard_since") {
+    if in_own_process("a_board_lost_after_launch_only_warns_after_the_release") {
         return;
     }
     let scene = start_scene(FlightState::Idle).await;
@@ -445,14 +447,13 @@ async fn a_refused_abort_is_dropped_when_the_board_returns() {
     assert!(!aborted, "a refused abort must not be sent later");
 }
 
-/// Review LOW 8: an open reset (also one that failed and stays open) keeps
-/// the watch off, in Test Fire without any abort before it. Once it has
-/// ended the watch runs again, with the start rule: a board silent since
-/// before only warns until it is heard.
+/// Round 4 (c): a board lost while a reset is open (also one that failed and
+/// stays open) gives no abort while it is open, and aborts once it has
+/// ended, before a launch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reset_keeps_the_watch_off_until_it_ends() {
+async fn a_board_lost_during_a_reset_aborts_once_it_ends() {
     crate::mode_suite!(Normal, TestFire);
-    if in_own_process("a_reset_keeps_the_watch_off_until_it_ends") {
+    if in_own_process("a_board_lost_during_a_reset_aborts_once_it_ends") {
         return;
     }
     let scene = start_scene(FlightState::Idle).await;
@@ -465,23 +466,55 @@ async fn a_reset_keeps_the_watch_off_until_it_ends() {
         "no abort while the reset is open"
     );
     barrier.store(0, Ordering::Release);
-    assert!(
-        !scene.aborts_within(2_000, &fresh, 0).await,
-        "a board silent since before the reset ended only warns"
-    );
-    heard(&scene.state, Board::ActuatorBoard, 0);
-    scene.next_check(Board::ALL).await;
-    scene.next_check(Board::ALL).await;
-    heard(&scene.state, Board::ActuatorBoard, 13_000);
     let aborted = scene.aborts_within(3_000, &fresh, 0).await;
     scene.end().await;
-    assert!(aborted, "the watch runs again after the reset");
+    assert!(aborted, "the board lost during the reset aborts after it");
+}
+
+/// Round 4: a board lost while another automatic abort is latched aborts
+/// once that abort has been cleared, before a launch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_board_lost_during_another_abort_aborts_once_it_is_cleared() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_board_lost_during_another_abort_aborts_once_it_is_cleared") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    let claim = crate::gse::claim_automatic_abort(&scene.state).expect("another abort");
+    drop(claim);
+    scene.state.gse.abort.settle();
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let fresh = others(&[Board::ActuatorBoard]);
+    assert!(!scene.aborts_within(2_000, &fresh, 0).await, "latched");
+    let before = scene.aborts.load(Ordering::SeqCst);
+    clear_gse_abort(&scene, &fresh, before).await;
+    let aborted = scene.aborts_within(4_000, &fresh, before).await;
+    scene.end().await;
+    assert!(
+        aborted,
+        "the board lost during the other abort aborts after it"
+    );
+}
+
+/// Round 4 (d): a board never heard since the station started is not lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_board_never_heard_is_not_lost() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_board_never_heard_is_not_lost") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    never_heard(&scene.state, Board::ActuatorBoard);
+    let aborted = scene
+        .aborts_within(3_000, &others(&[Board::ActuatorBoard]), 0)
+        .await;
+    scene.end().await;
+    assert!(!aborted, "a board never heard is not lost");
 }
 
 /// Review round 3 SHOULD A: the run before a mode switch notices it only at
-/// its next check and stops there without deciding. A board heard at its last
-/// check and silent for 11.8 s at the switch reaches the new run past 12 s; it
-/// stays armed and its loss aborts, as it would have without the switch.
+/// its next check and stops there without deciding. A board silent for 11.8 s
+/// at the switch reaches the new run past 12 s; its loss still aborts.
 async fn a_switch_keeps_a_board_heard_at_the_last_check(target: crate::station_mode::Mode) {
     let scene = start_scene(FlightState::Idle).await;
     scene.next_check(Board::ALL).await;
@@ -517,10 +550,10 @@ async fn a_switch_from_test_fire_keeps_a_board_heard_at_the_last_check() {
     a_switch_keeps_a_board_heard_at_the_last_check(crate::station_mode::Mode::Testing).await;
 }
 
-fn names_not_watched(state: &AppState, board: Board) -> bool {
+fn names_offline_after_launch(state: &AppState, board: Board) -> bool {
     state.notifications_snapshot().iter().any(|note| {
         note.message
-            .starts_with("Automatic abort is off until heard:")
+            .starts_with("Board offline after launch: automatic abort off, warning only:")
             && note.message.contains(board.as_str())
     })
 }
@@ -528,43 +561,51 @@ fn names_not_watched(state: &AppState, board: Board) -> bool {
 async fn notice_within(scene: &Scene, ms: u64, fresh: &[Board], board: Board, shown: bool) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_millis(ms) {
-        if names_not_watched(&scene.state, board) == shown {
+        if names_offline_after_launch(&scene.state, board) == shown {
             return true;
         }
         scene.aborts_within(50, fresh, 0).await;
     }
-    names_not_watched(&scene.state, board) == shown
+    names_offline_after_launch(&scene.state, board) == shown
 }
 
-/// Review round 3 SHOULD B: a board whose automatic abort is off (not heard
-/// since the run started) is named in a persistent notice, in Normal as in
-/// Test Fire, until it is heard; then the notice goes.
+/// A board that went down after a launch is named in a persistent notice
+/// (its automatic abort is off, warning only), while Launch is locked and
+/// after the release, until it is heard again; then the notice goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_boards_without_an_automatic_abort_are_named() {
+async fn a_board_lost_after_launch_is_named() {
     crate::mode_suite!(Normal, TestFire);
-    if in_own_process("the_boards_without_an_automatic_abort_are_named") {
+    if in_own_process("a_board_lost_after_launch_is_named") {
         return;
     }
     let scene = start_scene(FlightState::Idle).await;
     let fresh = others(&[Board::ActuatorBoard]);
     assert!(notice_within(&scene, 1_000, Board::ALL, Board::ActuatorBoard, false).await);
-    // Lost while a reset is open: not armed afterwards.
-    let barrier = &scene.state.operator_admission_barrier;
-    barrier.store(77, Ordering::Release);
+    lock_launch(&scene.state);
     heard(&scene.state, Board::ActuatorBoard, 13_000);
-    scene.aborts_within(1_500, &fresh, 0).await;
-    barrier.store(0, Ordering::Release);
     assert!(
         notice_within(&scene, 3_000, &fresh, Board::ActuatorBoard, true).await,
-        "the board without an automatic abort is named"
+        "named while Launch is locked"
     );
-    assert!(!names_not_watched(&scene.state, Board::ValveBoard));
-    heard(&scene.state, Board::ActuatorBoard, 0);
+    assert!(!names_offline_after_launch(&scene.state, Board::ValveBoard));
+    scene
+        .state
+        .launch_history
+        .lock()
+        .unwrap()
+        .release_launch_lock()
+        .unwrap();
+    scene.aborts_within(1_000, &fresh, 0).await;
     assert!(
-        notice_within(&scene, 3_000, Board::ALL, Board::ActuatorBoard, false).await,
-        "heard again, it is armed and no longer named"
+        names_offline_after_launch(&scene.state, Board::ActuatorBoard),
+        "still named after the release"
     );
+    heard(&scene.state, Board::ActuatorBoard, 0);
+    let gone = notice_within(&scene, 3_000, Board::ALL, Board::ActuatorBoard, false).await;
+    let aborts = scene.aborts.load(Ordering::SeqCst);
     scene.end().await;
+    assert!(gone, "heard again, it is no longer named");
+    assert_eq!(aborts, 0);
 }
 
 /// Review round 3 LOW: with every board heard the check does not read the

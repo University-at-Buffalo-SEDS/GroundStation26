@@ -121,33 +121,38 @@ heartbeat that goes away never causes an automatic abort (Rylan, msg439: "one
 app going down should not abort the entire rocket"). The station's own
 "Ground Station" entry is not watched either.
 
-In every mode with a watch the station keeps a notice up naming the boards
-whose automatic abort is off right now because they have not been heard
-since the watch started ("Automatic abort is off until heard: …"; see the
-next section). Losing one of those boards only warns. The notice goes once
-they are heard. Test Fire also warns after 10 s without any telemetry. Both
-are display only.
+Test Fire names the control boards it has not heard yet ("Disconnects are
+not watched until heard: …"), and warns after 10 s without any telemetry.
+Both are display only.
 
-### Which boards a watch can lose
+### Abort only before a launch
 
-The same rule holds in every mode with a watch:
+Rylan, 2026-12-24: "after launch and during recovery a board going down
+should only warn not abort, abort should only happen pre-launch". The same
+rule holds in every mode with a watch:
 
-- Each start of the watch watches only the boards heard in the 12 s before it.
-  A start is the station start, a mode switch, and the restart after an
-  automatic abort or a reset. The board table carries over a mode switch, so
-  a board that has been silent for longer gives the "No messages from" warning
-  and no abort. Once it has been heard, losing it again aborts.
-- After a mode switch the new run also watches the boards the run before
-  heard at its last check. The old run notices the switch only at its next
-  check (up to 0.5 s later) and stops without deciding; without this, a board
-  silent for 11.7 s at the switch would reach the new run past 12 s and not
-  be watched.
-- While no automatic abort can be claimed, a board that is not heard stops
-  being watched. That is while another abort is latched, a reset is open,
-  Launch is admitted or locked, Fire is committed, or the station is in a
-  launch or flight state. When aborts can be claimed again, for example when
-  the launch lock is released after an attempt, a board that dropped out in
-  the meantime (during the burn) must be heard first.
+- **Before a launch** every board the station has heard since it started can
+  be lost, however long ago it was last heard. That includes a mode switch
+  (also one into Test Fire with a board silent for longer than 12 s), the end
+  of a reset, and the clearing of another automatic abort: a board lost while
+  the reset was open or the other abort was latched aborts once aborts can be
+  claimed again. A board never heard since the station started is not
+  watched.
+- **From the Launch press on** a board that goes down only warns; the station
+  never aborts for it. "From the Launch press on" means: Fire is committed,
+  Launch is locked by the attempt (the launch journal), or the station is in
+  a launch, flight, landed or recovery state
+  (`gse::launch_happened`).
+- **When the station is before a launch again:** when Launch is unlocked by
+  the station's own existing release. That is the launch-lock release ("Launch
+  unlocked: every board on the network reads back healthy in Startup or
+  Idle"), which Reset all boards also reaches, or the undo of a Launch that
+  reached no board ("Launch is available again"). No new marker was added.
+- A board that went down after a launch stays warning-only after the release
+  too, until it is heard again, so the release never brings a surprise abort.
+  The station keeps a notice up naming these boards ("Board offline after
+  launch: automatic abort off, warning only: …"). The set is kept by the
+  supervisor across runs and mode switches.
 
 The automated tests for this run in Normal, Testing and Test Fire
 (`backend/src/safety_task/lost_board_tests.rs`). In the HITL and integrated
@@ -159,14 +164,10 @@ same task as Testing.
 After the watch has aborted for a lost board it stops, so one abort is never
 sent twice. It starts again when Reset all boards has completed or Clear GSE
 abort has succeeded. A reset that failed or has not finished keeps it off.
-The restart follows the rule above (to-do 167).
-
-Abort from another source or a reset that the watch did not cause: Test Fire's
-watch stops and starts again when it has ended. Normal, Testing and the
-integrated ground test keep their run going, but no claim is possible
-meanwhile, and the rule above stops watching every board that is not heard.
-So both behave the same: after the abort or reset, only boards heard since
-(or within the 12 s before its end) can be lost.
+The run that starts again watches only the boards heard after it started
+(as before the phase rule), so clearing the abort does not repeat it at once
+(to-do 167). This is the one start that does not take every board heard since
+the station started.
 
 ### A board disconnect and an error report in the same cycle
 

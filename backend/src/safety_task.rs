@@ -365,9 +365,11 @@ fn mode_watches_boards(mode: crate::station_mode::Mode) -> bool {
 /// Why one run of the safety loop ended.
 enum SafetyExit {
     Shutdown,
-    /// An automatic abort was claimed and dispatched, or another automatic
-    /// abort or a recovery is open.
+    /// This watch claimed and dispatched an automatic abort.
     Claimed,
+    /// Test Fire: another automatic abort or a reset is open; the watch starts
+    /// again once it has ended.
+    Paused,
     /// The station mode changed; the run's local state belongs to the old mode.
     ModeChanged,
 }
@@ -380,20 +382,18 @@ enum SafetyExit {
 /// After a claimed abort the run ends and nothing is watched, so nothing aborts
 /// twice. Once that abort has ended ([`crate::gse::automatic_abort_ended`]:
 /// Clear GSE abort succeeded or Reset all boards finished) a fresh run starts
-/// (to-do 167). Every run arms only the boards heard within 12 s of its start,
-/// plus after a mode switch those the run before heard at its last check
-/// ([`armed`]); the board table is kept across runs and mode switches.
+/// (to-do 167), which waits for the boards silent at its start to be heard.
+/// Which boards a run may lose: [`armed`] (before a launch, every board heard
+/// since the station started; from the Launch press on, none that goes down).
 pub async fn safety_supervisor(
     state: Arc<AppState>,
     router: Arc<Router>,
     mut shutdown_rx: broadcast::Receiver<()>,
 ) {
     let mut modes = crate::runtime_mode::subscribe();
-    // The mode in which a run of this task last aborted.
-    let mut aborted_in = None;
-    let handover = armed::Handover::default();
-    // The last run ended at a mode switch.
-    let mut after_switch = false;
+    // This task's own abort has not been followed by a run yet.
+    let mut own_abort = false;
+    let lost_after_launch = armed::LostAfterLaunch::default();
     loop {
         // The admission waits out a mode switch, which replaces the claim.
         let (token, open) = {
@@ -404,25 +404,18 @@ pub async fn safety_supervisor(
         modes.borrow_and_update();
         let watched = mode_watches_boards(token.mode);
         if watched && !(open && token.mode == crate::station_mode::Mode::TestFire) {
-            let after_abort = open || aborted_in == Some(token);
             let start = Start {
-                after_abort,
-                after_switch: std::mem::take(&mut after_switch),
-                handover: &handover,
+                after_own_abort: std::mem::take(&mut own_abort),
+                lost_after_launch: &lost_after_launch,
             };
             match run_watch(&state, &router, &mut shutdown_rx, token, start).await {
                 SafetyExit::Shutdown => return,
-                SafetyExit::ModeChanged => {
-                    after_switch = true;
-                    continue;
-                }
-                SafetyExit::Claimed => aborted_in = Some(token),
+                SafetyExit::ModeChanged => continue,
+                SafetyExit::Claimed => own_abort = true,
+                SafetyExit::Paused => {}
             }
-        } else if watched {
-            // Test Fire has only the watch: it waits for the open abort.
-            aborted_in = Some(token);
         }
-        after_switch = false;
+        // Test Fire has only the watch: it waits for an open abort or reset.
         if token != crate::runtime_mode::token() {
             continue;
         }
@@ -461,20 +454,17 @@ pub async fn safety_task(
         return;
     }
     let start = Start {
-        after_abort: false,
-        after_switch: false,
-        handover: &armed::Handover::default(),
+        after_own_abort: false,
+        lost_after_launch: &armed::LostAfterLaunch::default(),
     };
     let _ = run_watch(&state, &router, &mut shutdown_rx, token, start).await;
 }
 
-/// How a run starts. `after_abort`: it follows an automatic abort, or starts
-/// (a mode change) while one lasts. `after_switch`: the run before ended at a
-/// mode switch, and `handover` holds what it heard at its last check.
+/// How a run starts. `after_own_abort`: this task's own automatic abort came
+/// before it. `lost_after_launch`: the supervisor's set ([`armed`]).
 struct Start<'a> {
-    after_abort: bool,
-    after_switch: bool,
-    handover: &'a armed::Handover,
+    after_own_abort: bool,
+    lost_after_launch: &'a armed::LostAfterLaunch,
 }
 
 async fn run_watch(
@@ -485,15 +475,7 @@ async fn run_watch(
     start: Start<'_>,
 ) -> SafetyExit {
     if token.mode == crate::station_mode::Mode::TestFire {
-        test_fire::run(
-            state,
-            router,
-            shutdown,
-            token,
-            start.handover,
-            start.after_switch,
-        )
-        .await
+        test_fire::run(state, router, shutdown, token, start).await
     } else {
         safety_loop(state, router, shutdown, token, start).await
     }
@@ -508,7 +490,7 @@ enum Finding {
         evidence: Vec<crate::alert_condition_producers::Evidence>,
         warnings: Vec<(String, crate::alert_conditions::Key)>,
         log_only: Vec<String>,
-        /// Boards whose loss would abort now if they were armed, but are not.
+        /// Boards that went down after a launch and are not heard since.
         not_watched: Vec<Board>,
     },
     /// The same cycle's packets.
@@ -583,14 +565,14 @@ async fn safety_loop(
     let stop = WatchStop::new();
     // After an abort nothing from before this run counts: a board silent
     // since before it is warned about again.
-    if start.after_abort {
+    if start.after_own_abort {
         state.safety_tap.lock().unwrap().take();
         for status in state.board_status.lock().unwrap().values_mut() {
             status.warned = false;
         }
     }
-    let armed = armed::Armed::at_start(state, start.handover, start.after_switch);
-    let mut notice = armed::NotWatched::new(state);
+    let armed = armed::Armed::at_start(state, start.lost_after_launch, start.after_own_abort);
+    let mut notice = armed::Notice::after_launch(state);
     let watch = {
         let (state, router, required, stop, behind) = (
             state.clone(),
@@ -975,11 +957,11 @@ fn abort_watch(
                     && !crate::runtime_mode::is_hitl()
                     && !suppress_disconnect_warnings
                     && (on_ground || !is_ground_board);
-                if liveness_abort_allowed_in_state(current_state)
-                    && abort_eligible
-                    && !in_flight_ignored_board
+                // Named in any stage: before a launch it is still off.
+                if (*board != Board::ValveBoard || token.mode == crate::station_mode::Mode::Normal)
+                    && !crate::runtime_mode::is_hitl()
                     && !is_av_bay_board(*board)
-                    && !armed.contains(board)
+                    && armed.lost_after_launch(board)
                 {
                     not_watched.push(*board);
                 }
