@@ -474,16 +474,15 @@ async fn an_abort_the_valve_board_missed_at_t_minus_1_ends_at_its_pilot_report()
     assert!(!pending(&gs, id), "queued Aborted FLIGHT_STATE dropped");
 }
 
-/// Rule (a), the FC's side: outside HITL an FC flight phase after this
-/// attempt's Launch counts while the station reads Aborted.
+/// Rule (a) while Aborted: only the VB's PILOT-open report counts. An FC
+/// that missed the ABORT can report flight while PILOT stayed shut (a
+/// replay, a simulation), so its phase is no evidence then.
 #[tokio::test]
-async fn an_fc_in_flight_counts_while_the_station_reads_aborted() {
-    const NAME: &str =
-        "abort_after_pilot::tests::an_fc_in_flight_counts_while_the_station_reads_aborted";
+async fn while_aborted_only_the_valve_board_report_counts() {
+    const NAME: &str = "abort_after_pilot::tests::while_aborted_only_the_valve_board_report_counts";
     if !in_child(NAME) {
         return;
     }
-    // Outside HITL (HITL needs a phase transition after the lock).
     let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
     use crate::types::FlightState;
     let state = crate::state::tests::test_app_state().await;
@@ -494,13 +493,92 @@ async fn an_fc_in_flight_counts_while_the_station_reads_aborted() {
     arm_abort(&state);
     watch(&state, &gs);
     assert!(!ended());
+    fc_reports(&state, FlightState::Launch);
     fc_reports(&state, FlightState::Ascent);
     watch(&state, &gs);
-    assert!(
-        ended(),
-        "the FC in flight after this Launch, station Aborted"
+    assert!(!ended(), "Aborted: the FC's flight phase is no evidence");
+    assert_eq!(
+        state.abort_resend.active_resends(),
+        Some(0),
+        "still repeating"
     );
+    valve_reports_pilot_open(&state);
+    watch(&state, &gs);
+    assert!(ended(), "Aborted: the VB's PILOT-open report is");
     assert_eq!(state.abort_resend.active_resends(), None);
+}
+
+/// Review round 4 BLOCKER: in the integrated ground test the FC's IMU and
+/// baro come from the SD replay after Launch, and the replayed liftoff comes
+/// at about Launch + 10 s whether PILOT opened or not. ABORT at T-5, the VB
+/// aborts (PILOT never opens), the FC missed it: its replayed Ascent is no
+/// evidence, in Aborted or not. Only the VB's report counts.
+#[tokio::test]
+async fn in_the_integrated_ground_test_the_replayed_fc_flight_is_not_pilot() {
+    const NAME: &str = "abort_after_pilot::tests::in_the_integrated_ground_test_the_replayed_fc_flight_is_not_pilot";
+    if !in_child(NAME) {
+        return;
+    }
+    let _mode = crate::runtime_mode::test_support::thread_mode(
+        crate::station_mode::Mode::IntegratedGroundTest,
+    );
+    assert!(crate::runtime_mode::is_igt());
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    let (gs, _id, _pump) = pending_aborted_flight_state();
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(now_ms() - 5_000);
+    // ABORT at T-5; the FC reports Launch, then the replay's Ascent at T0.
+    state.set_preexisting_flight_state_for_test(FlightState::Aborted);
+    arm_abort(&state);
+    fc_reports(&state, FlightState::Launch);
+    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(now_ms() - 10_100);
+    fc_reports(&state, FlightState::Ascent);
+    watch(&state, &gs);
+    assert!(!ended(), "the replayed Ascent is no evidence");
+    assert_eq!(
+        state.abort_resend.active_resends(),
+        Some(0),
+        "FC/RF/PB repeats go on"
+    );
+    assert!(crate::comms::abort_sticky_owed());
+    // Not Aborted either: in the IGT the FC's flight is never evidence.
+    let state = crate::state::tests::test_app_state().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    fc_reports(&state, FlightState::Launch);
+    fc_reports(&state, FlightState::Ascent);
+    watch(&state, &gs);
+    assert!(!ended(), "the replayed flight is no evidence in Launch");
+    valve_reports_pilot_open(&state);
+    watch(&state, &gs);
+    assert!(ended(), "the VB's real PILOT report is");
+}
+
+/// HITL with the replay on: the FC's flight comes from the replay, so only
+/// the VB's report counts, even after a phase transition.
+#[tokio::test]
+async fn in_hitl_with_the_replay_the_fc_flight_is_not_pilot() {
+    const NAME: &str =
+        "abort_after_pilot::tests::in_hitl_with_the_replay_the_fc_flight_is_not_pilot";
+    if !in_child(NAME) {
+        return;
+    }
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    state.igt.set_hitl_replay_for_test(true);
+    let (gs, _id, _pump) = pending_aborted_flight_state();
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    fc_reports(&state, FlightState::Launch);
+    fc_reports(&state, FlightState::Ascent);
+    watch(&state, &gs);
+    assert!(!ended(), "replayed flight after a transition: no evidence");
+    valve_reports_pilot_open(&state);
+    watch(&state, &gs);
+    assert!(ended(), "the VB's report counts");
 }
 
 /// Review round 2 (HITL): a bench FC already in Ascent when the Launch is
@@ -532,7 +610,9 @@ async fn in_hitl_a_bench_fc_already_in_ascent_is_not_pilot() {
     fc_reports(&state, FlightState::Coast);
     watch(&state, &gs);
     assert!(!ended(), "still no transition");
-    // Out of flight after the lock, then in flight: a transition.
+    // Out of flight after the lock, then in flight: a transition (the
+    // station not Aborted: an FC phase never counts then).
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
     fc_reports(&state, FlightState::Launch);
     fc_reports(&state, FlightState::Ascent);
     watch(&state, &gs);
@@ -752,6 +832,14 @@ async fn a_busy_read_keeps_the_previous_answer() {
     use crate::types::FlightState;
     let state = crate::state::tests::test_app_state().await;
     let (gs, _id, _pump) = pending_aborted_flight_state();
+    {
+        let _busy = state.launch_history.lock().unwrap();
+        assert_eq!(
+            watch(&state, &gs),
+            Some(false),
+            "before Launch: not open, without waiting for the journal"
+        );
+    }
     state.set_preexisting_flight_state_for_test(FlightState::Launch);
     admit_launch(&state, &gs);
     *state.launch_clock.lock().unwrap() = LaunchClockMsg {

@@ -62,11 +62,17 @@ PILOT counts as open only on evidence (`backend/src/abort_after_pilot.rs`):
 * the Valve Board's PILOT-open report, or
 * the flight computer reporting a flight phase (Ascent to Reefing, InFlight),
 
-received in any station state after Launch (Launch, flight, Aborted, Landed,
-Recovery), after a Launch this station process admitted. Aborted counts: an
-ABORT pressed at T-1 that the VB did not get in time does not keep PILOT
-shut, and once the VB reports PILOT open the repeats stop, so they cannot
-keep the FC from firing the parachutes. Until such evidence arrives an
+received in a station state after Launch (Launch, flight, Landed,
+Recovery), after a Launch this station process admitted. While the station
+reads Aborted only the VB's report counts: an ABORT pressed at T-1 that the
+VB did not get in time does not keep PILOT shut, and once the VB reports
+PILOT open the repeats stop, so they cannot keep the FC from firing the
+parachutes. An FC that missed the ABORT can report flight while PILOT stayed
+shut, so its phase is no evidence while Aborted. The FC's phase is never
+evidence when its flight comes from a replay: the integrated ground test,
+HITL with the replay on, or an FC reporting it replays (the replayed
+liftoff comes at about Launch + 10 s whether PILOT opened or not); there
+only the VB's report counts. Until such evidence arrives an
 Abort keeps every repeat. In HITL an FC flight phase counts only after the
 FC was seen out of flight after the Launch lock (a bench FC can sit in
 Ascent); the VB's report counts as it is. A repeated report keeps the first

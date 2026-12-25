@@ -13,13 +13,18 @@
 //! in a station state after Launch (Launch, flight, Aborted, Landed,
 //! Recovery), after a Launch this process admitted (an attempt restored from
 //! the launch journal after a restart does not count, and RAM evidence is
-//! never carried across a restart). Aborted counts: an ABORT at T-1 the VB
-//! did not get in time does not keep PILOT shut, and its PILOT-open report
-//! stops the repeats that would keep the FC from firing the parachutes.
-//! Until evidence arrives an Abort keeps every repeat. An FC reporting
-//! flight with no admitted Launch does not count; in HITL an FC flight phase
-//! counts only after the FC was seen out of flight after the Launch lock (a
-//! bench FC can sit in Ascent). A repeated report keeps the first one's
+//! never carried across a restart). While Aborted only the VB's report
+//! counts: an ABORT at T-1 the VB did not get in time does not keep PILOT
+//! shut, and its PILOT-open report stops the repeats that would keep the FC
+//! from firing the parachutes; an FC that missed the ABORT can report flight
+//! while PILOT stayed shut, so its phase never counts then. Until evidence
+//! arrives an Abort keeps every repeat. The FC's phase never counts when its
+//! flight comes from a replay (the integrated ground test, HITL with the
+//! replay on, an FC reporting it replays: the replayed liftoff comes at about
+//! Launch + 10 s whether PILOT opened or not). An FC reporting flight with
+//! no admitted Launch does not count; in HITL an FC flight phase counts only
+//! after the FC was seen out of flight after the Launch lock (a bench FC can
+//! sit in Ascent). A repeated report keeps the first one's
 //! time. A listening RRLS admits no Launch: its attempt starts when this
 //! process saw the station's state leave before-Launch.
 //!
@@ -120,6 +125,13 @@ pub(crate) struct PilotWatch {
     inner: Mutex<Inner>,
 }
 
+/// The FC's flight data comes from a replay (the integrated ground test, or
+/// HITL with the replay on, or an FC reporting it replays): its flight phase
+/// says nothing about PILOT, so only the VB's report counts.
+fn fc_flight_replayed(state: &AppState) -> bool {
+    crate::igt::igt_active(state) || state.igt.simulated()
+}
+
 /// Station states that end an attempt: the stand or vehicle is back before
 /// Launch.
 fn before_launch(phase: FlightState) -> bool {
@@ -156,6 +168,24 @@ impl PilotWatch {
             inner.entered_launch = Some(now);
         }
         inner.last_phase = Some(phase);
+        if before_launch(phase) {
+            // The attempt ended; nothing to wait for. Only a first look takes
+            // the journal's lock start, if it is free.
+            inner.seen = None;
+            if inner.baseline.is_none()
+                && let Ok(history) = state.launch_history.try_lock()
+            {
+                let locked_at = history.launch_locked_at();
+                inner.baseline = Some(if history.launch_locked() {
+                    locked_at
+                } else {
+                    locked_at
+                        .checked_sub(std::time::Duration::from_nanos(1))
+                        .unwrap_or(locked_at)
+                });
+            }
+            return Some(false);
+        }
         let Ok(history) = state.launch_history.try_lock() else {
             return None;
         };
@@ -193,9 +223,10 @@ impl PilotWatch {
             && !seen
                 .fc_ground_before
                 .is_some_and(|ground| ground >= attempt_at);
-        if before_launch(phase)
-            || !admitted_here
+        let replayed_fc = seen.evidence == Evidence::FcInFlight && fc_flight_replayed(state);
+        if !admitted_here
             || bench_fc
+            || replayed_fc
             || attempt_at > seen.at
             || seen.attempt.is_some_and(|attempt| attempt != attempt_at)
             || inner.spent_attempt == Some(attempt_at)
@@ -230,11 +261,21 @@ impl PilotWatch {
         Some(true)
     }
     /// A board report that shows PILOT open: the VB's fresh PILOT-open report
-    /// or the FC in a flight phase. Counted in any state after Launch,
-    /// Aborted included (an ABORT the VB did not get in time does not keep
-    /// PILOT shut), for an attempt this process admitted; dropped once that
-    /// attempt ends. A repeated report keeps the first one's time.
+    /// or the FC in a flight phase, for an attempt this process admitted;
+    /// dropped once that attempt ends. The VB's report counts in any state
+    /// after Launch, Aborted included (an ABORT the VB did not get in time
+    /// does not keep PILOT shut). The FC's phase never counts while the
+    /// station reads Aborted (an FC that missed the ABORT can fly replayed
+    /// or simulated data while PILOT stayed shut), nor whenever the FC's
+    /// flight comes from a replay. A repeated report keeps the first one's
+    /// time.
     pub(crate) fn note(&self, state: &AppState, evidence: Evidence) {
+        if evidence == Evidence::FcInFlight
+            && (state.local_flight_state_snapshot() == FlightState::Aborted
+                || fc_flight_replayed(state))
+        {
+            return;
+        }
         let now = Instant::now();
         let mut inner = self.inner.lock().unwrap();
         match Self::current(&mut inner, state, now) {

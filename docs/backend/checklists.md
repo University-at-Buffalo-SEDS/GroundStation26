@@ -64,7 +64,8 @@ items; simply checking a box never runs valves or changes operational qualificat
   holds it back.
 - **No ABORT repeats once PILOT has opened.** Once the Valve Board reports
   PILOT open, or the flight computer reports flight, in a Launch this station
-  admitted (also while the station reads Aborted: an ABORT the VB did not
+  admitted (while the station reads Aborted, and in the integrated ground
+  test or HITL replay, only the VB's report counts: an ABORT the VB did not
   get in time does not keep PILOT shut), the station drops its queued and
   repeated ABORT copies (the
   operator Abort re-send, the radio's ABORT copies, Aborted FLIGHT_STATE

@@ -438,6 +438,11 @@ impl Tracker {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_hitl_replay_for_test(&self, on: bool) {
+        self.inner.lock().unwrap().settings.hitl_replay = on;
+    }
+
+    #[cfg(test)]
     pub fn fc_image(&self) -> FcImage {
         self.inner.lock().unwrap().image
     }
