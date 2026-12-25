@@ -10,14 +10,18 @@
 //! - the flight computer reporting a flight phase (Ascent..Reefing, InFlight).
 //!
 //! The evidence counts only for the current Launch attempt: it must arrive
-//! while the station is in Launch or a flight phase (not Aborted: an Abort
-//! before the evidence keeps every repeat), after a Launch this process
-//! admitted (an attempt restored from the launch journal after a restart
-//! does not count, and RAM evidence is never carried across a restart). An
-//! FC reporting flight with no admitted Launch (a bench or HITL FC) does not
-//! count. A listening RRLS admits no Launch: its attempt starts when this
-//! process saw the station's state move from before Launch into Launch or
-//! flight.
+//! in a station state after Launch (Launch, flight, Aborted, Landed,
+//! Recovery), after a Launch this process admitted (an attempt restored from
+//! the launch journal after a restart does not count, and RAM evidence is
+//! never carried across a restart). Aborted counts: an ABORT at T-1 the VB
+//! did not get in time does not keep PILOT shut, and its PILOT-open report
+//! stops the repeats that would keep the FC from firing the parachutes.
+//! Until evidence arrives an Abort keeps every repeat. An FC reporting
+//! flight with no admitted Launch does not count; in HITL an FC flight phase
+//! counts only after the FC was seen out of flight after the Launch lock (a
+//! bench FC can sit in Ascent). A repeated report keeps the first one's
+//! time. A listening RRLS admits no Launch: its attempt starts when this
+//! process saw the station's state leave before-Launch.
 //!
 //! The attempt, and with it "PILOT open", ends when:
 //! - the station is back in Startup, Idle, a fill phase or Armed (a Test
@@ -26,24 +30,33 @@
 //!   Launch, a newer attempt);
 //! - the launch clock is reset to idle (Reset T-clock);
 //! - in Test Fire, the longest planned burn
-//!   (crate::daq_input_health::BURN_WINDOW_AFTER_T0_MS) after the evidence:
-//!   the stand is safed after the burn, and its Aborts repeat again.
+//!   (crate::daq_input_health::BURN_WINDOW_AFTER_T0_MS) after the first
+//!   evidence: the stand is safed after the burn, and its Aborts repeat
+//!   again (a repeated report does not reopen it).
+//!
+//! After a real flight it lasts through Landed and Recovery: a safing ABORT
+//! after landing reaches each board once and is not repeated.
 //!
 //! Nothing on the Launch path changes: this only reads the station's state,
 //! the launch journal's lock and the launch clock, and the boards' reports.
-//! Every read that would wait (a lock held across a journal write) counts as
-//! "not open": a busy disk never suppresses a repeat.
+//! Every read that would wait (a lock held across a journal write) keeps the
+//! previous answer: before PILOT that is "not open", so a busy disk never
+//! suppresses a repeat. A press whose own read was busy keeps its one
+//! delivery per board if PILOT turns out open.
 //!
 //! While PILOT is open the station:
 //! - drops the operator Abort re-send of every earlier press (rows 1 to 5 of
 //!   docs/station-command-repeats.md), the radio's queued ABORT copies and
 //!   early Aborted FLIGHT_STATE copies, a standby RRLS's repeat (rows 6 to
-//!   8), and its own pending Aborted FLIGHT_STATE write;
+//!   8), and its own pending Aborted FLIGHT_STATE write (not that of a press
+//!   made while PILOT was open: it is PB's only path to that Abort);
 //! - re-sends no Aborted FLIGHT_STATE (rows 9 and 10).
 //!
 //! An operator ABORT pressed then is still sent to every board: once, with
 //! SEDSnet's own delivery, and once more to an AV-bay board that had no route
-//! when its route appears (manual_abort_resend, post-PILOT delivery). It gets
+//! when its route appears (manual_abort_resend, post-PILOT delivery): a
+//! bounded few extra deliveries (up to about four) when RF, FC and PB return
+//! at different times. It gets
 //! no repeat burst, no gap copies and no raw radio repeat. SEDSnet refuses to
 //! complete a pending ABORT, so an ABORT sent before PILOT opened keeps
 //! SEDSnet's own retries until every owner acknowledges it or its 4.8 s
@@ -77,6 +90,10 @@ struct Seen {
     /// The launch clock has run (T- or T+) since the evidence: its return to
     /// idle is a T-clock reset.
     clock_ran: bool,
+    /// The FC's last report of a phase not in flight before this evidence:
+    /// in HITL an FC flight phase counts only after a transition seen after
+    /// the Launch lock (a bench FC can sit in Ascent).
+    fc_ground_before: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -90,18 +107,17 @@ struct Inner {
     /// its own, so that edge is its attempt's start.
     last_phase: Option<FlightState>,
     entered_launch: Option<Instant>,
+    /// When the FC last reported a phase not in flight.
+    fc_ground_at: Option<Instant>,
+    /// The attempt whose Test Fire burn window ended: its evidence is spent,
+    /// and repeated reports do not open it again.
+    spent_attempt: Option<Instant>,
 }
 
 /// Per station: the PILOT evidence of the current Launch attempt.
 #[derive(Default)]
 pub(crate) struct PilotWatch {
     inner: Mutex<Inner>,
-}
-
-/// Station states in which a Launch attempt runs: Launch and the flight
-/// phases. Not Aborted, not Landed or Recovery.
-fn attempt_running(phase: FlightState) -> bool {
-    phase == FlightState::Launch || phase.is_in_flight()
 }
 
 /// Station states that end an attempt: the stand or vehicle is back before
@@ -130,18 +146,18 @@ impl PilotWatch {
             }),
         }
     }
-    /// Drops evidence whose attempt ended. Returns whether the evidence still
-    /// stands; any busy read answers false (and keeps nothing stale).
-    fn current(inner: &mut Inner, state: &AppState, now: Instant) -> bool {
+    /// Drops evidence whose attempt ended. Some(whether the evidence still
+    /// stands), or None when a read was busy (the caller keeps what it had).
+    fn current(inner: &mut Inner, state: &AppState, now: Instant) -> Option<bool> {
         let phase = state.local_flight_state_snapshot();
         if before_launch(phase) {
             inner.entered_launch = None;
-        } else if attempt_running(phase) && inner.last_phase.is_some_and(before_launch) {
+        } else if inner.last_phase.is_some_and(before_launch) {
             inner.entered_launch = Some(now);
         }
         inner.last_phase = Some(phase);
         let Ok(history) = state.launch_history.try_lock() else {
-            return false;
+            return None;
         };
         let locked = history.launch_locked();
         let locked_at = history.launch_locked_at();
@@ -157,11 +173,11 @@ impl PilotWatch {
                 .unwrap_or(locked_at)
         });
         let Some(mut seen) = inner.seen else {
-            return false;
+            return Some(false);
         };
         // The primary admits Launch itself (its journal lock). A listening
         // RRLS admits none: its attempt starts when it saw the station's
-        // state enter Launch or flight from before Launch, in this process.
+        // state leave before-Launch, in this process.
         let (admitted_here, attempt_at) = if crate::rrls::is_rrls() {
             match inner.entered_launch {
                 Some(entered) => (true, entered),
@@ -170,18 +186,27 @@ impl PilotWatch {
         } else {
             (locked && baseline != locked_at, locked_at)
         };
+        // In HITL an FC flight phase counts only after the FC was seen out of
+        // flight after the lock: a bench FC can sit in Ascent.
+        let bench_fc = seen.evidence == Evidence::FcInFlight
+            && crate::runtime_mode::is_hitl()
+            && !seen
+                .fc_ground_before
+                .is_some_and(|ground| ground >= attempt_at);
         if before_launch(phase)
             || !admitted_here
+            || bench_fc
             || attempt_at > seen.at
             || seen.attempt.is_some_and(|attempt| attempt != attempt_at)
+            || inner.spent_attempt == Some(attempt_at)
         {
             inner.seen = None;
-            return false;
+            return Some(false);
         }
         seen.attempt = Some(attempt_at);
         let Ok(clock) = state.launch_clock.try_lock() else {
             inner.seen = Some(seen);
-            return false;
+            return None;
         };
         let idle = clock.kind == crate::telemetry_db::LaunchClockKind::Idle;
         drop(clock);
@@ -195,21 +220,30 @@ impl PilotWatch {
         );
         let burned_out =
             crate::runtime_mode::is_test_fire() && now.saturating_duration_since(seen.at) >= burn;
+        if burned_out {
+            inner.spent_attempt = Some(attempt_at);
+        }
         if reset || burned_out {
             inner.seen = None;
-            return false;
+            return Some(false);
         }
-        true
+        Some(true)
     }
-    /// A board report that shows PILOT open. Kept only while an attempt runs
-    /// (the station in Launch or flight, not Aborted) that this process
-    /// admitted; dropped in `open` once that attempt ends.
+    /// A board report that shows PILOT open: the VB's fresh PILOT-open report
+    /// or the FC in a flight phase. Counted in any state after Launch,
+    /// Aborted included (an ABORT the VB did not get in time does not keep
+    /// PILOT shut), for an attempt this process admitted; dropped once that
+    /// attempt ends. A repeated report keeps the first one's time.
     pub(crate) fn note(&self, state: &AppState, evidence: Evidence) {
         let now = Instant::now();
         let mut inner = self.inner.lock().unwrap();
-        if Self::current(&mut inner, state, now)
-            || !attempt_running(state.local_flight_state_snapshot())
-        {
+        match Self::current(&mut inner, state, now) {
+            Some(true) => return,
+            // Busy: keep any evidence as it is (its time unchanged).
+            None if inner.seen.is_some() => return,
+            _ => {}
+        }
+        if before_launch(state.local_flight_state_snapshot()) {
             return;
         }
         inner.seen = Some(Seen {
@@ -217,12 +251,22 @@ impl PilotWatch {
             evidence,
             attempt: None,
             clock_ran: false,
+            fc_ground_before: inner.fc_ground_at,
         });
         Self::current(&mut inner, state, now);
     }
-    /// Whether PILOT is open for the current attempt at `now`.
-    pub(crate) fn open(&self, state: &AppState, now: Instant) -> bool {
+    /// The FC reported a phase not in flight.
+    pub(crate) fn note_fc_ground(&self) {
+        self.inner.lock().unwrap().fc_ground_at = Some(Instant::now());
+    }
+    /// Whether PILOT is open for the current attempt at `now`; None when a
+    /// read was busy.
+    pub(crate) fn open(&self, state: &AppState, now: Instant) -> Option<bool> {
         Self::current(&mut self.inner.lock().unwrap(), state, now)
+    }
+    #[cfg(test)]
+    pub(crate) fn seen_at_for_test(&self) -> Option<Instant> {
+        self.inner.lock().unwrap().seen.map(|seen| seen.at)
     }
     /// What showed PILOT open for the current attempt, if anything.
     pub(crate) fn evidence(&self) -> Option<Evidence> {
@@ -236,6 +280,16 @@ pub(crate) fn note_evidence(state: &AppState, evidence: Evidence) {
     state.abort_resend.pilot.note(state, evidence);
 }
 
+/// One FC phase report: a flight phase is evidence, any other phase is the
+/// transition an FC flight phase needs in HITL.
+pub(crate) fn note_fc_phase(state: &AppState, phase: FlightState) {
+    if phase.is_in_flight() {
+        note_evidence(state, Evidence::FcInFlight);
+    } else {
+        state.abort_resend.pilot.note_fc_ground();
+    }
+}
+
 /// PILOT is open: no ABORT repeat and no queued ABORT copy may go.
 pub(crate) fn ended() -> bool {
     ENDED.load(Ordering::Acquire)
@@ -245,13 +299,17 @@ pub(crate) fn ended() -> bool {
 /// ABORT copy and stop every repeat of earlier presses. When the attempt
 /// ends, repeats are allowed again. Called every 100 ms by the Abort re-send
 /// service (also on an RRLS) and before each operator Abort is published.
-pub(crate) fn watch(state: &AppState, router: &Router) {
-    let open = state.abort_resend.pilot.open(state, Instant::now());
+/// A busy read keeps the previous value (false stays false before PILOT) and
+/// returns None.
+pub(crate) fn watch(state: &AppState, router: &Router) -> Option<bool> {
+    let read = state.abort_resend.pilot.open(state, Instant::now());
+    let open = read.unwrap_or_else(ended);
     match (ENDED.swap(open, Ordering::AcqRel), open) {
         (false, true) => {
             state.abort_resend.end_after_pilot();
             crate::comms::drop_abort_repeats();
-            let dropped = drop_queued_aborted_flight_state(router);
+            let dropped =
+                drop_queued_aborted_flight_state(router, state.abort_resend.kept_flight_state());
             log::warn!(
                 "PILOT is open ({:?}): ABORT repeats stopped, queued ABORT copies dropped \
                  ({dropped} pending Aborted FLIGHT_STATE write(s) completed); \
@@ -260,22 +318,24 @@ pub(crate) fn watch(state: &AppState, router: &Router) {
             );
         }
         (true, false) => {
-            log::info!(
-                "ABORT repeats are allowed again (the Launch attempt ended or a read was busy)"
-            );
+            log::info!("ABORT repeats are allowed again (the Launch attempt ended)");
         }
         _ => {}
     }
+    read
 }
 
 /// Complete the station's own pending Aborted FLIGHT_STATE write(s), so
 /// SEDSnet stops sending them. Returns how many were completed. A pending
-/// ABORT cannot be completed (SEDSnet refuses), so none is tried.
-pub(crate) fn drop_queued_aborted_flight_state(router: &Router) -> usize {
+/// ABORT cannot be completed (SEDSnet refuses), so none is tried. `keep`: the
+/// write of a press made while PILOT was open (or whose read was busy), the
+/// only path its Abort has to PB; it is never completed here.
+pub(crate) fn drop_queued_aborted_flight_state(router: &Router, keep: Option<u64>) -> usize {
     let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
     let Some(own) = router
         .own_network_variable(ty)
         .filter(|own| own.payload() == [crate::types::NetworkFlightState::Aborted as u8])
+        .filter(|own| keep != Some(own.packet_id()))
     else {
         return 0;
     };

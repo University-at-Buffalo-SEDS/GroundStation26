@@ -99,8 +99,10 @@ impl Unrecorded {
 /// and the bounded RAM intent is kept and retried without any I/O.
 fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Option<Unrecorded> {
     // Whether PILOT is open, read now (never waiting): a press after it
-    // reaches each board once and is never repeated.
-    crate::abort_after_pilot::watch(state, router);
+    // reaches each board once and is never repeated. A busy read keeps the
+    // previous answer; such a press keeps one delivery per board if PILOT
+    // turns out open.
+    let busy_read = crate::abort_after_pilot::watch(state, router).is_none();
     // Read before the publish: a route that appears in between costs at
     // most one extra ABORT, never a missing one.
     let mark = crate::manual_abort_resend::send_mark(router);
@@ -113,10 +115,18 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
             if let Some(wire) = claim.wire() {
                 let recovery =
                     crate::board_recovery::coordinator::recovery_activity(state).flatten();
-                state.abort_resend.arm(claim.epoch(), wire, recovery, mark);
+                state
+                    .abort_resend
+                    .arm_after_read(claim.epoch(), wire, recovery, mark, busy_read);
             }
         })
         .ok()??;
+    if busy_read || crate::abort_after_pilot::ended() {
+        // PB's only path to this Abort: never completed when PILOT opens.
+        state
+            .abort_resend
+            .keep_flight_state(crate::manual_abort_resend::own_aborted_flight_state(router));
+    }
     Some(Unrecorded {
         published,
         epoch: claim.epoch(),

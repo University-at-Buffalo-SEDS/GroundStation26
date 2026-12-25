@@ -117,7 +117,13 @@ fn the_pending_aborted_flight_state_is_dropped_at_pilot() {
         .unwrap_or_else(|p| p.into_inner());
     let (gs, id, pump) = pending_aborted_flight_state();
     assert!(pending(&gs, id), "RF never acknowledged it");
-    assert_eq!(drop_queued_aborted_flight_state(&gs), 1);
+    assert_eq!(
+        drop_queued_aborted_flight_state(&gs, Some(id)),
+        0,
+        "a post-PILOT press's write is kept"
+    );
+    assert!(pending(&gs, id));
+    assert_eq!(drop_queued_aborted_flight_state(&gs, None), 1);
     assert!(!pending(&gs, id), "completed: SEDSnet sends it no more");
     pump(200);
     assert!(!pending(&gs, id));
@@ -435,14 +441,114 @@ async fn an_abort_in_the_countdown_keeps_its_repeats_past_t0() {
         pending(&gs, id),
         "the Aborted FLIGHT_STATE is still delivered"
     );
-    // A late PILOT report (the Abort came first) changes nothing either.
+}
+
+/// Review round 2 BLOCKER (rule a): ABORT pressed at T-1, the VB does not
+/// get it in time and PILOT opens. Its fresh PILOT-open report counts while
+/// the station reads Aborted: the repeats stop, so they cannot keep the FC
+/// from firing the parachutes.
+#[tokio::test]
+async fn an_abort_the_valve_board_missed_at_t_minus_1_ends_at_its_pilot_report() {
+    const NAME: &str = "abort_after_pilot::tests::an_abort_the_valve_board_missed_at_t_minus_1_ends_at_its_pilot_report";
+    if !in_child(NAME) {
+        return;
+    }
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    let (gs, id, _pump) = pending_aborted_flight_state();
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(now_ms() - 9_000);
+    // ABORT at T-1.
+    state.set_preexisting_flight_state_for_test(FlightState::Aborted);
+    arm_abort(&state);
+    watch(&state, &gs);
+    assert!(!ended(), "no evidence yet: full repeats");
+    assert!(crate::comms::abort_sticky_owed());
+    // The VB never got it: PILOT opens and it reports so.
     valve_reports_pilot_open(&state);
+    watch(&state, &gs);
+    assert!(ended(), "the VB's PILOT-open report counts while Aborted");
+    assert_eq!(state.abort_resend.active_resends(), None, "re-send stopped");
+    assert!(!crate::comms::abort_sticky_owed(), "no sticky radio copies");
+    assert!(!pending(&gs, id), "queued Aborted FLIGHT_STATE dropped");
+}
+
+/// Rule (a), the FC's side: outside HITL an FC flight phase after this
+/// attempt's Launch counts while the station reads Aborted.
+#[tokio::test]
+async fn an_fc_in_flight_counts_while_the_station_reads_aborted() {
+    const NAME: &str =
+        "abort_after_pilot::tests::an_fc_in_flight_counts_while_the_station_reads_aborted";
+    if !in_child(NAME) {
+        return;
+    }
+    // Outside HITL (HITL needs a phase transition after the lock).
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    let (gs, _id, _pump) = pending_aborted_flight_state();
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    state.set_preexisting_flight_state_for_test(FlightState::Aborted);
+    arm_abort(&state);
+    watch(&state, &gs);
+    assert!(!ended());
+    fc_reports(&state, FlightState::Ascent);
+    watch(&state, &gs);
+    assert!(
+        ended(),
+        "the FC in flight after this Launch, station Aborted"
+    );
+    assert_eq!(state.abort_resend.active_resends(), None);
+}
+
+/// Review round 2 (HITL): a bench FC already in Ascent when the Launch is
+/// admitted is no evidence; an FC seen out of flight after the lock and then
+/// in flight is, and so is the VB's report.
+#[tokio::test]
+async fn in_hitl_a_bench_fc_already_in_ascent_is_not_pilot() {
+    const NAME: &str =
+        "abort_after_pilot::tests::in_hitl_a_bench_fc_already_in_ascent_is_not_pilot";
+    if !in_child(NAME) {
+        return;
+    }
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Hitl);
+    assert!(crate::runtime_mode::is_hitl());
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    let (gs, _id, _pump) = pending_aborted_flight_state();
+    watch(&state, &gs);
+    fc_reports(&state, FlightState::Ascent);
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
     fc_reports(&state, FlightState::Ascent);
     watch(&state, &gs);
     assert!(
         !ended(),
-        "an Abort before PILOT evidence keeps full repeats"
+        "the FC was in Ascent before the lock: no transition"
     );
+    state.set_preexisting_flight_state_for_test(FlightState::Aborted);
+    fc_reports(&state, FlightState::Coast);
+    watch(&state, &gs);
+    assert!(!ended(), "still no transition");
+    // Out of flight after the lock, then in flight: a transition.
+    fc_reports(&state, FlightState::Launch);
+    fc_reports(&state, FlightState::Ascent);
+    watch(&state, &gs);
+    assert!(ended(), "a transition seen after the lock");
+    // The VB's report counts in HITL without one.
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    watch(&state, &gs);
+    assert!(!ended());
+    let state = crate::state::tests::test_app_state().await;
+    watch(&state, &gs);
+    fc_reports(&state, FlightState::Ascent);
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    valve_reports_pilot_open(&state);
+    watch(&state, &gs);
+    assert!(ended(), "the VB reported PILOT open");
 }
 
 /// Review BLOCKER 2: the station's own T0 comes from its admission, also when
@@ -563,6 +669,8 @@ async fn an_fc_in_flight_without_an_admitted_launch_is_not_pilot() {
     if !in_child(NAME) {
         return;
     }
+    // Outside HITL (HITL needs a phase transition after the lock).
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
     use crate::types::FlightState;
     let state = crate::state::tests::test_app_state().await;
     let (gs, _id, _pump) = pending_aborted_flight_state();
@@ -632,11 +740,12 @@ async fn a_post_fire_safing_abort_gets_repeats() {
     assert!(crate::comms::abort_sticky_owed());
 }
 
-/// Review LOW 8: a busy read (a lock held across a journal write) counts as
-/// "not open": it never holds a stale "open" that would suppress a repeat.
+/// A busy read (a lock held across a journal write) keeps the previous
+/// answer: before PILOT that is "not open", so a busy disk never suppresses
+/// a repeat, and once open a busy read does not bring the repeats back.
 #[tokio::test]
-async fn a_busy_read_keeps_repeats_on() {
-    const NAME: &str = "abort_after_pilot::tests::a_busy_read_keeps_repeats_on";
+async fn a_busy_read_keeps_the_previous_answer() {
+    const NAME: &str = "abort_after_pilot::tests::a_busy_read_keeps_the_previous_answer";
     if !in_child(NAME) {
         return;
     }
@@ -650,66 +759,142 @@ async fn a_busy_read_keeps_repeats_on() {
         anchor_timestamp_ms: Some(now_ms() - 1_000),
         duration_ms: None,
     };
+    {
+        let _busy = state.launch_history.lock().unwrap();
+        assert_eq!(watch(&state, &gs), None, "busy");
+        assert!(!ended(), "before PILOT a busy read stays not open");
+    }
     valve_reports_pilot_open(&state);
-    watch(&state, &gs);
+    assert_eq!(watch(&state, &gs), Some(true));
     assert!(ended());
     {
         let _busy = state.launch_clock.lock().unwrap();
-        watch(&state, &gs);
-        assert!(!ended(), "launch clock busy: not open");
+        assert_eq!(watch(&state, &gs), None, "launch clock busy");
+        assert!(ended(), "a busy read keeps open");
     }
-    watch(&state, &gs);
-    assert!(ended(), "read again once free");
     {
         let _busy = state.launch_history.lock().unwrap();
-        watch(&state, &gs);
-        assert!(!ended(), "launch journal busy: not open");
+        assert_eq!(watch(&state, &gs), None, "launch journal busy");
+        assert!(ended(), "a busy read keeps open");
     }
-    watch(&state, &gs);
-    assert!(ended());
+    assert_eq!(watch(&state, &gs), Some(true));
     // Reset T-clock ends the attempt's evidence.
     *state.launch_clock.lock().unwrap() = LaunchClockMsg::idle();
     watch(&state, &gs);
     assert!(!ended(), "T-clock reset");
 }
 
+/// A press whose own PILOT read was busy is not stripped when PILOT turns
+/// out open: it keeps its one delivery per board (the routed-later
+/// follow-up) as a post-PILOT press. A pre-PILOT press with a clean read
+/// stops. The Aborted FLIGHT_STATE write of a post-PILOT press is never
+/// completed when PILOT opens: it is PB's only path to that Abort.
+#[tokio::test]
+async fn a_busy_read_press_keeps_its_one_delivery_and_its_flight_state() {
+    const NAME: &str =
+        "abort_after_pilot::tests::a_busy_read_press_keeps_its_one_delivery_and_its_flight_state";
+    if !in_child(NAME) {
+        return;
+    }
+    use crate::manual_abort_resend::{AbortResend, SendMark};
+    let wire = crate::manual_abort_intent::WirePolicy::Untimed;
+    let clean = AbortResend::default();
+    clean.arm_after_read(1, wire, None, SendMark::default(), false);
+    clean.end_after_pilot();
+    assert_eq!(clean.active_resends(), None, "a pre-PILOT press stops");
+    let busy = AbortResend::default();
+    busy.arm_after_read(2, wire, None, SendMark::default(), true);
+    busy.end_after_pilot();
+    assert_eq!(
+        busy.active_resends(),
+        Some(0),
+        "a busy-read press keeps its one delivery per board"
+    );
+    assert!(!crate::comms::abort_sticky_owed(), "with no sticky copies");
+    // The kept write survives PILOT opening.
+    use crate::types::FlightState;
+    let state = crate::state::tests::test_app_state().await;
+    let (gs, id, _pump) = pending_aborted_flight_state();
+    state.abort_resend.keep_flight_state(Some(id));
+    state.set_preexisting_flight_state_for_test(FlightState::Launch);
+    admit_launch(&state, &gs);
+    valve_reports_pilot_open(&state);
+    watch(&state, &gs);
+    assert!(ended());
+    assert!(
+        pending(&gs, id),
+        "a post-PILOT press's FLIGHT_STATE is kept"
+    );
+}
+
 /// In a test fire the evidence lasts the longest planned burn at most: the
 /// stand is safed after it, and its Aborts repeat again even if nobody moved
-/// the station's state yet. A flight keeps it until the attempt ends.
+/// the station's state yet. A repeated report neither moves the window nor
+/// reopens a spent one. A flight keeps it until the attempt ends.
 #[tokio::test]
 async fn a_test_fire_burn_ends_pilot_after_the_burn_window() {
     use crate::types::FlightState;
-    let state = crate::state::tests::test_app_state().await;
-    let (gs, _id, _pump) = pending_aborted_flight_state();
-    let watch = &state.abort_resend.pilot;
     let after_burn = std::time::Instant::now()
         + std::time::Duration::from_millis(
             crate::daq_input_health::BURN_WINDOW_AFTER_T0_MS as u64 + 1_000,
         );
-    assert!(!watch.open(&state, std::time::Instant::now()));
-    state.set_preexisting_flight_state_for_test(FlightState::Launch);
-    state
-        .launch_history
-        .lock()
-        .unwrap()
-        .inhibit_automatic_actions()
-        .unwrap();
-    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(now_ms() - 10_500);
+    let admitted = || async {
+        let state = crate::state::tests::test_app_state().await;
+        assert_eq!(
+            state
+                .abort_resend
+                .pilot
+                .open(&state, std::time::Instant::now()),
+            Some(false)
+        );
+        state.set_preexisting_flight_state_for_test(FlightState::Launch);
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
+        *state.launch_clock.lock().unwrap() =
+            crate::state::launch_countdown_clock(now_ms() - 10_500);
+        state
+    };
+    let state = admitted().await;
+    let watch = &state.abort_resend.pilot;
     {
         let _mode =
             crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::TestFire);
         watch.note(&state, Evidence::ValvePilotOpen);
-        assert!(
-            watch.open(&state, std::time::Instant::now()),
-            "during the burn"
+        let first = watch.seen_at_for_test();
+        assert_eq!(watch.open(&state, std::time::Instant::now()), Some(true));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        watch.note(&state, Evidence::ValvePilotOpen);
+        assert_eq!(
+            watch.seen_at_for_test(),
+            first,
+            "a repeat keeps the first time"
         );
-        assert!(!watch.open(&state, after_burn), "after the burn window");
+        assert_eq!(
+            watch.open(&state, after_burn),
+            Some(false),
+            "after the burn"
+        );
         assert_eq!(watch.evidence(), None, "dropped, not held");
+        watch.note(&state, Evidence::ValvePilotOpen);
+        assert_eq!(
+            watch.open(&state, std::time::Instant::now()),
+            Some(false),
+            "a repeated report does not reopen a spent burn"
+        );
     }
-    let _ = gs;
+    let state = admitted().await;
+    let watch = &state.abort_resend.pilot;
     let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
     watch.note(&state, Evidence::FcInFlight);
-    assert!(watch.open(&state, after_burn), "a flight keeps it");
+    assert_eq!(
+        watch.open(&state, after_burn),
+        Some(true),
+        "a flight keeps it"
+    );
 }
 
 /// A listening RRLS admits no Launch of its own: its attempt starts when it

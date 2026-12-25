@@ -141,6 +141,14 @@ pub(crate) fn flight_state_unacked_for_test() -> u8 {
     FLIGHT_STATE_UNACKED.load(Ordering::Acquire)
 }
 
+/// The station's own FLIGHT_STATE write, when it is Aborted.
+pub(crate) fn own_aborted_flight_state(router: &Router) -> Option<u64> {
+    router
+        .own_network_variable(crate::telemetry_schema::data_type("FLIGHT_STATE"))
+        .filter(|own| own.payload() == [crate::types::NetworkFlightState::Aborted as u8])
+        .map(|own| own.packet_id())
+}
+
 /// RF, FC and PB in `board_abort::BOARDS` order.
 const AV_BAY_MASK: u8 = 0b111;
 
@@ -193,6 +201,10 @@ struct Armed {
     post_pilot: bool,
     /// Post-PILOT only: the one follow-up send for an unrouted AV bay went.
     route_delivered: bool,
+    /// The press's own PILOT read was busy: if PILOT turns out open it
+    /// becomes a post-PILOT press (its one delivery per board kept) instead
+    /// of being stopped.
+    busy_read: bool,
 }
 
 #[derive(Default)]
@@ -202,6 +214,10 @@ pub(crate) struct AbortResend {
     suspended: Mutex<Option<Armed>>,
     /// The current Launch attempt's PILOT evidence.
     pub(crate) pilot: crate::abort_after_pilot::PilotWatch,
+    /// The Aborted FLIGHT_STATE write of the last press made while PILOT was
+    /// open (or whose read was busy): PB's only path to that Abort, never
+    /// completed when PILOT opens.
+    kept_flight_state: Mutex<Option<u64>>,
 }
 
 /// What the caller observed this pass.
@@ -385,6 +401,17 @@ impl AbortResend {
         recovery: Option<String>,
         mark: SendMark,
     ) {
+        self.arm_after_read(epoch, wire, recovery, mark, false);
+    }
+    /// `arm`, for a press whose own PILOT read was busy when `busy_read`.
+    pub(crate) fn arm_after_read(
+        &self,
+        epoch: u64,
+        wire: WirePolicy,
+        recovery: Option<String>,
+        mark: SendMark,
+        busy_read: bool,
+    ) {
         // PILOT is open: the press is still delivered once to every board,
         // and nothing repeats it.
         let post_pilot = crate::abort_after_pilot::ended();
@@ -414,6 +441,7 @@ impl AbortResend {
             injected_ms: None,
             post_pilot,
             route_delivered: false,
+            busy_read,
         });
     }
     /// A recovery is being prepared: stop re-sending at once, before the
@@ -443,14 +471,36 @@ impl AbortResend {
         FLIGHT_STATE_UNACKED.store(0, Ordering::Release);
         self.suspended.lock().unwrap().take();
         let mut armed = self.armed.lock().unwrap();
-        if armed.as_ref().is_some_and(|armed| !armed.post_pilot)
-            && let Some(armed) = armed.take()
-        {
-            log::warn!(
-                "operator Abort re-send stopped after {} re-send(s): PILOT is open",
-                armed.resends
-            );
+        match armed.as_mut() {
+            Some(press) if press.post_pilot => {}
+            // Its own read was busy: it may have been pressed after PILOT.
+            // It keeps one delivery per board, and nothing repeats it.
+            Some(press) if press.busy_read => {
+                press.post_pilot = true;
+                press.in_flight = None;
+                log::warn!("operator Abort read PILOT busy: each board gets it once, no repeats");
+            }
+            Some(_) => {
+                if let Some(press) = armed.take() {
+                    log::warn!(
+                        "operator Abort re-send stopped after {} re-send(s): PILOT is open",
+                        press.resends
+                    );
+                }
+            }
+            None => {}
         }
+    }
+    /// Keep `id` (the Aborted FLIGHT_STATE write of a press made while PILOT
+    /// was open, or whose read was busy) from being completed when PILOT
+    /// opens.
+    pub(crate) fn keep_flight_state(&self, id: Option<u64>) {
+        if id.is_some() {
+            *self.kept_flight_state.lock().unwrap() = id;
+        }
+    }
+    pub(crate) fn kept_flight_state(&self) -> Option<u64> {
+        *self.kept_flight_state.lock().unwrap()
     }
     /// The recovery that paused the re-send reset no board: resume it. A
     /// newer operator Abort armed meanwhile is kept instead. The next pass
@@ -517,6 +567,7 @@ impl AbortResend {
         }
         if armed.post_pilot {
             let sent = Self::step_post_pilot(armed, router, &seen, owed | unheard);
+            self.keep_flight_state(own_aborted_flight_state(router));
             let done = armed.unaddressed & (owed | unheard) == 0
                 && (!armed.unrouted || armed.route_delivered)
                 && !armed.flight_state_owed;

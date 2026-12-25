@@ -62,9 +62,15 @@ PILOT counts as open only on evidence (`backend/src/abort_after_pilot.rs`):
 * the Valve Board's PILOT-open report, or
 * the flight computer reporting a flight phase (Ascent to Reefing, InFlight),
 
-received while the station is in Launch or flight (not Aborted), after a
-Launch this station process admitted. An Abort before that evidence keeps
-every repeat. The station's launch clock is never evidence: an Abort does
+received in any station state after Launch (Launch, flight, Aborted, Landed,
+Recovery), after a Launch this station process admitted. Aborted counts: an
+ABORT pressed at T-1 that the VB did not get in time does not keep PILOT
+shut, and once the VB reports PILOT open the repeats stop, so they cannot
+keep the FC from firing the parachutes. Until such evidence arrives an
+Abort keeps every repeat. In HITL an FC flight phase counts only after the
+FC was seen out of flight after the Launch lock (a bench FC can sit in
+Ascent); the VB's report counts as it is. A repeated report keeps the first
+report's time. The station's launch clock is never evidence: an Abort does
 not stop it, its T0 comes from the station's own admission (also when the
 Valve Board never took Launch), and it is restored after a restart. A Launch
 lock restored from the journal is not this process's attempt, and the
@@ -79,11 +85,18 @@ It ends with the attempt:
 * the Launch lock released or replaced (Reset all boards, an undone Launch,
   a newer attempt);
 * a T-clock reset;
-* in test fire, also the longest planned burn (20 s) after the evidence: the
-  stand's safing Aborts repeat again.
+* in test fire, also the longest planned burn (20 s) after the first
+  evidence: the stand's safing Aborts repeat again, and a repeated report
+  does not reopen it.
 
 Any read that would wait (the launch journal's lock is held across disk
-writes) counts as "not open": a busy disk never suppresses a repeat. The
+writes) keeps the previous answer: before PILOT that is "not open", so a
+busy disk never suppresses a repeat, and once open a busy read does not
+bring the repeats back.
+
+After a real flight the evidence lasts through Landed and Recovery, until
+one of the ends above: a safing ABORT after landing reaches each board once
+and is not repeated. The
 station reads it every 100 ms and before each operator Abort is published;
 nothing on the Launch path changes.
 
@@ -105,7 +118,13 @@ An operator ABORT pressed while PILOT is open still reaches every board. It
 goes out with SEDSnet's own reliable delivery; an AV-bay board with no route
 of its own then is sent it once when its route appears (and a send that went
 nowhere toward the AV bay once more when the AV bay is routed), with the
-Aborted FLIGHT_STATE once after it. Nothing repeats it: no re-send on
+Aborted FLIGHT_STATE once after it. When RF, FC and PB return at different
+times this is a bounded few extra deliveries (up to about four: one per
+board that comes back with a route of its own, and one for a send that went
+nowhere toward the AV bay), never a repeat. That press's Aborted
+FLIGHT_STATE write is never completed when PILOT opens: it is PB's only
+path to the Abort. A press whose own PILOT read was busy is treated the same
+if PILOT turns out open. Nothing repeats it: no re-send on
 exhaustion, no raw radio copy, no gap or sticky copies. SEDSnet does not let
 the station cancel an ABORT it already took (`complete_reliable` refuses
 ABORT), so an ABORT sent before PILOT opened keeps SEDSnet's own retries
