@@ -23,9 +23,10 @@
 //! is away expire the same way (`expires_while_away`), silently: the router
 //! replaces each with the next copy, and their owners would otherwise fill
 //! the side's 4096-owner list in about an hour (rows 391, 426). ABORT and
-//! the Abort's FLIGHT_STATE=15 are kept, but a newer copy queued while the
-//! peer is away replaces the one held: the return writes only the newest of
-//! each.
+//! the Abort's FLIGHT_STATE=15 are kept, but a newer copy of the same kind
+//! queued while the peer is away replaces the one held: the return writes
+//! only the newest operator ABORT, the newest automatic ABORT and the newest
+//! FLIGHT_STATE=15. An automatic ABORT never replaces an operator one.
 //!
 //! Each report is one journal line; when it includes actuating commands
 //! (valve, actuator, flight), also one operator notification naming only
@@ -167,13 +168,18 @@ pub(super) fn expires_while_away(payload: &[u8]) -> bool {
     ) || ty == crate::telemetry_schema::data_type("HEARTBEAT")
 }
 
-/// An Abort's frames that a newer copy replaces while the peer is away:
-/// ABORT and the Abort's FLIGHT_STATE=15. Each is held for the return, but
-/// only the newest of each (rows 391, 426): re-sends during a long absence
-/// do not stack. Canonical frames only; the SDK sends both canonical.
+/// An Abort's frames that a newer copy of the same kind replaces while the
+/// peer is away: the operator ABORT, the automatic ABORT and the Abort's
+/// FLIGHT_STATE=15. Each is held for the return, but only the newest of each
+/// kind (rows 391, 426): re-sends during a long absence do not stack. An
+/// automatic ABORT (`SEDS_AUTO_ABORT_V1:`) never replaces an operator one:
+/// only automatic ABORTs can be retired (`abort_retirement`), and a retired
+/// copy is dropped at the return, so the operator ABORT must stay held.
+/// CRC-valid canonical frames only; the SDK sends both types canonical.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replaced {
-    Abort,
+    OperatorAbort,
+    AutomaticAbort,
     AbortState,
 }
 
@@ -181,10 +187,14 @@ fn replaced_kind(payload: &[u8]) -> Option<Replaced> {
     if sedsnet::side_peek::is_side_transport_frame(payload) {
         return None;
     }
-    if serialize::peek_frame_info_unchecked(payload)
-        .is_ok_and(|info| info.envelope.ty == crate::telemetry_schema::data_type("ABORT"))
-    {
-        return Some(Replaced::Abort);
+    let ty = serialize::peek_frame_info(payload).ok()?.envelope.ty;
+    if ty == crate::telemetry_schema::data_type("ABORT") {
+        let packet = serialize::unpack_packet(payload).ok()?;
+        return Some(if packet.payload().starts_with(b"SEDS_AUTO_ABORT_V1:") {
+            Replaced::AutomaticAbort
+        } else {
+            Replaced::OperatorAbort
+        });
     }
     crate::comms::is_abort_flight_state(payload).then_some(Replaced::AbortState)
 }
@@ -320,7 +330,8 @@ impl WireBacklog {
     /// Move every queued frame into the backlog. When `still_away()` (read
     /// after the move) says the peer is still away, the commands among the
     /// moved frames are dropped, the housekeeping frames expire, and a moved
-    /// ABORT or FLIGHT_STATE=15 replaces the one held, their owners released
+    /// ABORT or FLIGHT_STATE=15 replaces the held one of its kind (operator
+    /// ABORT, automatic ABORT, FLIGHT_STATE=15), their owners released
     /// as a retired write's are. Each frame is classified once, here.
     /// False: queue closed.
     pub(super) fn move_queue_while_away(

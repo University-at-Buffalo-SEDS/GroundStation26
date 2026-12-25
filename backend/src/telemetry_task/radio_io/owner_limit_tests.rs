@@ -106,11 +106,6 @@ fn safing() -> Vec<(&'static str, Vec<u8>)> {
         ("Nitrous close", actuator(13)),
         ("automatic Nitrous close", actuator(13 | 0x80)),
         ("AB overpressure Abort", actuator(16 | 0x80)),
-        ("ABORT in an SDT full frame", {
-            let mut template = vec![9];
-            template.extend(canonical("ABORT", 5, b"operator"));
-            crate::side_frame_test_support::side_frame(1, &template)
-        }),
     ]
 }
 
@@ -256,7 +251,7 @@ fn bad_crc(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 #[test]
-fn abort_is_known_by_its_header_and_sdt_compact_or_chunked_frames_are_limited() {
+fn abort_is_known_by_its_header_and_sdt_frames_are_limited() {
     let (activity, classifier, mut held) = full();
     // An ABORT whose payload does not decode still passes the limit.
     let abort = bad_crc(canonical("ABORT", 7, b"operator"));
@@ -279,6 +274,13 @@ fn abort_is_known_by_its_header_and_sdt_compact_or_chunked_frames_are_limited() 
             "orphan SDT chunk",
             crate::side_frame_test_support::chunk_of_len(5, 1, 3, 32),
         ),
+        // The SDK never sends ABORT in a side-transport frame; one that came
+        // that way would not be coalesced while away, so it stays limited.
+        ("ABORT in an SDT full frame", {
+            let mut template = vec![9];
+            template.extend(canonical("ABORT", 5, b"operator"));
+            crate::side_frame_test_support::side_frame(1, &template)
+        }),
     ] {
         assert!(
             matches!(
@@ -507,20 +509,33 @@ fn while_away_only_the_newest_abort_and_abort_state_are_held() {
         enqueue_to(&activity, &sender, priority, bytes);
     }
     assert!(backlog.move_queue_while_away(&mut queue, || true, None, Some(&activity), &mut drops));
-    // A later pass: the newest ABORT replaces the one already held.
+    // A later pass: the newest operator ABORT replaces the operator one held
+    // and the newest automatic ABORT the automatic one; neither kind
+    // replaces the other.
     let newest_abort = canonical("ABORT", 7, b"operator");
+    let newest_automatic = canonical("ABORT", 8, b"SEDS_AUTO_ABORT_V1:y");
     enqueue_to(&activity, &sender, 0, newest_abort.clone());
+    enqueue_to(&activity, &sender, 0, newest_automatic.clone());
     assert!(backlog.move_queue_while_away(&mut queue, || true, None, Some(&activity), &mut drops));
     assert_eq!(
         activity.owners.lock().unwrap().len(),
-        4,
+        5,
         "the replaced copies' owners are released"
     );
     let mut held: Vec<Vec<u8>> = std::iter::from_fn(|| backlog.pop().map(|(_, b)| b)).collect();
-    let mut expected = vec![opaque, other_state, newest_state, newest_abort];
+    let mut expected = vec![
+        opaque,
+        other_state,
+        newest_state,
+        newest_abort,
+        newest_automatic,
+    ];
     held.sort();
     expected.sort();
-    assert_eq!(held, expected, "only the newest ABORT and FLIGHT_STATE=15");
+    assert_eq!(
+        held, expected,
+        "only the newest operator ABORT, automatic ABORT and FLIGHT_STATE=15"
+    );
     // While the peer is there nothing is replaced.
     for stamp in [8, 9] {
         enqueue_to(
@@ -577,8 +592,9 @@ async fn the_newest_abort_and_abort_state_are_sent_once_the_umbilical_returns() 
 }
 
 /// The ceiling for safing frames past the limit is the away coalescing: a
-/// flood of ABORTs and FLIGHT_STATE=15 for the absent umbilical, far past
-/// the 4096-owner limit, is never refused and leaves one of each held.
+/// flood of operator and automatic ABORTs and FLIGHT_STATE=15 for the absent
+/// umbilical, far past the 4096-owner limit, is never refused and leaves one
+/// of each kind held.
 #[test]
 fn a_flood_of_aborts_while_away_stays_bounded() {
     let activity = TransportTxActivity::default();
@@ -588,6 +604,12 @@ fn a_flood_of_aborts_while_away_stays_bounded() {
     let mut peak = 0;
     for n in 0..3 * LIMIT as u64 {
         enqueue_to(&activity, &sender, 0, canonical("ABORT", n, b"operator"));
+        enqueue_to(
+            &activity,
+            &sender,
+            0,
+            canonical("ABORT", n, b"SEDS_AUTO_ABORT_V1:flood"),
+        );
         enqueue_to(&activity, &sender, 16, canonical("FLIGHT_STATE", n, &[15]));
         // The worker moves the queue about once a millisecond.
         if n % 64 == 63 {
@@ -599,10 +621,310 @@ fn a_flood_of_aborts_while_away_stays_bounded() {
                 Some(&activity),
                 &mut drops,
             ));
-            assert_eq!(activity.owners.lock().unwrap().len(), 2, "after pass {n}");
+            assert_eq!(activity.owners.lock().unwrap().len(), 3, "after pass {n}");
         }
     }
-    assert!(peak <= 2 + 2 * 64, "peak {peak} owners");
+    assert!(peak <= 3 + 3 * 64, "peak {peak} owners");
     let held: Vec<_> = std::iter::from_fn(|| backlog.pop()).collect();
-    assert_eq!(held.len(), 2, "one ABORT and one FLIGHT_STATE=15 held");
+    assert_eq!(
+        held.len(),
+        3,
+        "one operator ABORT, one automatic ABORT and one FLIGHT_STATE=15 held"
+    );
+}
+
+/// The station router and a Valve Board router joined over the umbilical
+/// side as main.rs adds it. While away, the real `move_queue_while_away`
+/// holds the side's frames; on the return each held frame passes the
+/// worker's retired-write check (`discard_retired_write`) and is written.
+struct Link {
+    now: Arc<std::sync::atomic::AtomicU64>,
+    gs: Arc<Router>,
+    vb: Arc<Router>,
+    gs_side: RouterSideId,
+    vb_side: RouterSideId,
+    activity: Arc<TransportTxActivity>,
+    queue: mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
+    back: Arc<Mutex<Vec<Vec<u8>>>>,
+    backlog: WireBacklog,
+    drops: super::away_drops::AwayDrops,
+    /// What the VB's handlers received: type and payload.
+    received: Arc<Mutex<Vec<(sedsnet::config::DataType, Vec<u8>)>>>,
+}
+impl Link {
+    fn new() -> Self {
+        use sedsnet::router::{EndpointHandler, RouterConfig, RouterSideOptions};
+        crate::telemetry_schema::initialize().unwrap();
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+        let clock = |n: &Arc<std::sync::atomic::AtomicU64>| {
+            let n = n.clone();
+            Box::new(move || n.load(Ordering::Relaxed))
+                as Box<dyn sedsnet::router::Clock + Send + Sync>
+        };
+        let gs = Arc::new(Router::new_with_clock(
+            RouterConfig::new([EndpointHandler::new_packet_handler(
+                crate::telemetry_schema::endpoint("GROUND_STATION"),
+                |_| Ok(()),
+            )])
+            .with_sender("GS"),
+            clock(&now),
+        ));
+        let received: Arc<Mutex<Vec<(sedsnet::config::DataType, Vec<u8>)>>> = Default::default();
+        let vb = Arc::new(Router::new_with_clock(
+            RouterConfig::new(["VALVE_BOARD", "ABORT", "FLIGHT_STATE"].map(|name| {
+                let received = received.clone();
+                EndpointHandler::new_packet_handler(
+                    crate::telemetry_schema::endpoint(name),
+                    move |p| {
+                        received
+                            .lock()
+                            .unwrap()
+                            .push((p.data_type(), p.payload().to_vec()));
+                        Ok(())
+                    },
+                )
+            }))
+            .with_sender("VB"),
+            clock(&now),
+        ));
+        let activity = Arc::new(TransportTxActivity::default());
+        let (up, queue) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
+        let opts = RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        }
+        .with_small_packet_transport(1024);
+        let gs_side = {
+            let activity = activity.clone();
+            let classifier = RecoveryFrameClassifier::default();
+            gs.add_side_packed_with_priority_and_options(
+                "umbilical_comms",
+                move |pkt, priority| {
+                    activity.try_enqueue_owned(classifier.classify(pkt), pkt.to_vec(), |owned| {
+                        up.send((priority, owned))
+                            .map_err(|_| sedsnet::TelemetryError::HandlerError("closed"))
+                    })
+                },
+                opts.clone(),
+            )
+        };
+        let back: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
+        let vb_side = {
+            let back = back.clone();
+            vb.add_side_packed_with_options(
+                "umbilical",
+                move |x| {
+                    back.lock().unwrap().push(x.to_vec());
+                    Ok(())
+                },
+                opts,
+            )
+        };
+        let mut link = Self {
+            now,
+            gs,
+            vb,
+            gs_side,
+            vb_side,
+            activity,
+            queue,
+            back,
+            backlog: WireBacklog::new(true),
+            drops: super::away_drops::AwayDrops::default(),
+            received,
+        };
+        link.gs.announce_discovery().unwrap();
+        link.vb.announce_discovery().unwrap();
+        for _ in 0..100 {
+            link.step(false);
+        }
+        link.received.lock().unwrap().clear();
+        link
+    }
+    /// One 50 ms step. Present: the held frames are written first (each
+    /// through the retired-write check), then whatever was queued; returns
+    /// what was written.
+    fn step(&mut self, away: bool) -> Vec<Vec<u8>> {
+        self.now.fetch_add(50, Ordering::Relaxed);
+        for r in [&self.gs, &self.vb] {
+            let _ = r.poll_discovery();
+            let _ = r.process_all_queues();
+        }
+        let back = std::mem::take(&mut *self.back.lock().unwrap());
+        let mut written = Vec::new();
+        if away {
+            assert!(self.backlog.move_queue_while_away(
+                &mut self.queue,
+                || true,
+                None,
+                Some(&self.activity),
+                &mut self.drops,
+            ));
+            return written;
+        }
+        let held: Vec<_> = std::iter::from_fn(|| self.backlog.pop()).collect();
+        let queued: Vec<_> = std::iter::from_fn(|| self.queue.try_recv().ok()).collect();
+        for (priority, frame) in held.into_iter().chain(queued) {
+            if discard_retired_write(None, Some(&self.activity), priority, &frame) {
+                continue;
+            }
+            let _ = self.vb.rx_packed_from_side(&frame, self.vb_side);
+            self.activity.complete_frame(&frame);
+            written.push(frame);
+        }
+        for frame in back {
+            let _ = self.gs.rx_packed_from_side(&frame, self.gs_side);
+        }
+        written
+    }
+    fn queue_flight_state_15(&self) {
+        self.gs
+            .tx_queue(
+                Packet::new(
+                    crate::telemetry_schema::data_type("FLIGHT_STATE"),
+                    &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+                    "GS",
+                    self.now.load(Ordering::Relaxed),
+                    Arc::from([15u8]),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+fn abort_payload(frame: &[u8]) -> Option<Vec<u8>> {
+    let info = serialize::peek_frame_info(frame).ok()?;
+    (info.envelope.ty == crate::telemetry_schema::data_type("ABORT"))
+        .then(|| {
+            serialize::unpack_packet(frame)
+                .ok()
+                .map(|p| p.payload().to_vec())
+        })
+        .flatten()
+}
+
+/// The review's case: with the umbilical away the operator ABORT is held,
+/// an automatic ABORT is queued after it, the automatic one is retired (the
+/// operator clears its cause), and at the return the operator ABORT is
+/// still written. An automatic ABORT used to replace the held operator one,
+/// and once retired nothing was written at all.
+#[tokio::test]
+async fn a_retired_automatic_abort_never_displaces_the_held_operator_abort() {
+    // Own process: the retirement registry is process-wide.
+    if crate::operator_queue::isolated_case(
+        module_path!(),
+        "a_retired_automatic_abort_never_displaces_the_held_operator_abort",
+    ) {
+        return;
+    }
+    let state = crate::state::tests::test_app_state().await;
+    let mut link = Link::new();
+    link.step(true);
+    crate::telemetry_task::queue_manual_abort_wire_receipted(
+        &link.gs,
+        crate::manual_abort_intent::WirePolicy::Untimed,
+    )
+    .unwrap();
+    // Until the SDK stops re-sending the operator copy (it holds it pending
+    // for under a second here): nothing queues a newer operator copy after
+    // the automatic one below.
+    let abort_type = crate::telemetry_schema::data_type("ABORT");
+    for _ in 0..25 {
+        link.step(true);
+    }
+    assert!(
+        !link
+            .gs
+            .try_has_pending_reliable_tx_type(abort_type)
+            .unwrap_or(true)
+    );
+    crate::telemetry_task::queue_automatic_abort_packet(
+        &link.gs,
+        "review case",
+        crate::abort_retirement::AbortCause::Unknown("review case".into()),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        link.step(true);
+    }
+    assert_eq!(
+        crate::abort_retirement::retire_on_operator_clear(&state, &link.gs),
+        1,
+        "the automatic ABORT is retired"
+    );
+    let written = link.step(false);
+    let aborts: Vec<Vec<u8>> = written.iter().filter_map(|f| abort_payload(f)).collect();
+    assert!(
+        aborts
+            .iter()
+            .any(|p| !p.starts_with(b"SEDS_AUTO_ABORT_V1:")),
+        "no operator ABORT written at the return: {:?}",
+        aborts
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !aborts.iter().any(|p| p.starts_with(b"SEDS_AUTO_ABORT_V1:")),
+        "the retired automatic ABORT was written"
+    );
+    assert!(
+        link.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ty, p)| *ty == crate::telemetry_schema::data_type("ABORT")
+                && !p.starts_with(b"SEDS_AUTO_ABORT_V1:")),
+        "the VB received the operator ABORT"
+    );
+}
+
+/// FLIGHT_STATE is an ordered reliable type: the copies an away umbilical
+/// replaced leave sequence numbers the receiver never sees. The FLIGHT_STATE
+/// =15 held for the return must still reach a real receiving router, after
+/// a short absence (inside the 4.8 s delivery window) and a long one.
+#[test]
+fn the_held_abort_state_reaches_the_board_after_older_copies_were_replaced() {
+    for away_steps in [60u32, 1_200] {
+        let mut link = Link::new();
+        let state_type = crate::telemetry_schema::data_type("FLIGHT_STATE");
+        for n in 0..away_steps {
+            if n % 20 == 0 && n < 100 {
+                link.queue_flight_state_15();
+            }
+            link.step(true);
+        }
+        let held = std::iter::from_fn(|| link.backlog.pop()).collect::<Vec<_>>();
+        let states = held
+            .iter()
+            .filter(|(_, f)| crate::comms::is_abort_flight_state(f))
+            .count();
+        assert_eq!(
+            states, 1,
+            "away {away_steps} steps: one FLIGHT_STATE=15 held"
+        );
+        for frame in held {
+            link.backlog.push(frame.0, frame.1, false);
+        }
+        let mut delivered = false;
+        for _ in 0..200 {
+            link.step(false);
+            if link
+                .received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(ty, p)| *ty == state_type && p == &[15])
+            {
+                delivered = true;
+                break;
+            }
+        }
+        assert!(
+            delivered,
+            "away {away_steps} steps: FLIGHT_STATE=15 never reached the VB; received {:?}",
+            link.received.lock().unwrap()
+        );
+    }
 }

@@ -83,8 +83,9 @@ and automatic overpressure commands included (the Valve Board handles
 overpressure onboard). Heartbeats, time sync and discovery announcements
 queued then expire, so a long absence cannot fill the side's 4,096-owner
 list; that limit never refuses ABORT or a safing command. ABORT and
-read-only queries are kept; a newer ABORT or Abort FLIGHT_STATE=15 queued
-while away replaces the one held. One
+read-only queries are kept; a newer ABORT (operator or automatic, each its
+own kind) or Abort FLIGHT_STATE=15 queued while away replaces the held one of
+its kind, and an automatic ABORT never replaces an operator one. One
 journal line per drop event, and an operator notification for actuating
 commands
 ([picofi-ethernet.md](../picofi-ethernet.md)). On a side that offers compact bundles the router

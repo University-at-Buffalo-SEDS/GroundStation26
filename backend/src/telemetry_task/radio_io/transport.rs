@@ -265,8 +265,9 @@ impl RecoveryFrameClassifier {
 /// Safing frames have no second ceiling past this limit; their number
 /// relies on the umbilical's away handling (`away_drops`): safing commands
 /// queued while it is away are dropped, and a newer ABORT or FLIGHT_STATE=15
-/// replaces the one held, so one of each waits for the return however often
-/// they are re-sent (`owner_limit_tests`). While the side is present its
+/// replaces the held one of its kind (operator ABORT, automatic ABORT,
+/// FLIGHT_STATE=15), so at most one of each waits for the return however
+/// often they are re-sent (`owner_limit_tests`). While the side is present its
 /// frames are written and their owners complete. `complete_frame` searches
 /// the list linearly under its lock, so the list must stay short.
 pub(crate) const OWNER_LIMIT: usize = 4096;
@@ -274,23 +275,18 @@ pub(crate) const OWNER_LIMIT: usize = 4096;
 /// `gse::abort_safe_control` (Pilot close, Vent open, Dump open, Igniter off,
 /// Nitrogen close, Nitrous close, the AB overpressure Abort), manual or
 /// automatic: never refused by the owner limit. Read from a canonical frame
-/// or an SDT full frame. ABORT is known by its header alone (its payload is
-/// not decoded, nor its CRC checked); FLIGHT_STATE and the commands need a
-/// decodable payload. Compact and chunked SDT frames are never safing: the
-/// SDK sends reliable types (ABORT, VALVE_COMMAND, ACTUATOR_COMMAND) and
-/// managed-variable writes (FLIGHT_STATE) canonical, so only best-effort
-/// traffic travels that way, and they are refused at the limit like every
-/// other frame, launch-class commands included.
+/// only. ABORT is known by its header alone (its payload is not decoded, nor
+/// its CRC checked); FLIGHT_STATE and the commands need a decodable payload.
+/// Side-transport (SDT) frames, full, compact or chunked, are never safing:
+/// the SDK sends reliable types (ABORT, VALVE_COMMAND, ACTUATOR_COMMAND) and
+/// managed-variable writes (FLIGHT_STATE) canonical, and an away umbilical
+/// coalesces only canonical ABORTs (`away_drops`), so an SDT frame is refused
+/// at the limit like every other frame, launch-class commands included.
 pub(super) fn is_safing_frame(bytes: &[u8]) -> bool {
-    let full;
-    let frame = if !sedsnet::side_peek::is_side_transport_frame(bytes) {
-        bytes
-    } else if let Some((_, canonical)) = sedsnet::side_peek::side_full_frame(bytes) {
-        full = canonical;
-        &full
-    } else {
+    if sedsnet::side_peek::is_side_transport_frame(bytes) {
         return false;
-    };
+    }
+    let frame = bytes;
     let Ok(info) = serialize::peek_frame_info_unchecked(frame) else {
         return false;
     };
