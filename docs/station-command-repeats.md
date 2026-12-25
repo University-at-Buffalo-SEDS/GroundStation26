@@ -68,11 +68,16 @@ while its core was busy):
 
 ## Findings against the rules
 
-- No repeat of an ABORT (rows 1 to 8) looks at Launch or Pilot. An operator
-  ABORT after Launch therefore keeps being repeated after Pilot is due. Row 1
-  sends its copies to every ABORT owner, including the Valve and Actuator
-  Boards. The rule says no ABORT repeats after Pilot is due. This touches the
-  Launch, so it is a question for Rylan before anything changes.
+- Resolved by gs-abort-after-pilot (to-do 774/358): rows 1 to 10 send no
+  ABORT repeat and no Aborted FLIGHT_STATE repeat once PILOT has opened
+  (`backend/src/abort_after_pilot.rs`). PILOT counts as open only on evidence
+  for this Launch attempt: the VB's PILOT-open report, or the FC in flight
+  (never while the station reads Aborted, never when the FC's flight comes
+  from a replay). An operator ABORT pressed then still reaches every board,
+  once each (rows 2 and 3 once per board, no rows 1 and 4 to 10). Nothing on
+  the Launch path changes. See `docs/abort-confirmation.md`.
+- Row 1 sends its copies to every ABORT owner, including the Valve and
+  Actuator Boards.
 - Rows 4 and 6 (sticky) send for absent boards and ignore acknowledgements.
   Rows 3, 13 and 14 poll.
 - The traffic numbers before and after (R5) are still missing.
