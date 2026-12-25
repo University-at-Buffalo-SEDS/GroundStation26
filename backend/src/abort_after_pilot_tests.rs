@@ -469,7 +469,11 @@ async fn an_abort_the_valve_board_missed_at_t_minus_1_ends_at_its_pilot_report()
     valve_reports_pilot_open(&state);
     watch(&state, &gs);
     assert!(ended(), "the VB's PILOT-open report counts while Aborted");
-    assert_eq!(state.abort_resend.active_resends(), None, "re-send stopped");
+    assert_eq!(
+        state.abort_resend.active_resends(),
+        Some(0),
+        "repeats stopped; kept only for one further send per board"
+    );
     assert!(!crate::comms::abort_sticky_owed(), "no sticky radio copies");
     assert!(!pending(&gs, id), "queued Aborted FLIGHT_STATE dropped");
 }
@@ -505,7 +509,7 @@ async fn while_aborted_only_the_valve_board_report_counts() {
     valve_reports_pilot_open(&state);
     watch(&state, &gs);
     assert!(ended(), "Aborted: the VB's PILOT-open report is");
-    assert_eq!(state.abort_resend.active_resends(), None);
+    assert!(!crate::comms::abort_sticky_owed(), "its repeats stopped");
 }
 
 /// Review round 4 BLOCKER: in the integrated ground test the FC's IMU and
@@ -726,7 +730,11 @@ async fn a_pilot_open_report_stops_the_repeats() {
     valve_reports_pilot_open(&state);
     watch(&state, &gs);
     assert!(ended(), "the VB reported PILOT open");
-    assert_eq!(state.abort_resend.active_resends(), None, "re-send stopped");
+    assert_eq!(
+        state.abort_resend.active_resends(),
+        Some(0),
+        "repeats stopped; kept only for one further send per board"
+    );
     assert!(!crate::comms::abort_sticky_owed(), "no sticky radio copies");
     assert!(!pending(&gs, id), "queued Aborted FLIGHT_STATE dropped");
     // An operator ABORT now: the station reads Aborted, PILOT stays open.
@@ -872,31 +880,30 @@ async fn a_busy_read_keeps_the_previous_answer() {
     assert!(!ended(), "T-clock reset");
 }
 
-/// A press whose own PILOT read was busy is not stripped when PILOT turns
-/// out open: it keeps its one delivery per board (the routed-later
-/// follow-up) as a post-PILOT press. A pre-PILOT press with a clean read
-/// stops. The Aborted FLIGHT_STATE write of a post-PILOT press is never
-/// completed when PILOT opens: it is PB's only path to that Abort.
+/// A press made before PILOT is not stripped when PILOT opens (Rylan:
+/// "manual abort should always get sent to all boards in any state"): its
+/// repeats stop and it keeps its one further delivery per board. An
+/// operator press's Aborted FLIGHT_STATE write is never completed when
+/// PILOT opens: it is PB's only path to that Abort.
 #[tokio::test]
-async fn a_busy_read_press_keeps_its_one_delivery_and_its_flight_state() {
-    const NAME: &str =
-        "abort_after_pilot::tests::a_busy_read_press_keeps_its_one_delivery_and_its_flight_state";
+async fn a_press_before_pilot_keeps_its_one_delivery_and_its_flight_state() {
+    const NAME: &str = "abort_after_pilot::tests::a_press_before_pilot_keeps_its_one_delivery_and_its_flight_state";
     if !in_child(NAME) {
         return;
     }
     use crate::manual_abort_resend::{AbortResend, SendMark};
     let wire = crate::manual_abort_intent::WirePolicy::Untimed;
-    let clean = AbortResend::default();
-    clean.arm_after_read(1, wire, None, SendMark::default(), false);
-    clean.end_after_pilot();
-    assert_eq!(clean.active_resends(), None, "a pre-PILOT press stops");
-    let busy = AbortResend::default();
-    busy.arm_after_read(2, wire, None, SendMark::default(), true);
-    busy.end_after_pilot();
+    let press = AbortResend::default();
+    press.arm(1, wire, None, SendMark::default());
+    assert!(
+        crate::comms::abort_sticky_owed(),
+        "before PILOT: sticky copies"
+    );
+    press.end_after_pilot();
     assert_eq!(
-        busy.active_resends(),
+        press.active_resends(),
         Some(0),
-        "a busy-read press keeps its one delivery per board"
+        "kept for its one further delivery per board"
     );
     assert!(!crate::comms::abort_sticky_owed(), "with no sticky copies");
     // The kept write survives PILOT opening.
@@ -1022,4 +1029,72 @@ async fn an_rrls_counts_pilot_from_the_launch_it_saw() {
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
     watch(&state, &gs);
     assert!(!ended(), "the attempt ended");
+}
+
+/// The integrated ground test is a ground firing like Test Fire: its PILOT
+/// evidence lasts the longest planned burn. Decided when the evidence
+/// arrived, not by the mode now.
+#[tokio::test]
+async fn an_integrated_ground_test_burn_ends_pilot_after_the_burn_window() {
+    use crate::station_mode::Mode;
+    use crate::types::FlightState;
+    let after_burn = std::time::Instant::now()
+        + std::time::Duration::from_millis(
+            crate::daq_input_health::BURN_WINDOW_AFTER_T0_MS as u64 + 1_000,
+        );
+    let admitted = || async {
+        let state = crate::state::tests::test_app_state().await;
+        let _ = state
+            .abort_resend
+            .pilot
+            .open(&state, std::time::Instant::now());
+        state.set_preexisting_flight_state_for_test(FlightState::Launch);
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
+        state
+    };
+    // Evidence in the IGT, read later in another mode: the window applies.
+    let state = admitted().await;
+    {
+        let _mode = crate::runtime_mode::test_support::thread_mode(Mode::IntegratedGroundTest);
+        state
+            .abort_resend
+            .pilot
+            .note(&state, Evidence::ValvePilotOpen);
+        assert_eq!(
+            state
+                .abort_resend
+                .pilot
+                .open(&state, std::time::Instant::now()),
+            Some(true),
+            "during the burn"
+        );
+    }
+    {
+        let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Normal);
+        assert_eq!(
+            state.abort_resend.pilot.open(&state, after_burn),
+            Some(false),
+            "after the burn window, though the mode is Normal now"
+        );
+    }
+    // Evidence in Normal, read later in the IGT: no window.
+    let state = admitted().await;
+    {
+        let _mode = crate::runtime_mode::test_support::thread_mode(Mode::Normal);
+        state
+            .abort_resend
+            .pilot
+            .note(&state, Evidence::ValvePilotOpen);
+    }
+    let _mode = crate::runtime_mode::test_support::thread_mode(Mode::IntegratedGroundTest);
+    assert_eq!(
+        state.abort_resend.pilot.open(&state, after_burn),
+        Some(true),
+        "a flight's evidence has no burn window"
+    );
 }

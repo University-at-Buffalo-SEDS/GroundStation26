@@ -225,10 +225,21 @@ fn resend_stops_on_readback_reset_or_recovery() {
         None
     );
     assert_eq!(resender.active_resends(), None);
-    // Umbilical-only owed boards never trigger a re-send.
+    // Umbilical-only owed boards never trigger an AV-bay re-send: each gets
+    // the one further send of an operator press, once, then nothing.
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
     assert_eq!(resender.step(&gs, seen(0b1111000, true, None)), None);
+    assert!(!crate::comms::abort_sticky_owed(), "no AV-bay copies");
+    let later = |dt| Observation {
+        now_ms: 100_000 + dt,
+        ..seen(0b1111000, true, None)
+    };
+    assert_eq!(
+        resender.step(&gs, later(readback_resend_ms())),
+        Some(0b1111000)
+    );
+    assert_eq!(resender.step(&gs, later(readback_resend_ms() + 100)), None);
     assert_eq!(resender.active_resends(), None);
 }
 
@@ -288,6 +299,7 @@ fn abort_across_a_radio_outage_until_pilot(
 }
 
 /// What `abort_across_a_radio_outage_counted` saw.
+#[derive(Debug)]
 struct OutageRun {
     /// When RF and GB first got an ABORT, after the press (ms).
     rf: Option<u64>,
@@ -774,18 +786,29 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
 // not trigger chutes." `Observation::pilot_due` comes from
 // crate::abort_after_pilot (the launch clock past T0).
 
-/// Row 1: the re-send of an ABORT that ran out of retries. With PILOT due
-/// from the press, the ABORT goes once and is never re-sent; with PILOT due
-/// at 7 s, the re-send at about 4.8 s still goes and the one at 9.6 s does
-/// not. Before PILOT nothing changes.
+/// Row 1: the re-send of an ABORT that ran out of retries. Once PILOT is
+/// due it stops repeating: an operator press still reaches a board whose
+/// retries ran out, with exactly one further send (review round 5 BLOCKER).
+/// With PILOT due from the press that is the only send after it; with PILOT
+/// due at 7 s, the re-send at about 4.8 s still goes, then at most the one
+/// further send. Before PILOT nothing changes.
 #[test]
 fn row1_no_abort_is_resent_once_pilot_is_due() {
-    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 20_000, false, Some(0));
-    assert_eq!(sent, 0, "PILOT due from the press: no re-send");
-    assert_eq!(latched, None, "and nothing reaches RF after its hold");
-    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 20_000, false, Some(7_000));
-    assert_eq!(sent, 1, "only the re-send before PILOT was due");
-    assert_eq!(latched, None);
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 30_000, false, Some(0));
+    assert_eq!(
+        sent, 1,
+        "PILOT due from the press: one further send, no repeats"
+    );
+    assert!(
+        latched.is_some(),
+        "and the operator ABORT reaches RF after its hold"
+    );
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 30_000, false, Some(7_000));
+    assert!(
+        (1..=2).contains(&sent),
+        "the re-send before PILOT, then at most one: {sent}"
+    );
+    assert!(latched.is_some());
     // PILOT due only after the run: exactly as before.
     let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 20_000, false, Some(30_000));
     assert!(
@@ -795,16 +818,20 @@ fn row1_no_abort_is_resent_once_pilot_is_due() {
 }
 
 /// Rows 2 and 3: the ABORT sent again to an AV-bay board that had no route
-/// when it was pressed, once the route is back. Not once PILOT is open; the
-/// umbilical still gets the press itself at once.
+/// when it was pressed, once the route is back. Once PILOT is open this is
+/// the one further send of an operator press (no repeats); the umbilical
+/// gets the press itself at once.
 #[test]
 fn rows2_3_no_abort_is_sent_to_a_returning_av_bay_once_pilot_is_due() {
     let (rf, gb) = abort_across_a_radio_outage_until_pilot(40_000, 39_500, 0, 20_000, Some(0));
     assert!(gb.is_some_and(|ms| ms < 500), "the press is sent: {gb:?}");
-    assert_eq!(rf, None, "route expired: not sent again after PILOT");
+    assert!(rf.is_some(), "route expired: sent once more after PILOT");
     let (rf, gb) = abort_across_a_radio_outage_until_pilot(40_000, 35_000, 6_000, 20_000, Some(0));
     assert!(gb.is_some_and(|ms| ms < 500), "the press is sent: {gb:?}");
-    assert_eq!(rf, None, "unheard AV bay: not sent again after PILOT");
+    assert!(
+        rf.is_some(),
+        "unheard AV bay: sent once on its return after PILOT"
+    );
     // PILOT due only after the run: the AV bay gets it, as before.
     let (rf, _) = abort_across_a_radio_outage_until_pilot(40_000, 39_500, 0, 20_000, Some(30_000));
     assert!(rf.is_some(), "before PILOT the re-send still reaches RF");
@@ -880,7 +907,7 @@ fn row4_no_raw_radio_abort_once_pilot_is_due() {
         "before PILOT: {before} raw writes"
     );
     assert_eq!(after, 0, "after PILOT: no raw radio ABORT");
-    assert_eq!(stopped, None, "the re-send stopped");
+    assert_eq!(stopped, Some(0), "no re-send in the window");
 }
 
 /// Row 5: the station's Aborted FLIGHT_STATE sent again while an AV-bay board
@@ -961,4 +988,93 @@ fn a_paused_resend_is_not_resumed_after_pilot() {
         ),
         None
     );
+}
+
+/// Steps `resender` every 100 ms from `from_ms` for `ms`, with the boards
+/// `owed_unheard(t)` gives, and returns (the most re-sends counted while
+/// armed, still armed at the end).
+fn run_once_rule(
+    resender: &AbortResend,
+    gs: &Router,
+    from_ms: u64,
+    ms: u64,
+    pilot_due: bool,
+    owed_unheard: impl Fn(u64) -> (u8, u8),
+) -> (u32, bool) {
+    let mut most = 0;
+    for t in (from_ms..from_ms + ms).step_by(100) {
+        let (owed, unheard) = owed_unheard(t - from_ms);
+        resender.step(
+            gs,
+            Observation {
+                pilot_due,
+                ..observation(t, owed, unheard)
+            },
+        );
+        most = most.max(resender.active_resends().unwrap_or(0));
+    }
+    (most, resender.active_resends().is_some())
+}
+
+const VB_BIT: u8 = 0b1_0000;
+
+/// Review round 5 BLOCKER: a manual ABORT pressed after PILOT is delivered
+/// to a board whose SEDSnet retries ran out. Press in Descent with the AV
+/// bay routed; the RF link fades for 10 s (past SEDSnet's 4.8 s), then
+/// returns: the operator ABORT reaches it, with exactly one further send.
+/// The same over 30 s with a board that never reads Aborted: one send, no
+/// repeats.
+#[test]
+fn a_press_after_pilot_reaches_a_board_whose_retries_ran_out_once() {
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 30_000, false, Some(0));
+    assert!(latched.is_some(), "the operator ABORT reaches RF");
+    assert_eq!(sent, 1, "with exactly one further send");
+    let (latched, sent) = abort_across_rf_until_pilot(true, 10_000, 30_000, true, Some(0));
+    assert!(latched.is_some());
+    assert_eq!(sent, 1, "never reads Aborted for 30 s: still one send");
+}
+
+/// Review round 5 SHOULD 1: a manual press made shortly before PILOT that
+/// had not reached a board (the AV bay unrouted at T-0.5, its radio route
+/// aged out) is not dropped when PILOT opens: its repeats stop, and the AV
+/// bay gets it once its route is back.
+#[test]
+fn a_press_just_before_pilot_still_reaches_the_av_bay_once() {
+    let run = abort_across_a_radio_outage_counted(40_000, 39_500, 0, 20_000, Some(500));
+    assert!(
+        run.gb.is_some_and(|ms| ms < 500),
+        "the press is sent: {:?}",
+        run.gb
+    );
+    assert!(run.rf.is_some(), "the AV bay gets it after PILOT: {run:?}");
+    assert!(run.max_resends <= 1, "no repeats: {run:?}");
+    assert!(!run.armed_at_end, "then nothing left: {run:?}");
+    assert!(!crate::comms::abort_sticky_owed(), "no sticky copies");
+}
+
+/// Review round 5 SHOULD 2: the ground boards (AB, VB, GW, DAQ) have only
+/// SEDSnet after a press. A ground board away past SEDSnet's 4.8 s at a
+/// manual press (post-landing safing, or before Launch) gets it once when it
+/// returns, also while the AV bay already reads Aborted; never more.
+#[test]
+fn a_ground_board_away_at_a_press_gets_it_once_when_it_returns() {
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    for pilot_due in [false, true] {
+        let resender = AbortResend::default();
+        arm_now(&resender, routed_mark());
+        // The AV bay reads Aborted; the VB is away for 10 s.
+        let (most, armed) =
+            run_once_rule(&resender, &gs, 100_000, 10_000, pilot_due, |_| (0, VB_BIT));
+        assert_eq!(most, 0, "nothing while the VB is away ({pilot_due})");
+        assert!(armed, "waiting for the VB ({pilot_due})");
+        let (most, armed) =
+            run_once_rule(&resender, &gs, 110_000, 20_000, pilot_due, |_| (VB_BIT, 0));
+        assert_eq!(most, 1, "once when it returns ({pilot_due})");
+        assert!(!armed, "never more ({pilot_due})");
+        assert!(!crate::comms::abort_sticky_owed());
+    }
 }

@@ -72,9 +72,11 @@ items; simply checking a box never runs valves or changes operational qualificat
   re-sends): the motor keeps burning once PILOT opens, and a repeated Abort
   would only stop the flight computer from firing the parachutes. The launch
   clock passing T0 is not enough: an Abort before PILOT opens keeps every
-  repeat. A fresh press after PILOT still reaches every board, once each
+  repeat. A fresh press after PILOT still reaches every board (at most one further
+  send per board that never got it)
   (see `docs/abort-confirmation.md`). The attempt ends, and repeats return,
   when the station is back before Launch (test-fire safing, Recover to Idle,
   Reset all boards), the Launch lock is released, or the T-clock is reset.
   After a flight it lasts through Landed and Recovery: a safing ABORT after
-  landing reaches each board once, with no repeats.
+  landing reaches every board, with no repeats. A ground board away at an
+  operator press gets it once when it returns, in every state.

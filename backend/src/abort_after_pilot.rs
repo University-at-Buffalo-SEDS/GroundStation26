@@ -34,7 +34,8 @@
 //! - the Launch lock is released or replaced (Reset all boards, an undone
 //!   Launch, a newer attempt);
 //! - the launch clock is reset to idle (Reset T-clock);
-//! - in Test Fire, the longest planned burn
+//! - in Test Fire and the integrated ground test (decided when the evidence
+//!   arrived, not by the mode now), the longest planned burn
 //!   (crate::daq_input_health::BURN_WINDOW_AFTER_T0_MS) after the first
 //!   evidence: the stand is safed after the burn, and its Aborts repeat
 //!   again (a repeated report does not reopen it).
@@ -46,26 +47,27 @@
 //! the launch journal's lock and the launch clock, and the boards' reports.
 //! Every read that would wait (a lock held across a journal write) keeps the
 //! previous answer: before PILOT that is "not open", so a busy disk never
-//! suppresses a repeat. A press whose own read was busy keeps its one
-//! delivery per board if PILOT turns out open.
+//! suppresses a repeat.
 //!
 //! While PILOT is open the station:
-//! - drops the operator Abort re-send of every earlier press (rows 1 to 5 of
-//!   docs/station-command-repeats.md), the radio's queued ABORT copies and
-//!   early Aborted FLIGHT_STATE copies, a standby RRLS's repeat (rows 6 to
-//!   8), and its own pending Aborted FLIGHT_STATE write (not that of a press
-//!   made while PILOT was open: it is PB's only path to that Abort);
+//! - stops the repeats of every earlier operator press (rows 1 to 5 of
+//!   docs/station-command-repeats.md), drops the radio's queued ABORT copies
+//!   and early Aborted FLIGHT_STATE copies, a standby RRLS's repeat (rows 6
+//!   to 8), and its own pending automatic Aborted FLIGHT_STATE write (never
+//!   an operator press's: it is PB's only path to that Abort);
 //! - re-sends no Aborted FLIGHT_STATE (rows 9 and 10).
 //!
-//! An operator ABORT pressed then is still sent to every board: once, with
-//! SEDSnet's own delivery, and once more to an AV-bay board that had no route
-//! when its route appears (manual_abort_resend, post-PILOT delivery): a
-//! bounded few extra deliveries (up to about four) when RF, FC and PB return
-//! at different times. It gets
-//! no repeat burst, no gap copies and no raw radio repeat. SEDSnet refuses to
-//! complete a pending ABORT, so an ABORT sent before PILOT opened keeps
-//! SEDSnet's own retries until every owner acknowledges it or its 4.8 s
-//! window ends.
+//! Rylan: "manual abort should always get sent to all boards in any state".
+//! An operator ABORT, pressed while PILOT is open or pressed before and not
+//! yet delivered when it opened, still reaches every board: SEDSnet's own
+//! delivery, then at most one more send per board that never got it
+//! (manual_abort_resend `once_per_board`: tracked by acknowledgement and
+//! Aborted readback, not by route; a board away gets it when it returns). It
+//! gets no repeat burst, no gap copies and no raw radio repeat. The ground
+//! boards get the same one further delivery for an operator press in every
+//! state. SEDSnet refuses to complete a pending ABORT, so an ABORT sent
+//! before PILOT opened keeps SEDSnet's own retries until every owner
+//! acknowledges it or its 4.8 s window ends.
 use crate::state::AppState;
 use crate::types::FlightState;
 use sedsnet::router::Router;
@@ -99,6 +101,9 @@ struct Seen {
     /// in HITL an FC flight phase counts only after a transition seen after
     /// the Launch lock (a bench FC can sit in Ascent).
     fc_ground_before: Option<Instant>,
+    /// A ground firing (Test Fire, or the integrated ground test) when the
+    /// evidence arrived: the evidence lasts the longest planned burn.
+    ground_firing: bool,
 }
 
 #[derive(Default)]
@@ -249,8 +254,7 @@ impl PilotWatch {
         let burn = std::time::Duration::from_millis(
             crate::daq_input_health::BURN_WINDOW_AFTER_T0_MS as u64,
         );
-        let burned_out =
-            crate::runtime_mode::is_test_fire() && now.saturating_duration_since(seen.at) >= burn;
+        let burned_out = seen.ground_firing && now.saturating_duration_since(seen.at) >= burn;
         if burned_out {
             inner.spent_attempt = Some(attempt_at);
         }
@@ -293,6 +297,7 @@ impl PilotWatch {
             attempt: None,
             clock_ran: false,
             fc_ground_before: inner.fc_ground_at,
+            ground_firing: crate::runtime_mode::is_test_fire() || crate::igt::igt_active(state),
         });
         Self::current(&mut inner, state, now);
     }

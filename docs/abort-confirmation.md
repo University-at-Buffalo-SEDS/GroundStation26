@@ -91,9 +91,10 @@ It ends with the attempt:
 * the Launch lock released or replaced (Reset all boards, an undone Launch,
   a newer attempt);
 * a T-clock reset;
-* in test fire, also the longest planned burn (20 s) after the first
-  evidence: the stand's safing Aborts repeat again, and a repeated report
-  does not reopen it.
+* in test fire and the integrated ground test (decided when the evidence
+  arrived, not by the mode now), also the longest planned burn (20 s) after
+  the first evidence: the stand's safing Aborts repeat again, and a repeated
+  report does not reopen it.
 
 Any read that would wait (the launch journal's lock is held across disk
 writes) keeps the previous answer: before PILOT that is "not open", so a
@@ -101,40 +102,49 @@ busy disk never suppresses a repeat, and once open a busy read does not
 bring the repeats back.
 
 After a real flight the evidence lasts through Landed and Recovery, until
-one of the ends above: a safing ABORT after landing reaches each board once
-and is not repeated. The
+one of the ends above: a safing ABORT after landing reaches every board
+(at most one further send per board) and is not repeated. The
 station reads it every 100 ms and before each operator Abort is published;
 nothing on the Launch path changes.
 
 When PILOT opens:
 
-* the operator Abort re-send of an earlier press stops for good (a recovery
-  cannot resume it): no re-sent ABORT, no ABORT written straight onto the
-  radio for a board without a route, no send to an AV-bay board that had no
-  route, and no Aborted FLIGHT_STATE re-send;
+* the repeats of an earlier operator press stop for good (a recovery cannot
+  resume them): no repeated ABORT, no ABORT written straight onto the radio,
+  no sticky copies and no Aborted FLIGHT_STATE re-send. The press itself is
+  kept for the one further delivery below, so a board it never reached (the
+  AV bay unrouted at T-0.5) still gets it once;
 * the radio drops its queued copies: the sticky ABORT gap copies, the
   FLIGHT_STATE=15 that rides them and the early FLIGHT_STATE=15 copies; a
   standby RRLS drops its repeat;
-* the station's own pending Aborted FLIGHT_STATE write is completed, so
-  SEDSnet sends it no more;
+* the station's own pending automatic Aborted FLIGHT_STATE write is
+  completed, so SEDSnet sends it no more (an operator press's write is
+  kept: it is PB's only path to that Abort);
 * no Aborted FLIGHT_STATE is sent again (the copy of a write dropped behind
   an exhausted one, the settle copy).
 
-An operator ABORT pressed while PILOT is open still reaches every board. It
-goes out with SEDSnet's own reliable delivery; an AV-bay board with no route
-of its own then is sent it once when its route appears (and a send that went
-nowhere toward the AV bay once more when the AV bay is routed), with the
-Aborted FLIGHT_STATE once after it. When RF, FC and PB return at different
-times this is a bounded few extra deliveries (up to about four: one per
-board that comes back with a route of its own, and one for a send that went
-nowhere toward the AV bay), never a repeat. That press's Aborted
-FLIGHT_STATE write is never completed when PILOT opens: it is PB's only
-path to the Abort. A press whose own PILOT read was busy is treated the same
-if PILOT turns out open. Nothing repeats it: no re-send on
-exhaustion, no raw radio copy, no gap or sticky copies. SEDSnet does not let
-the station cancel an ABORT it already took (`complete_reliable` refuses
-ABORT), so an ABORT sent before PILOT opened keeps SEDSnet's own retries
-until every owner acknowledges it or its 4.8 s window ends.
+An operator ABORT pressed while PILOT is open still reaches every board
+(Rylan: "manual abort should always get sent to all boards in any state").
+It goes out with SEDSnet's own reliable delivery. Then, per board, the
+station tracks delivery, not route (`manual_abort_resend` `once_per_board`):
+a board that acknowledged the ABORT or reads Aborted is done; a board still
+owed it once no ABORT is pending (SEDSnet's retries ran out, it was never
+named as an owner, or it was away) is sent it exactly once more: at once
+when it returns from away, otherwise one delivery span plus a readback round
+after the last send. The Aborted FLIGHT_STATE follows such a send once for
+the AV bay. That is at most one further send per board, never a repeat: no
+raw radio copy, no gap or sticky copies. A press made before PILOT that had
+not reached a board when PILOT opened is handled the same way.
+
+The ground boards (AB, VB, GW, DAQ) have only SEDSnet's delivery otherwise.
+For an operator press in every state, a ground board that did not get it
+(away past SEDSnet's 4.8 s, for example during post-landing safing) gets the
+same one further send when it returns.
+
+SEDSnet does not let the station cancel an ABORT it already took
+(`complete_reliable` refuses ABORT), so an ABORT sent before PILOT opened
+keeps SEDSnet's own retries until every owner acknowledges it or its 4.8 s
+window ends.
 
 Open for Rylan (not built): whether the flight computer should ignore ABORT
 once it is in Ascent.
