@@ -319,6 +319,44 @@ async fn test_fire_watch_runs_again_after_a_cleared_abort() {
 /// counts. Only the board table is watched; a sender that is no board (an
 /// app's network name) lands in network health, and the station's own
 /// "Ground Station" entry is no board that can be lost.
+/// Round 5 SHOULD 1: after this watch's own abort is cleared, a different
+/// board, last heard 2 s before the restart and dying at that moment, is
+/// still watched: only boards already offline at the restart are left out.
+async fn a_board_dying_at_the_clear_aborts(lost: Board) {
+    let scene = start_scene(FlightState::Idle).await;
+    heard(&scene.state, lost, 13_000);
+    assert!(
+        scene.aborts_within(3_000, &others(&[lost]), 0).await,
+        "first abort"
+    );
+    scene.state.gse.abort.settle();
+    let first = scene.aborts.load(Ordering::SeqCst);
+    let fresh = others(&[lost, Board::GatewayBoard]);
+    clear_gse_abort(&scene, &others(&[lost]), first).await;
+    heard(&scene.state, Board::GatewayBoard, 2_000);
+    let aborted = scene.aborts_within(14_000, &fresh, first).await;
+    scene.end().await;
+    assert!(aborted, "a board heard at the restart and lost then aborts");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn normal_a_board_dying_at_the_clear_aborts() {
+    crate::mode_suite!(Normal);
+    if in_own_process("normal_a_board_dying_at_the_clear_aborts") {
+        return;
+    }
+    a_board_dying_at_the_clear_aborts(Board::ValveBoard).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_fire_a_board_dying_at_the_clear_aborts() {
+    crate::mode_suite!(TestFire);
+    if in_own_process("test_fire_a_board_dying_at_the_clear_aborts") {
+        return;
+    }
+    a_board_dying_at_the_clear_aborts(Board::ActuatorBoard).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_client_never_aborts() {
     crate::mode_suite!(Normal, TestFire);
@@ -376,9 +414,10 @@ fn lock_launch(state: &AppState) {
     history.inhibit_automatic_actions().unwrap();
 }
 
-/// Round 4 (b): a board that goes down while Launch is locked (the burn) only
-/// warns, also once the lock is released after the burn. Heard again, it is
-/// watched again (before the next launch).
+/// Round 4 (b), round 5 LOW: a board that goes down while Launch is locked
+/// (the burn) only warns, also once the lock is released after the burn and
+/// the next attempt is prepared; the notice names it then too. Heard again,
+/// it is watched again and its loss aborts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_board_lost_after_launch_only_warns_after_the_release() {
     crate::mode_suite!(Normal, TestFire);
@@ -406,8 +445,21 @@ async fn a_board_lost_after_launch_only_warns_after_the_release() {
         !scene.aborts_within(3_000, &fresh, 0).await,
         "a board lost while Launch was locked only warns after the release"
     );
+    assert_eq!(
+        crate::gse::launch_happened(&scene.state),
+        Some(false),
+        "pre-launch again"
+    );
+    assert!(
+        names_offline_since_launch(&scene.state, Board::ActuatorBoard),
+        "named before the next attempt"
+    );
     heard(&scene.state, Board::ActuatorBoard, 0);
     scene.next_check(Board::ALL).await;
+    assert!(
+        notice_within(&scene, 2_000, Board::ALL, Board::ActuatorBoard, false).await,
+        "heard again, no longer named"
+    );
     heard(&scene.state, Board::ActuatorBoard, 13_000);
     let aborted = scene.aborts_within(3_000, &fresh, 0).await;
     scene.end().await;
@@ -550,10 +602,10 @@ async fn a_switch_from_test_fire_keeps_a_board_heard_at_the_last_check() {
     a_switch_keeps_a_board_heard_at_the_last_check(crate::station_mode::Mode::Testing).await;
 }
 
-fn names_offline_after_launch(state: &AppState, board: Board) -> bool {
+fn names_offline_since_launch(state: &AppState, board: Board) -> bool {
     state.notifications_snapshot().iter().any(|note| {
         note.message
-            .starts_with("Board offline after launch: automatic abort off, warning only:")
+            .starts_with("Board offline since the launch: automatic abort off until heard:")
             && note.message.contains(board.as_str())
     })
 }
@@ -561,12 +613,12 @@ fn names_offline_after_launch(state: &AppState, board: Board) -> bool {
 async fn notice_within(scene: &Scene, ms: u64, fresh: &[Board], board: Board, shown: bool) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_millis(ms) {
-        if names_offline_after_launch(&scene.state, board) == shown {
+        if names_offline_since_launch(&scene.state, board) == shown {
             return true;
         }
         scene.aborts_within(50, fresh, 0).await;
     }
-    names_offline_after_launch(&scene.state, board) == shown
+    names_offline_since_launch(&scene.state, board) == shown
 }
 
 /// A board that went down after a launch is named in a persistent notice
@@ -587,7 +639,7 @@ async fn a_board_lost_after_launch_is_named() {
         notice_within(&scene, 3_000, &fresh, Board::ActuatorBoard, true).await,
         "named while Launch is locked"
     );
-    assert!(!names_offline_after_launch(&scene.state, Board::ValveBoard));
+    assert!(!names_offline_since_launch(&scene.state, Board::ValveBoard));
     scene
         .state
         .launch_history
@@ -597,7 +649,7 @@ async fn a_board_lost_after_launch_is_named() {
         .unwrap();
     scene.aborts_within(1_000, &fresh, 0).await;
     assert!(
-        names_offline_after_launch(&scene.state, Board::ActuatorBoard),
+        names_offline_since_launch(&scene.state, Board::ActuatorBoard),
         "still named after the release"
     );
     heard(&scene.state, Board::ActuatorBoard, 0);

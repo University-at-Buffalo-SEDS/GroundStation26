@@ -150,8 +150,9 @@ rule holds in every mode with a watch:
   reached no board ("Launch is available again"). No new marker was added.
 - A board that went down after a launch stays warning-only after the release
   too, until it is heard again, so the release never brings a surprise abort.
-  The station keeps a notice up naming these boards ("Board offline after
-  launch: automatic abort off, warning only: …"). The set is kept by the
+  The station keeps a notice up naming these boards ("Board offline since
+  the launch: automatic abort off until heard: …"; also while the next
+  attempt is prepared, if the board is still not heard by then). The set is kept by the
   supervisor across runs and mode switches.
 
 The automated tests for this run in Normal, Testing and Test Fire
@@ -164,10 +165,11 @@ same task as Testing.
 After the watch has aborted for a lost board it stops, so one abort is never
 sent twice. It starts again when Reset all boards has completed or Clear GSE
 abort has succeeded. A reset that failed or has not finished keeps it off.
-The run that starts again watches only the boards heard after it started
-(as before the phase rule), so clearing the abort does not repeat it at once
-(to-do 167). This is the one start that does not take every board heard since
-the station started.
+The run that starts again leaves out the boards already offline (silent for
+12 s or more) at its start until they are heard (as before the phase rule),
+so clearing the abort does not repeat it at once (to-do 167). A board still
+heard at that start is watched, also one that dies at that moment. This is
+the one start that does not take every board heard since the station started.
 
 ### A board disconnect and an error report in the same cycle
 

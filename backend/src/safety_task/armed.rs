@@ -13,9 +13,11 @@
 //!   unlocked again (the station's release, which Reset all boards reaches
 //!   too), until it is heard again. The set lives in the supervisor, so it
 //!   outlasts every run.
-//! - After this watch's own automatic abort, the run that follows watches only
-//!   the boards heard in that run (to-do 167, as f4bdaf95), so clearing the
-//!   abort does not repeat it at once. A mode switch, the end of a reset or of
+//! - After this watch's own automatic abort, the run that follows does not
+//!   watch the boards already offline (silent for 12 s or more) at its start
+//!   until they are heard in it (to-do 167, as f4bdaf95), so clearing the
+//!   abort does not repeat it at once. A board still heard at that start, even
+//!   one that dies at that moment, is watched. A mode switch, the end of a reset or of
 //!   another automatic abort, and the station start watch every board heard.
 //!
 //! Only board entries are read: clients never reach the board table.
@@ -28,7 +30,8 @@ pub(super) struct LostAfterLaunch(Arc<Mutex<HashSet<Board>>>);
 
 pub(super) struct Armed {
     lost_after_launch: LostAfterLaunch,
-    /// After this watch's own abort: the boards not yet heard in this run.
+    /// After this watch's own abort: the boards offline at the start and not
+    /// heard in this run since.
     since_own_abort: HashSet<Board>,
     started: std::time::Instant,
 }
@@ -40,7 +43,11 @@ impl Armed {
         after_own_abort: bool,
     ) -> Self {
         let since_own_abort = if after_own_abort {
-            read(state).into_keys().collect()
+            read(state)
+                .into_iter()
+                .filter(|(_, age)| *age >= BOARD_TIMEOUT_MS)
+                .map(|(board, _)| board)
+                .collect()
         } else {
             HashSet::new()
         };
@@ -133,7 +140,11 @@ impl Notice {
         }
     }
 
+    /// Names the boards, sorted by name (the same order in every mode).
     pub(super) fn show(&mut self, boards: &[Board]) {
+        let mut sorted = boards.to_vec();
+        sorted.sort_by_key(|board| board.as_str());
+        let boards = sorted.as_slice();
         if self.shown.as_ref().map_or(&[][..], |(b, _)| b.as_slice()) == boards {
             return;
         }
@@ -163,5 +174,5 @@ impl Drop for Notice {
 }
 
 fn after_launch_text(names: &str) -> String {
-    format!("Board offline after launch: automatic abort off, warning only: {names}.")
+    format!("Board offline since the launch: automatic abort off until heard: {names}.")
 }

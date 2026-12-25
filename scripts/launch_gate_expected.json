@@ -3,7 +3,7 @@
   "notes": [
     {
       "kind": "NOTE",
-      "prefix": "Board offline after launch: automatic abort off, warning only:",
+      "prefix": "Board offline since the launch: automatic abort off until heard:",
       "why": "Round 4 (Rylan, 2026-12-24): a board that goes down after a launch only warns; this persistent notice names it. Display only; the station sends nothing for it."
     }
   ]
