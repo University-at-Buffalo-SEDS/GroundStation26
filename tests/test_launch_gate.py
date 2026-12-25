@@ -1,0 +1,137 @@
+"""Self-test of scripts/launch_gate.py: it must never print IDENTICAL for a
+version that did not build, whose cargo run failed, or that is missing a case
+or mode; and it must see a changed payload, an extra packet and a time shift."""
+import importlib.util
+import io
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location('launch_gate', ROOT / 'scripts/launch_gate.py')
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+
+TEST_SOURCE = (ROOT / gate.TEST_FILE).read_text()
+EXPECTED = gate.expected_cases(TEST_SOURCE)
+
+
+def trace(case, mode, packets=(('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'),)):
+    lines = [f'LAUNCH_GATE|{case}|{mode}|STATE|before|launch=false']
+    for at, kind, sender, endpoints, payload in packets:
+        lines.append(f'LAUNCH_GATE|{case}|{mode}|PKT|{at}|{kind}|{sender}|{endpoints}|{payload}')
+    lines.append(f'LAUNCH_GATE|{case}|{mode}|PRESS|first|0')
+    return lines
+
+
+def full_trace(change=None):
+    change = change or {}
+    lines = []
+    for case, mode in sorted(EXPECTED):
+        lines += change.get((case, mode), trace(case, mode))
+    return lines
+
+
+def completed(stdout='', stderr='', code=0):
+    return subprocess.CompletedProcess([], code, stdout, stderr)
+
+
+class SummaryTests(unittest.TestCase):
+    def summarize(self, traces, failures=None):
+        versions = list(traces)
+        failures = failures or {label: [] for label in versions}
+        with tempfile.TemporaryDirectory() as out, redirect_stdout(io.StringIO()) as text:
+            status = gate.summarize(
+                versions,
+                {label: gate.parse(lines) for label, lines in traces.items()},
+                failures,
+                EXPECTED,
+                50,
+                Path(out),
+            )
+        return status, text.getvalue()
+
+    def test_expected_cases_come_from_the_test_file(self):
+        cases = {case for case, _ in EXPECTED}
+        self.assertIn('Accepted', cases)
+        self.assertIn('ValveBoardNearLimit', cases)
+        self.assertEqual({mode for _, mode in EXPECTED}, {'Normal', 'TestFire'})
+
+    def test_equal_traces_are_identical(self):
+        status, text = self.summarize({'a': full_trace(), 'b': full_trace()})
+        self.assertEqual(status, 0)
+        self.assertIn('b vs a: IDENTICAL', text)
+
+    def test_payload_extra_packet_and_time_shift_differ(self):
+        key = ('Accepted', 'Normal')
+        for packets in (
+            (('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '07'),),
+            (('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'), ('9', 'ABORT', 'GS', 'VALVE_BOARD', '')),
+            (('60', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'),),
+        ):
+            status, text = self.summarize({'a': full_trace(), 'b': full_trace({key: trace(*key, packets)})})
+            self.assertEqual(status, 1, packets)
+            self.assertNotIn('IDENTICAL', text)
+
+    def test_a_missing_case_is_never_identical(self):
+        missing = [line for line in full_trace() if '|ValveBoardNearLimit|TestFire|' not in line]
+        for traces in ({'a': full_trace(), 'b': missing}, {'a': missing, 'b': missing}):
+            status, text = self.summarize(traces)
+            self.assertEqual(status, 2)
+            self.assertNotIn('IDENTICAL', text)
+            self.assertIn('ValveBoardNearLimit/TestFire', text)
+
+    def test_a_failed_run_is_never_identical(self):
+        status, text = self.summarize(
+            {'a': full_trace(), 'b': full_trace()},
+            {'a': [], 'b': ['normal: cargo exit 101']},
+        )
+        self.assertEqual(status, 2)
+        self.assertNotIn('IDENTICAL', text)
+
+
+class RunTests(unittest.TestCase):
+    def run_version(self, *results):
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(
+            gate.subprocess, 'run', side_effect=list(results)
+        ):
+            return gate.run(ROOT, 'x', Path(out))
+
+    def test_a_build_failure_raises(self):
+        for result in (
+            completed(stderr='error[E0425]: cannot find value'),
+            completed(stderr='error: could not compile `groundstation_backend`', code=101),
+            completed(stderr='linker killed', code=137),
+        ):
+            with self.assertRaises(gate.BuildFailed):
+                self.run_version(result)
+
+    def test_a_nonzero_test_run_is_a_failure(self):
+        stdout = '\n'.join(trace('Accepted', 'Normal')) + '\ntest result: FAILED. 0 passed; 1 failed\n'
+        _, failed = self.run_version(completed(stdout=stdout, code=101), completed(stdout=stdout))
+        self.assertIn('normal: cargo exit 101', failed)
+
+    def test_the_current_checkout_builds_in_its_own_folder(self):
+        with mock.patch.dict(gate.os.environ, {'CARGO_TARGET_DIR': '/t/shared'}):
+            self.assertEqual(gate.target_dir(False), '/t/shared')
+            self.assertEqual(gate.target_dir(True), '/t/shared/launch-gate-current')
+
+    def test_main_prints_no_identical_when_a_version_does_not_build(self):
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(
+            gate, 'export'
+        ), mock.patch.object(gate, 'install_test'), mock.patch.object(
+            gate, 'run', side_effect=gate.BuildFailed('b: build failed')
+        ), mock.patch.object(
+            gate.sys, 'argv', ['launch_gate.py', '--ref', 'a', '--ref', 'b', '--out', out]
+        ), redirect_stdout(io.StringIO()) as text:
+            status = gate.main()
+            summary = (Path(out) / 'summary.txt').read_text()
+        self.assertEqual(status, 2)
+        self.assertNotIn('IDENTICAL', text.getvalue() + summary)
+
+
+if __name__ == '__main__':
+    unittest.main()
