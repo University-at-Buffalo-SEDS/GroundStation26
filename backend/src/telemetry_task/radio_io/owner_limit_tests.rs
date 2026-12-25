@@ -884,6 +884,10 @@ async fn a_retired_automatic_abort_never_displaces_the_held_operator_abort() {
 /// replaced leave sequence numbers the receiver never sees. The FLIGHT_STATE
 /// =15 held for the return must still reach a real receiving router, after
 /// a short absence (inside the 4.8 s delivery window) and a long one.
+///
+/// Coverage: fill_box over pico_fi_tcp, with hop reliability off as in
+/// production (`router_hop_reliable_enabled`). It does not cover fill_box
+/// over Serial, SPI or CAN.
 #[test]
 fn the_held_abort_state_reaches_the_board_after_older_copies_were_replaced() {
     for away_steps in [60u32, 1_200] {

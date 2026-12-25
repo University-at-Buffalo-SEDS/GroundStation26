@@ -3,6 +3,8 @@ mod abort_disk_stall_tests;
 #[cfg(test)]
 mod abort_fence_refusal_tests;
 #[cfg(test)]
+mod abort_frame_size_tests;
+#[cfg(test)]
 mod flight_command_order_tests;
 #[cfg(test)]
 mod held_launch_tests;

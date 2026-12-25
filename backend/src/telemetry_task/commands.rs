@@ -237,12 +237,32 @@ fn abort_packet_from(
     )
 }
 
+/// Longest ABORT payload (marker and reason text) the station sends. Every
+/// ABORT then fits one radio frame (`RADIO_SIDE_MAX_FRAME_BYTES`, 192 B) and
+/// is never chunked: a chunked frame is not exempt from the side owner limit
+/// (`radio_io::transport::is_safing_frame`). Longer text is cut on a char
+/// boundary; the station keeps the full reason in its own records.
+pub(crate) const MAX_ABORT_PAYLOAD_BYTES: usize = 96;
+
+/// `reason` cut to at most `MAX_ABORT_PAYLOAD_BYTES`, on a char boundary.
+pub(crate) fn capped_abort_payload(reason: &str) -> &str {
+    if reason.len() <= MAX_ABORT_PAYLOAD_BYTES {
+        return reason;
+    }
+    let mut end = MAX_ABORT_PAYLOAD_BYTES;
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    &reason[..end]
+}
+
 fn abort_packet_from_at(
     _router: &Router,
     reason: &str,
     sender: &str,
     original: u64,
 ) -> sedsnet::TelemetryResult<Packet> {
+    let reason = capped_abort_payload(reason);
     Packet::new(
         crate::telemetry_schema::data_type("ABORT"),
         &[
