@@ -85,7 +85,8 @@ queued then expire, so a long absence cannot fill the side's 4,096-owner
 list; that limit never refuses ABORT or a safing command. ABORT and
 read-only queries are kept; a newer ABORT (operator or automatic, each its
 own kind) or Abort FLIGHT_STATE=15 queued while away replaces the held one of
-its kind, and an automatic ABORT never replaces an operator one. The
+its kind from the same sender; an automatic ABORT never replaces an operator
+one, and the station's own copy never replaces a relayed board's. The
 station caps an ABORT's text at 96 bytes (cut on a character boundary), so
 every ABORT fits one 192-byte radio frame and is never chunked; a chunked
 frame would not be exempt from the owner limit. One

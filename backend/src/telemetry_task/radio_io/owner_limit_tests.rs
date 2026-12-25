@@ -653,6 +653,10 @@ struct Link {
 }
 impl Link {
     fn new() -> Self {
+        Self::with_peer("VB")
+    }
+    /// `peer`: the umbilical board's sender name.
+    fn with_peer(peer: &str) -> Self {
         use sedsnet::router::{EndpointHandler, RouterConfig, RouterSideOptions};
         crate::telemetry_schema::initialize().unwrap();
         let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
@@ -684,7 +688,7 @@ impl Link {
                     },
                 )
             }))
-            .with_sender("VB"),
+            .with_sender(peer),
             clock(&now),
         ));
         let activity = Arc::new(TransportTxActivity::default());
@@ -931,4 +935,89 @@ fn the_held_abort_state_reaches_the_board_after_older_copies_were_replaced() {
             link.received.lock().unwrap()
         );
     }
+}
+
+/// The Mac's case: with the umbilical (AB) away, a Valve Board automatic
+/// ABORT relayed through the station is held; the station's own automatic
+/// ABORT is queued after it and then retired. At the return the relayed
+/// ABORT must still be written: replacement is per sender, so the station's
+/// copy never replaced it. Keyed on kind alone, the station's copy replaced
+/// the relayed one and, once retired, AB got neither.
+#[tokio::test]
+async fn the_stations_retired_abort_never_displaces_a_relayed_board_abort() {
+    // Own process: the retirement registry is process-wide.
+    if crate::operator_queue::isolated_case(
+        module_path!(),
+        "the_stations_retired_abort_never_displaces_a_relayed_board_abort",
+    ) {
+        return;
+    }
+    const RELAYED: &[u8] = b"SEDS_AUTO_ABORT_V1:Tank overpressure abort";
+    let state = crate::state::tests::test_app_state().await;
+    let mut link = Link::with_peer("AB");
+    // The radio side the VB's frames arrive on.
+    let radio = link.gs.add_side_packed_with_options(
+        "rocket_comms",
+        |_| Ok(()),
+        sedsnet::router::RouterSideOptions {
+            reliable_enabled: false,
+            ..Default::default()
+        },
+    );
+    link.step(true);
+    let relayed = Packet::new(
+        crate::telemetry_schema::data_type("ABORT"),
+        &[
+            crate::telemetry_schema::endpoint("ACTUATOR_BOARD"),
+            crate::telemetry_schema::endpoint("ABORT"),
+        ],
+        "VB",
+        link.now.load(Ordering::Relaxed),
+        Arc::from(RELAYED),
+    )
+    .unwrap();
+    link.gs
+        .rx_packed_from_side(&serialize::pack_packet(&relayed), radio)
+        .unwrap();
+    for _ in 0..25 {
+        link.step(true);
+    }
+    crate::telemetry_task::queue_automatic_abort_packet(
+        &link.gs,
+        "mac case",
+        crate::abort_retirement::AbortCause::Unknown("mac case".into()),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        link.step(true);
+    }
+    assert_eq!(
+        crate::abort_retirement::retire_on_operator_clear(&state, &link.gs),
+        1,
+        "the station's automatic ABORT is retired"
+    );
+    let written = link.step(false);
+    let aborts: Vec<Vec<u8>> = written.iter().filter_map(|f| abort_payload(f)).collect();
+    assert!(
+        aborts.iter().any(|p| p == RELAYED),
+        "the relayed VB ABORT was not written at the return: {:?}",
+        aborts
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !aborts
+            .iter()
+            .any(|p| p.as_slice() == b"SEDS_AUTO_ABORT_V1:mac case"),
+        "the retired station ABORT was written"
+    );
+    assert!(
+        link.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ty, p)| *ty == crate::telemetry_schema::data_type("ABORT") && p == RELAYED),
+        "AB received the relayed VB ABORT"
+    );
 }

@@ -26,7 +26,9 @@
 //! the Abort's FLIGHT_STATE=15 are kept, but a newer copy of the same kind
 //! queued while the peer is away replaces the one held: the return writes
 //! only the newest operator ABORT, the newest automatic ABORT and the newest
-//! FLIGHT_STATE=15. An automatic ABORT never replaces an operator one.
+//! FLIGHT_STATE=15 of each sender. An automatic ABORT never replaces an
+//! operator one, and a copy never replaces another sender's (a relayed
+//! board ABORT stays held beside the station's own).
 //!
 //! Each report is one journal line; when it includes actuating commands
 //! (valve, actuator, flight), also one operator notification naming only
@@ -175,6 +177,10 @@ pub(super) fn expires_while_away(payload: &[u8]) -> bool {
 /// automatic ABORT (`SEDS_AUTO_ABORT_V1:`) never replaces an operator one:
 /// only automatic ABORTs can be retired (`abort_retirement`), and a retired
 /// copy is dropped at the return, so the operator ABORT must stay held.
+/// A copy replaces only copies from the same sender: a relayed ABORT (for
+/// example the Valve Board's own overpressure ABORT) and the station's
+/// retirable automatic ABORT are different commands, and retiring the
+/// station's copy must not leave the relayed one unsent.
 /// CRC-valid canonical frames only; the SDK sends both types canonical.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replaced {
@@ -183,20 +189,26 @@ enum Replaced {
     AbortState,
 }
 
-fn replaced_kind(payload: &[u8]) -> Option<Replaced> {
+/// The frame's replacement key: its kind and its sender's wire address
+/// (`sedsnet::packet::sender_address_u32`, the identity the packet id uses).
+fn replaced_kind(payload: &[u8]) -> Option<(Replaced, u32)> {
     if sedsnet::side_peek::is_side_transport_frame(payload) {
         return None;
     }
     let ty = serialize::peek_frame_info(payload).ok()?.envelope.ty;
-    if ty == crate::telemetry_schema::data_type("ABORT") {
-        let packet = serialize::unpack_packet(payload).ok()?;
-        return Some(if packet.payload().starts_with(b"SEDS_AUTO_ABORT_V1:") {
-            Replaced::AutomaticAbort
-        } else {
-            Replaced::OperatorAbort
-        });
+    let is_abort = ty == crate::telemetry_schema::data_type("ABORT");
+    if !is_abort && !crate::comms::is_abort_flight_state(payload) {
+        return None;
     }
-    crate::comms::is_abort_flight_state(payload).then_some(Replaced::AbortState)
+    let packet = serialize::unpack_packet(payload).ok()?;
+    let kind = if !is_abort {
+        Replaced::AbortState
+    } else if packet.payload().starts_with(b"SEDS_AUTO_ABORT_V1:") {
+        Replaced::AutomaticAbort
+    } else {
+        Replaced::OperatorAbort
+    };
+    Some((kind, sedsnet::packet::sender_address_u32(packet.sender())))
 }
 
 /// Commands dropped since the last report: copies and distinct packets per
@@ -373,10 +385,11 @@ impl WireBacklog {
         open
     }
 
-    /// Release the held frames of `kind`: a newer copy replaces them.
+    /// Release the held frames of `kind` from the same sender: a newer copy
+    /// replaces them.
     fn release_replaced(
         &mut self,
-        kind: Replaced,
+        kind: (Replaced, u32),
         budget: Option<&TxQueueBudget>,
         activity: Option<&TransportTxActivity>,
     ) {
