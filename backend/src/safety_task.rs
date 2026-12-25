@@ -99,6 +99,46 @@ fn safety_liveness_age_ms(
     }
 }
 
+/// A board's age for the lost-board decisions. With a model clock, model time
+/// (as above). Otherwise monotonic time since the board was last heard
+/// (`last_seen_instant`, set with every `last_seen_ms`), so a wall-clock step
+/// never makes a board look silent; only an entry without that instant (none
+/// is written by the station itself) falls back to the wall age.
+fn board_age_ms(
+    status: &crate::state::BoardStatus,
+    wall_now_ms: u64,
+    now: std::time::Instant,
+    model_now_ms: Option<u64>,
+) -> Option<u64> {
+    if model_now_ms.is_none()
+        && status.last_seen_ms.is_some()
+        && let Some(seen) = status.last_seen_instant
+    {
+        return Some(
+            now.saturating_duration_since(seen)
+                .as_millis()
+                .min(u64::MAX as u128) as u64,
+        );
+    }
+    safety_liveness_age_ms(
+        wall_now_ms,
+        status.last_seen_ms,
+        model_now_ms,
+        status.last_seen_model_ms,
+    )
+}
+
+/// Which clock [`board_age_ms`] used, for the abort record.
+fn board_age_basis(status: &crate::state::BoardStatus, model_now_ms: Option<u64>) -> &'static str {
+    if model_now_ms.is_some() {
+        "model"
+    } else if status.last_seen_instant.is_some() {
+        "monotonic"
+    } else {
+        "wall"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
 enum SafetyAbortReason {
@@ -417,6 +457,8 @@ pub async fn safety_supervisor(
         }
         // Test Fire has only the watch: it waits for an open abort or reset.
         if token != crate::runtime_mode::token() {
+            // A mode switch watches every board heard (`armed`).
+            own_abort = false;
             continue;
         }
         tokio::select! {
@@ -427,6 +469,10 @@ pub async fn safety_supervisor(
                     let _ = shutdown_rx.recv().await;
                     return;
                 }
+                // A mode switch watches every board heard (`armed`), also
+                // one still silent after this task's own abort (msg441:
+                // before a launch any board going down aborts).
+                own_abort = false;
             }
             _ = shutdown_rx.recv() => return,
         }
@@ -879,6 +925,7 @@ fn abort_watch(
                 | FlightState::Aborted
         );
         let now_ms = get_current_timestamp_ms();
+        let now = std::time::Instant::now();
         let model_now_ms = crate::simulation_clock_ms();
         let sim_mode = crate::flight_sim::sim_mode_enabled();
         let mut board_warnings = Vec::new();
@@ -895,13 +942,8 @@ fn abort_watch(
                     // fresh observation from this same optional board can.
                     if !sim_mode
                         && status.last_seen_ms.is_some()
-                        && safety_liveness_age_ms(
-                            now_ms,
-                            status.last_seen_ms,
-                            model_now_ms,
-                            status.last_seen_model_ms,
-                        )
-                        .is_some_and(|age| age <= BOARD_TIMEOUT_MS)
+                        && board_age_ms(status, now_ms, now, model_now_ms)
+                            .is_some_and(|age| age <= BOARD_TIMEOUT_MS)
                         && let Some(key) =
                             crate::alert_conditions::BoardKey::from_sender(board.sender_id())
                         && let Some(evidence) =
@@ -914,16 +956,12 @@ fn abort_watch(
                 }
                 if sim_mode {
                     status.last_seen_ms = Some(now_ms);
+                    status.last_seen_instant = Some(now);
                     status.warned = false;
                     continue;
                 }
 
-                let liveness_age_ms = safety_liveness_age_ms(
-                    now_ms,
-                    status.last_seen_ms,
-                    model_now_ms,
-                    status.last_seen_model_ms,
-                );
+                let liveness_age_ms = board_age_ms(status, now_ms, now, model_now_ms);
                 let offline = liveness_age_ms.is_none_or(|age| age > BOARD_TIMEOUT_MS);
                 if let Some(key) = crate::alert_conditions::BoardKey::from_sender(board.sender_id())
                 {
@@ -1009,11 +1047,7 @@ fn abort_watch(
                             selected_wall_ms: now_ms,
                             last_observation_wall_ms: last_seen_ms,
                             observation_wall_age_ms: now_ms.saturating_sub(last_seen_ms),
-                            decision_clock_basis: if model_now_ms.is_some() {
-                                "model"
-                            } else {
-                                "wall"
-                            },
+                            decision_clock_basis: board_age_basis(status, model_now_ms),
                             decision_age_ms: offline_ms,
                             selected_model_ms: model_now_ms,
                             last_observation_model_ms: status.last_seen_model_ms,

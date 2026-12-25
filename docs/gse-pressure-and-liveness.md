@@ -152,8 +152,22 @@ rule holds in every mode with a watch:
   too, until it is heard again, so the release never brings a surprise abort.
   The station keeps a notice up naming these boards ("Board offline since
   the launch: automatic abort off until heard: …"; also while the next
-  attempt is prepared, if the board is still not heard by then). The set is kept by the
-  supervisor across runs and mode switches.
+  attempt is prepared, if the board is still not heard by then). The set is
+  kept by the supervisor across runs and mode switches.
+- A Launch that is undone because none of its packets was taken never
+  counts as a launch. A board that went down while it was pending (for
+  example one silent for 11 s at the press, which passes 12 s during the
+  second the SDK takes to refuse it) is watched again as soon as the undo is
+  recorded, so its loss aborts as it would have without the press. The watch
+  tells the undo from the release by the launch journal's record of undone
+  Launches (read only).
+
+Board silence is measured on the station's monotonic clock: the time since
+the board was last heard (`last_seen_instant`, written with every packet and
+route observation), not the difference of two wall-clock times. A step of the
+wall clock (an NTP correction, a clock set by hand) therefore never looks like
+every board going silent; real silence still aborts after 12 s. With an MCU
+simulation clock, model time is used as before.
 
 The automated tests for this run in Normal, Testing and Test Fire
 (`backend/src/safety_task/lost_board_tests.rs`). In the HITL and integrated
@@ -170,6 +184,11 @@ The run that starts again leaves out the boards already offline (silent for
 so clearing the abort does not repeat it at once (to-do 167). A board still
 heard at that start is watched, also one that dies at that moment. This is
 the one start that does not take every board heard since the station started.
+A mode switch in between, also one while the abort is still latched, ends
+that exception: the next run watches every board heard (Rylan, msg441:
+before a launch any board going down aborts). So a board still silent after a
+Clear GSE abort in the new mode aborts once more there; the run after that
+abort leaves it out again, so it never loops.
 
 ### A board disconnect and an error report in the same cycle
 

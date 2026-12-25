@@ -323,6 +323,14 @@ impl Store {
         self.launch_inhibit_serial += 1;
         Ok(pending)
     }
+    /// Changes with every undone Launch (read only; the lost-board watch
+    /// uses it to tell an undo from the release of the launch lock).
+    pub(crate) fn undo_marker(&self) -> (usize, Option<u64>) {
+        (
+            self.data.undone_launches.len(),
+            self.data.undone_launches.last().map(|undone| undone.utc_ms),
+        )
+    }
     #[cfg(test)]
     pub(crate) fn undone_launches(&self) -> &[UndoneLaunch] {
         &self.data.undone_launches

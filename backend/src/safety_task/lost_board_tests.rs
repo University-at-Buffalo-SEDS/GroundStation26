@@ -689,3 +689,133 @@ async fn a_busy_launch_journal_does_not_hold_up_the_watch() {
         "only {checks} checks ran while the journal was held"
     );
 }
+
+/// Follow-up LOW 1: a board that passes 12 s while a Launch is pending which
+/// is then undone (none of its packets was taken) is lost like before the
+/// press: the undo removes it from the boards that went down after a launch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_board_lost_during_an_undone_launch_aborts() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_board_lost_during_an_undone_launch_aborts") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    heard(&scene.state, Board::ActuatorBoard, 11_000);
+    lock_launch(&scene.state);
+    let mark = scene
+        .state
+        .launch_history
+        .lock()
+        .unwrap()
+        .launch_attempt_mark();
+    let fresh = others(&[Board::ActuatorBoard]);
+    assert!(
+        !scene.aborts_within(2_000, &fresh, 0).await,
+        "Launch pending"
+    );
+    let pending = scene
+        .state
+        .launch_history
+        .lock()
+        .unwrap()
+        .undo_unsent_launch(
+            mark,
+            crate::launch_history::UndoneLaunch {
+                utc_ms: get_current_timestamp_ms(),
+                mode: crate::station_mode::local_mode(),
+                packets: 3,
+                reason: "nothing was taken".into(),
+            },
+        )
+        .unwrap();
+    if let Some((writer, ticket)) = pending {
+        writer.wait(ticket).unwrap();
+    }
+    let aborted = scene.aborts_within(3_000, &fresh, 0).await;
+    scene.end().await;
+    assert!(
+        aborted,
+        "after the undo the board is lost as before the press"
+    );
+}
+
+/// Follow-up LOW 2 (msg441): after this watch's own abort, a mode switch
+/// watches every board heard again, also the one still silent: once the
+/// abort is cleared in the new mode, its loss aborts there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mode_switch_after_an_own_abort_watches_every_board() {
+    crate::mode_suite!(Normal);
+    if in_own_process("a_mode_switch_after_an_own_abort_watches_every_board") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    let fresh = others(&[Board::ActuatorBoard]);
+    assert!(scene.aborts_within(3_000, &fresh, 0).await, "first abort");
+    scene.state.gse.abort.settle();
+    let first = scene.aborts.load(Ordering::SeqCst);
+    // The run has ended after its abort (no check for 1.5 s): the supervisor
+    // now waits for the abort to end, and the switch comes in that wait.
+    let mut cycles = scene.state.gse.abort_watch_cycles_for_test();
+    let mut still = std::time::Instant::now();
+    while still.elapsed() < Duration::from_millis(1_500) {
+        scene.aborts_within(100, &fresh, first).await;
+        let now = scene.state.gse.abort_watch_cycles_for_test();
+        if now != cycles {
+            cycles = now;
+            still = std::time::Instant::now();
+        }
+    }
+    crate::runtime_mode::switch_to(crate::station_mode::Mode::TestFire, || Ok(()), |_| {})
+        .expect("switch into Test Fire");
+    scene.aborts_within(500, &fresh, first).await;
+    clear_gse_abort(&scene, &fresh, first).await;
+    let aborted = scene.aborts_within(4_000, &fresh, first).await;
+    scene.end().await;
+    assert!(
+        aborted,
+        "the board still silent is watched after the switch"
+    );
+}
+
+/// Every board's wall time is `wall_ms` old and its monotonic time `silent_ms`.
+fn heard_with_wall(state: &AppState, board: Board, wall_ms: u64, silent_ms: u64) {
+    let mut boards = state.board_status.lock().unwrap();
+    let status = boards.get_mut(&board).unwrap();
+    status.last_seen_ms = Some(get_current_timestamp_ms() - wall_ms);
+    status.last_seen_model_ms = None;
+    status.last_seen_instant =
+        std::time::Instant::now().checked_sub(Duration::from_millis(silent_ms));
+}
+
+/// Follow-up LOW 3: board ages are monotonic. A forward wall-clock step of
+/// 30 s (every board heard on time, its wall time 30 s old) aborts nothing;
+/// a board really silent for 13 s still aborts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wall_clock_step_does_not_abort_but_real_silence_does() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_wall_clock_step_does_not_abort_but_real_silence_does") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        for board in Board::ALL {
+            heard_with_wall(&scene.state, *board, 30_000, 0);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let stepped = scene.aborts.load(Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    heard_with_wall(&scene.state, Board::ActuatorBoard, 43_000, 13_000);
+    while start.elapsed() < Duration::from_secs(3) && scene.aborts.load(Ordering::SeqCst) == 0 {
+        for board in others(&[Board::ActuatorBoard]) {
+            heard_with_wall(&scene.state, board, 30_000, 0);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let aborts = scene.aborts.load(Ordering::SeqCst);
+    scene.end().await;
+    assert_eq!(stepped, 0, "a wall-clock step is not a lost board");
+    assert!(aborts > 0, "a board silent for 13 s still aborts");
+}

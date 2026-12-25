@@ -165,6 +165,7 @@ fn lost_board(
         return None;
     }
     let now_ms = get_current_timestamp_ms();
+    let now = std::time::Instant::now();
     let model_now_ms = crate::simulation_clock_ms();
     let boards = state.board_status.lock().unwrap();
     let mut lost = None;
@@ -172,12 +173,7 @@ fn lost_board(
         let Some(status) = boards.get(&board) else {
             continue;
         };
-        let Some(age) = safety_liveness_age_ms(
-            now_ms,
-            status.last_seen_ms,
-            model_now_ms,
-            status.last_seen_model_ms,
-        ) else {
+        let Some(age) = super::board_age_ms(status, now_ms, now, model_now_ms) else {
             continue;
         };
         if lost.is_none()
@@ -191,11 +187,7 @@ fn lost_board(
                 selected_wall_ms: now_ms,
                 last_observation_wall_ms: last_seen_ms,
                 observation_wall_age_ms: now_ms.saturating_sub(last_seen_ms),
-                decision_clock_basis: if model_now_ms.is_some() {
-                    "model"
-                } else {
-                    "wall"
-                },
+                decision_clock_basis: super::board_age_basis(status, model_now_ms),
                 decision_age_ms: age,
                 selected_model_ms: model_now_ms,
                 last_observation_model_ms: status.last_seen_model_ms,

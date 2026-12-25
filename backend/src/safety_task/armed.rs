@@ -12,13 +12,16 @@
 //!   a board that goes down only warns. It stays unwatched, also once Launch is
 //!   unlocked again (the station's release, which Reset all boards reaches
 //!   too), until it is heard again. The set lives in the supervisor, so it
-//!   outlasts every run.
+//!   outlasts every run. A Launch that is undone (none of its packets was
+//!   taken, `gse::launch_undo`) never happened: the boards that went down
+//!   while it was pending leave the set at once.
 //! - After this watch's own automatic abort, the run that follows does not
 //!   watch the boards already offline (silent for 12 s or more) at its start
 //!   until they are heard in it (to-do 167, as f4bdaf95), so clearing the
 //!   abort does not repeat it at once. A board still heard at that start, even
-//!   one that dies at that moment, is watched. A mode switch, the end of a reset or of
-//!   another automatic abort, and the station start watch every board heard.
+//!   one that dies at that moment, is watched. A mode switch (also one while
+//!   that abort is still latched), the end of a reset or of another automatic
+//!   abort, and the station start watch every board heard (msg441).
 //!
 //! Only board entries are read: clients never reach the board table.
 use super::*;
@@ -26,7 +29,27 @@ use std::sync::Mutex;
 
 /// The boards that went down after a launch and have not been heard since.
 #[derive(Clone, Default)]
-pub(super) struct LostAfterLaunch(Arc<Mutex<HashSet<Board>>>);
+pub(super) struct LostAfterLaunch(Arc<Mutex<Lost>>);
+
+#[derive(Default)]
+struct Lost {
+    boards: HashSet<Board>,
+    /// Added while the Launch attempt now in force was pending, with the
+    /// journal's undo marker then; an undo since removes them again.
+    this_attempt: HashSet<Board>,
+    undo_marker: Option<(usize, Option<u64>)>,
+}
+
+/// The journal's undo marker, without waiting (None: busy).
+fn undo_marker(state: &AppState) -> Option<(usize, Option<u64>)> {
+    match state.launch_history.try_lock() {
+        Ok(history) => Some(history.undo_marker()),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            Some(poisoned.into_inner().undo_marker())
+        }
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
 
 pub(super) struct Armed {
     lost_after_launch: LostAfterLaunch,
@@ -68,14 +91,53 @@ impl Armed {
             .retain(|board| ages.get(board).is_none_or(|age| *age > run_ms));
         let heard = |board: &Board| ages.get(board).is_some_and(|age| *age < BOARD_TIMEOUT_MS);
         let mut lost = self.lost_after_launch.0.lock().unwrap();
-        lost.retain(|board| !heard(board));
+        let lost = &mut *lost;
+        lost.boards.retain(|board| !heard(board));
+        lost.this_attempt
+            .retain(|board| lost.boards.contains(board));
+        if !lost.this_attempt.is_empty() {
+            let Some(marker) = undo_marker(state) else {
+                // Busy: an undo and a release are told apart at the next check.
+                return;
+            };
+            if lost.undo_marker != Some(marker) {
+                // The Launch was undone: nothing was sent, so nothing happened.
+                for board in lost.this_attempt.drain() {
+                    lost.boards.remove(&board);
+                }
+            }
+        }
         let silent: Vec<Board> = ages
             .keys()
-            .filter(|board| !heard(board) && !lost.contains(board))
+            .filter(|board| !heard(board) && !lost.boards.contains(board))
             .copied()
             .collect();
-        if !silent.is_empty() && crate::gse::launch_happened(state) == Some(true) {
-            lost.extend(silent);
+        // Read before the launch state, so an undo after it always shows.
+        let marker = if lost.this_attempt.is_empty() && !silent.is_empty() {
+            let Some(marker) = undo_marker(state) else {
+                // Busy: decided at the next check.
+                return;
+            };
+            Some(marker)
+        } else {
+            None
+        };
+        let happened = if silent.is_empty() && lost.this_attempt.is_empty() {
+            None
+        } else {
+            crate::gse::launch_happened(state)
+        };
+        match happened {
+            Some(true) if !silent.is_empty() => {
+                if let Some(marker) = marker {
+                    lost.undo_marker = Some(marker);
+                }
+                lost.boards.extend(silent.iter().copied());
+                lost.this_attempt.extend(silent);
+            }
+            // The release (not an undo, checked above): they stay.
+            Some(false) => lost.this_attempt.clear(),
+            _ => {}
         }
     }
 
@@ -86,7 +148,12 @@ impl Armed {
     }
 
     pub(super) fn lost_after_launch(&self, board: &Board) -> bool {
-        self.lost_after_launch.0.lock().unwrap().contains(board)
+        self.lost_after_launch
+            .0
+            .lock()
+            .unwrap()
+            .boards
+            .contains(board)
     }
 }
 
@@ -94,16 +161,12 @@ impl Armed {
 /// last heard.
 fn read(state: &AppState) -> HashMap<Board, u64> {
     let now_ms = get_current_timestamp_ms();
+    let now = std::time::Instant::now();
     let model_now_ms = crate::simulation_clock_ms();
     let boards = state.board_status.lock().unwrap();
     let mut ages = HashMap::new();
     for (board, status) in boards.iter() {
-        let Some(age) = safety_liveness_age_ms(
-            now_ms,
-            status.last_seen_ms,
-            model_now_ms,
-            status.last_seen_model_ms,
-        ) else {
+        let Some(age) = board_age_ms(status, now_ms, now, model_now_ms) else {
             continue;
         };
         ages.insert(*board, age);
