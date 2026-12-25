@@ -29,15 +29,22 @@ python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
     compared then, and `IDENTICAL` is never printed.
 - The expected cases are read from the trace test's `gate!(name, Case)` lines.
   Every one of them must appear in Normal and in Test Fire in every version.
-- Builds: the exported versions share `CARGO_TARGET_DIR` (or `target/`). Every
-  exported file gets a new file time, so cargo never takes a library built
-  from other sources as current. `--current` builds in its own folder,
-  `launch-gate-current` inside that target directory, for the same reason. A
-  build per version takes a few minutes.
+- Builds: every version builds in its own folder inside `CARGO_TARGET_DIR`
+  (or `target/`): `launch-gate-<version>` (for example
+  `launch-gate-origin_dev`), and `launch-gate-current` for `--current`. No
+  version shares a build folder with another version or with a plain cargo
+  run, so an exported version's newer file times never leave a stale library
+  behind. The exported versions' folders are removed at the end
+  (`--keep-targets` keeps them). A build per version takes a few minutes.
+- Load: when the only differences of a version are times, its traces are run
+  once more and the second run decides. A difference in packets, order,
+  payloads, notes or states is never retried.
 - `tests/test_launch_gate.py` is the script's self-test (it runs with the
   other Python tests). It checks that a failed build, a failed cargo run or a
-  missing case gives status 2 without `IDENTICAL`, and that a changed payload,
-  an extra packet and a 60 ms time shift each count as a difference.
+  missing case gives status 2 without `IDENTICAL`, that a changed payload,
+  an extra packet and a 60 ms time shift each count as a difference, that
+  times are measured from the press, that a time-only difference is traced
+  once more (and only that), and that every version has its own build folder.
 
 On its own, the trace test runs like any other backend test:
 
@@ -81,8 +88,13 @@ Each trace line starts with `LAUNCH_GATE|<case>|<mode>|`:
 
 Two traces are equal when they have the same packets in the same order (type,
 sender, endpoints and payload), the same notes, presses and state lines, and
-packet and note times within 50 ms of each other (`--tolerance-ms`). The runs
-use real time; the jitter seen between versions is about 5 ms.
+packet and note times within 50 ms of each other (`--tolerance-ms`). Times
+are compared from the press: an entry at or after the moment the first press
+returned (`PRESS|first|<ms>`) is measured from that moment, so a press that
+takes longer on a loaded machine shifts nothing after it; an entry during the
+press (its own packets) is measured from the press start. The runs use real
+time; the jitter seen between versions is about 5 ms on an idle machine and
+up to about 50 ms from the press under heavy load.
 
 ## Limits
 

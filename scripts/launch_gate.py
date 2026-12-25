@@ -18,6 +18,7 @@ with --ref, runs it there in Normal and Test Fire, and compares the traces:
   --current       this checkout as it is (with uncommitted changes)
   --out DIR       where the traces and the summary go (default target/launch-gate)
   --tolerance-ms  allowed difference of a packet's or note's time (default 50)
+  --keep-targets  keep the exported versions' build folders (default: removed)
 
 The first version named is the reference; every other is compared with it.
 Exit status 0: every version built, every case ran and passed in every mode,
@@ -31,13 +32,20 @@ lines) and must all appear in both modes in every version.
 
 Equal means: the same packets in the same order with the same type, sender,
 endpoints and payload; the same notifications in the same order; the same
-state lines; the same presses; packet and note times within the tolerance
-(the runs use real time; the jitter seen is a few ms).
+state lines; the same presses; packet and note times within the tolerance.
+Times are compared from the press: an entry at or after the moment the first
+press returned is measured from that moment (so a press that takes longer
+under load shifts nothing after it); an entry during the press (its own
+packets) is measured from the press start.
 
-Builds: exported versions share CARGO_TARGET_DIR (or target/) and get every
-file's time renewed on export, so cargo never takes a library built from
-other sources as current. This checkout (--current) builds in its own folder,
-launch-gate-current inside that target directory, for the same reason.
+Load: the runs use real time. When the only differences of a version are
+times, its traces are run once more and that second run decides; packets,
+order, payloads, notes and states are never retried.
+
+Builds: every version builds in its own folder inside CARGO_TARGET_DIR (or
+target/): launch-gate-<version>, and launch-gate-current for this checkout.
+No version ever shares a build folder with another, or with a plain cargo
+run. Exported versions' folders are removed at the end unless --keep-targets.
 Nothing here opens hardware, a serial port or the network beyond what cargo
 itself needs.
 """
@@ -75,9 +83,10 @@ def expected_cases(test_source: str) -> set[tuple[str, str]]:
     return {(case, MODE_LABELS[mode]) for case in cases for mode in MODES}
 
 
-def target_dir(current: bool) -> str:
+def target_dir(label: str) -> str:
+    """The version's own build folder."""
     base = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
-    return str(base / "launch-gate-current") if current else str(base)
+    return str(base / f"launch-gate-{safe(label)}")
 
 
 def export(ref: str, into: Path) -> None:
@@ -113,7 +122,7 @@ def install_test(tree: Path) -> None:
         tests.write_text(text)
 
 
-def run(tree: Path, label: str, out: Path, current: bool = False) -> tuple[list[str], list[str]]:
+def run(tree: Path, label: str, out: Path) -> tuple[list[str], list[str]]:
     """Trace lines and failures (failed cases, failed cargo runs) of one
     version. Raises BuildFailed when it does not build."""
     lines: list[str] = []
@@ -123,7 +132,7 @@ def run(tree: Path, label: str, out: Path, current: bool = False) -> tuple[list[
         for mode in MODES:
             env = dict(os.environ)
             env.pop("GS_TEST_STATION_MODE", None)
-            env["CARGO_TARGET_DIR"] = target_dir(current)
+            env["CARGO_TARGET_DIR"] = target_dir(label)
             if mode != "normal":
                 env["GS_TEST_STATION_MODE"] = mode
             result = subprocess.run(
@@ -207,28 +216,43 @@ def parse(lines: list[str]) -> dict[tuple[str, str], list[tuple[str, int | None,
     return out
 
 
-def compare(reference, other, tolerance: int) -> list[str]:
-    diffs: list[str] = []
+def press_ms(entries) -> int:
+    """When the first press returned (0 if the case has no press)."""
+    return next((e[1] for e in entries if e[0] == "PRESS" and e[2] == "first"), 0)
+
+
+def from_press(at: int, press: int) -> int:
+    return at - press if at >= press else at
+
+
+def compare(reference, other, tolerance: int) -> list[tuple[bool, str]]:
+    """(time only, text) for every difference."""
+    diffs: list[tuple[bool, str]] = []
     for key in sorted(set(reference) | set(other)):
         a, b = reference.get(key), other.get(key)
         name = f"{key[0]}/{key[1]}"
         if a is None or b is None:
-            diffs.append(f"{name}: present in only one version")
+            diffs.append((False, f"{name}: present in only one version"))
             continue
+        pa, pb = press_ms(a), press_ms(b)
         for kind in ("PKT", "NOTE", "STATE", "PRESS", "RAW"):
             xs = [e for e in a if e[0] == kind]
             ys = [e for e in b if e[0] == kind]
             for i in range(max(len(xs), len(ys))):
                 x = xs[i] if i < len(xs) else None
                 y = ys[i] if i < len(ys) else None
-                if x is None or y is None:
-                    diffs.append(f"{name} {kind} #{i}: {fmt(x)} <> {fmt(y)}")
-                elif x[2] != y[2]:
-                    diffs.append(f"{name} {kind} #{i}: {fmt(x)} <> {fmt(y)}")
-                elif x[1] is not None and abs(x[1] - y[1]) > tolerance:
-                    diffs.append(
-                        f"{name} {kind} #{i}: time {x[1]} ms <> {y[1]} ms (> {tolerance} ms): {x[2]}"
-                    )
+                if x is None or y is None or x[2] != y[2]:
+                    diffs.append((False, f"{name} {kind} #{i}: {fmt(x)} <> {fmt(y)}"))
+                    continue
+                if x[1] is None or (kind == "PRESS" and x[2] == "first"):
+                    continue
+                rx, ry = from_press(x[1], pa), from_press(y[1], pb)
+                if abs(rx - ry) > tolerance:
+                    diffs.append((
+                        True,
+                        f"{name} {kind} #{i}: time {rx} ms <> {ry} ms from the press "
+                        f"(> {tolerance} ms): {x[2]}",
+                    ))
     return diffs
 
 
@@ -245,6 +269,7 @@ def main() -> int:
     parser.add_argument("--current", action="store_true", help="also this checkout as it is")
     parser.add_argument("--out", type=Path, default=ROOT / "target" / "launch-gate")
     parser.add_argument("--tolerance-ms", type=int, default=50)
+    parser.add_argument("--keep-targets", action="store_true")
     args = parser.parse_args()
     versions = list(args.ref) + (["current"] if args.current else [])
     if len(versions) < 2:
@@ -254,6 +279,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="launch-gate-"))
     traces = {}
     failures = {}
+    trees = {}
     try:
         for label in versions:
             if label == "current":
@@ -270,19 +296,31 @@ def main() -> int:
                 install_test_check(tree)
             print(f"== {label}: building and tracing", flush=True)
             try:
-                lines, failed = run(tree, label, args.out, current=label == "current")
+                lines, failed = run(tree, label, args.out)
             except BuildFailed as error:
                 return report(args.out, [f"{error}", "NOT COMPARED: a version did not build"], 2)
             traces[label] = parse(lines)
             failures[label] = failed
-            if label != "current":
-                shutil.rmtree(tree)
+            trees[label] = tree
+
+        def rerun(label):
+            print(f"== {label}: only times differ, tracing once more", flush=True)
+            try:
+                lines, failed = run(trees[label], f"{label}", args.out)
+            except BuildFailed:
+                return None
+            return parse(lines), failed
+
+        return summarize(versions, traces, failures, expected, args.tolerance_ms, args.out, rerun)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    return summarize(versions, traces, failures, expected, args.tolerance_ms, args.out)
+        if not args.keep_targets:
+            for label in versions:
+                if label != "current":
+                    shutil.rmtree(target_dir(label), ignore_errors=True)
 
 
-def summarize(versions, traces, failures, expected, tolerance: int, out: Path) -> int:
+def summarize(versions, traces, failures, expected, tolerance: int, out: Path, rerun=None) -> int:
     reference = versions[0]
     summary = []
     incomplete = False
@@ -300,10 +338,18 @@ def summarize(versions, traces, failures, expected, tolerance: int, out: Path) -
     status = 0
     for label in versions[1:]:
         diffs = compare(traces[reference], traces[label], tolerance)
+        if diffs and rerun is not None and all(time_only for time_only, _ in diffs):
+            summary.append(f"{label} vs {reference}: only times differ ({len(diffs)}); traced once more")
+            again = rerun(label)
+            if again is None or again[1] or expected - set(again[0]):
+                summary.append("NOT COMPARED: the second run failed or is missing cases")
+                return report(out, summary, 2)
+            traces[label] = again[0]
+            diffs = compare(traces[reference], traces[label], tolerance)
         if diffs:
             status = 1
             summary.append(f"{label} vs {reference}: {len(diffs)} difference(s)")
-            summary.extend(f"  {d}" for d in diffs)
+            summary.extend(f"  {text}" for _, text in diffs)
         else:
             summary.append(f"{label} vs {reference}: IDENTICAL")
     return report(out, summary, status)

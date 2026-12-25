@@ -19,11 +19,12 @@ TEST_SOURCE = (ROOT / gate.TEST_FILE).read_text()
 EXPECTED = gate.expected_cases(TEST_SOURCE)
 
 
-def trace(case, mode, packets=(('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'),)):
+def trace(case, mode, packets=(('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'),), press=0, note=1000):
     lines = [f'LAUNCH_GATE|{case}|{mode}|STATE|before|launch=false']
     for at, kind, sender, endpoints, payload in packets:
         lines.append(f'LAUNCH_GATE|{case}|{mode}|PKT|{at}|{kind}|{sender}|{endpoints}|{payload}')
-    lines.append(f'LAUNCH_GATE|{case}|{mode}|PRESS|first|0')
+    lines.append(f'LAUNCH_GATE|{case}|{mode}|PRESS|first|{press}')
+    lines.append(f'LAUNCH_GATE|{case}|{mode}|NOTE|{note}|Launch not sent')
     return lines
 
 
@@ -40,7 +41,7 @@ def completed(stdout='', stderr='', code=0):
 
 
 class SummaryTests(unittest.TestCase):
-    def summarize(self, traces, failures=None):
+    def summarize(self, traces, failures=None, rerun=None):
         versions = list(traces)
         failures = failures or {label: [] for label in versions}
         with tempfile.TemporaryDirectory() as out, redirect_stdout(io.StringIO()) as text:
@@ -51,6 +52,7 @@ class SummaryTests(unittest.TestCase):
                 EXPECTED,
                 50,
                 Path(out),
+                rerun,
             )
         return status, text.getvalue()
 
@@ -75,6 +77,42 @@ class SummaryTests(unittest.TestCase):
             status, text = self.summarize({'a': full_trace(), 'b': full_trace({key: trace(*key, packets)})})
             self.assertEqual(status, 1, packets)
             self.assertNotIn('IDENTICAL', text)
+
+    def test_times_are_measured_from_the_press(self):
+        key = ('Accepted', 'Normal')
+        slow = trace(*key, press=120, note=1120)
+        status, text = self.summarize({'a': full_trace(), 'b': full_trace({key: slow})})
+        self.assertEqual(status, 0, text)
+        late = trace(*key, press=0, note=1120)
+        status, text = self.summarize({'a': full_trace(), 'b': full_trace({key: late})})
+        self.assertEqual(status, 1, text)
+
+    def test_a_time_only_difference_is_traced_once_more(self):
+        key = ('Accepted', 'Normal')
+        late = full_trace({key: trace(*key, note=1120)})
+        calls = []
+
+        def settles(label):
+            calls.append(label)
+            return gate.parse(full_trace()), []
+
+        status, text = self.summarize({'a': full_trace(), 'b': late}, rerun=settles)
+        self.assertEqual((status, calls), (0, ['b']), text)
+        self.assertIn('b vs a: IDENTICAL', text)
+        status, text = self.summarize(
+            {'a': full_trace(), 'b': late}, rerun=lambda label: (gate.parse(late), [])
+        )
+        self.assertEqual(status, 1)
+        self.assertNotIn('IDENTICAL', text)
+
+    def test_other_differences_are_not_retried(self):
+        key = ('Accepted', 'Normal')
+        changed = full_trace({key: trace(*key, (('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '07'),))})
+        calls = []
+        status, _ = self.summarize(
+            {'a': full_trace(), 'b': changed}, rerun=lambda label: calls.append(label)
+        )
+        self.assertEqual((status, calls), (1, []))
 
     def test_a_missing_case_is_never_identical(self):
         missing = [line for line in full_trace() if '|ValveBoardNearLimit|TestFire|' not in line]
@@ -114,10 +152,11 @@ class RunTests(unittest.TestCase):
         _, failed = self.run_version(completed(stdout=stdout, code=101), completed(stdout=stdout))
         self.assertIn('normal: cargo exit 101', failed)
 
-    def test_the_current_checkout_builds_in_its_own_folder(self):
+    def test_every_version_builds_in_its_own_folder(self):
         with mock.patch.dict(gate.os.environ, {'CARGO_TARGET_DIR': '/t/shared'}):
-            self.assertEqual(gate.target_dir(False), '/t/shared')
-            self.assertEqual(gate.target_dir(True), '/t/shared/launch-gate-current')
+            self.assertEqual(gate.target_dir('cfc98f99'), '/t/shared/launch-gate-cfc98f99')
+            self.assertEqual(gate.target_dir('origin/dev'), '/t/shared/launch-gate-origin_dev')
+            self.assertEqual(gate.target_dir('current'), '/t/shared/launch-gate-current')
 
     def test_main_prints_no_identical_when_a_version_does_not_build(self):
         with tempfile.TemporaryDirectory() as out, mock.patch.object(
