@@ -527,8 +527,9 @@ const STOP: &[Spec] = &[
         summary: "From Idle until Fire commitment, an Actuator Board, Valve Board or Gateway that was heard and has then been silent for {station.board_offline_display_ms} ms triggers an automatic abort, during a fill and while the stand is idle.",
         details: &[
             "The boards decide first (the Actuator Board closes at once, the Valve Board aborts after 10 s), so a board back in time is not aborted. DAQ and HTFP loss do not abort here.",
-            "The station names the control boards it has not heard yet and warns after 10 s without telemetry; both are display only. After a disconnect abort the watch is off until Reset all boards completes or Clear GSE abort succeeds; a failed or unfinished reset keeps it off.",
-            "Each start of the watch (station start, a switch into Test Fire, the end of an abort or reset) watches only the boards heard in the 12 s before it. While no automatic abort can be claimed (Launch locked, Fire committed, another abort latched, a reset open), a board that is not heard stops being watched. A board left out gives a warning only until it is heard again.",
+            "The station warns after 10 s without telemetry (display only). After a disconnect abort the watch is off until Reset all boards completes or Clear GSE abort succeeds; a failed or unfinished reset keeps it off.",
+            "Each start of the watch (station start, a switch into Test Fire, the end of an abort or reset) watches only the boards heard in the 12 s before it; after a mode switch also those the run before heard at its last check. While no automatic abort can be claimed (Launch locked, Fire committed, another abort latched, a reset open), a board that is not heard stops being watched.",
+            "For a board left out, the automatic ABORT is off until the board is heard again: losing it only warns. A persistent notice names these boards (\"Automatic abort is off until heard: …\").",
             "Only boards count: an app, viewer, streamer or other client that goes away never causes an automatic abort.",
         ],
         modes: TEST_FIRE_ONLY,
@@ -545,7 +546,8 @@ const STOP: &[Spec] = &[
         details: &[
             "Normal, testing and integrated ground test modes only: HITL idles and Test Fire has its own disconnect watch. The thresholds are fixed in code.",
             "After a disconnect abort the safety task stops, so nothing aborts twice. It starts again once Reset all boards has completed or Clear GSE abort has succeeded; a failed or unfinished reset keeps it off.",
-            "Each start of the task (station start, a mode switch, the end of an abort or reset) watches only the boards heard in the 12 s before it. While no automatic abort can be claimed (Launch locked, another abort latched, a reset open, the launch and flight states), a board that is not heard stops being watched. A board left out gives a warning only until it is heard again.",
+            "Each start of the task (station start, a mode switch, the end of an abort or reset) watches only the boards heard in the 12 s before it; after a mode switch also those the run before heard at its last check. While no automatic abort can be claimed (Launch locked, another abort latched, a reset open, the launch and flight states), a board that is not heard stops being watched.",
+            "For a board left out, the automatic ABORT is off until the board is heard again: losing it only warns. A persistent notice names these boards (\"Automatic abort is off until heard: …\").",
             "Only boards count: an app, viewer, streamer or other client that goes away never causes an automatic abort.",
             "An automatic abort is sent before it is saved and waits for no disk. Launch and Fire are refused from the moment it is decided. Clear GSE abort is refused until its record is saved (or the save failed), so the clear is always saved after it.",
             "If power is lost after the Abort was sent and before its record was saved, the station restarts as it was last saved, without this abort latched. The boards that received the Abort stay aborted.",

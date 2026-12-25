@@ -21,11 +21,13 @@ pub(super) async fn run(
     router: &Arc<Router>,
     shutdown: &mut broadcast::Receiver<()>,
     token: crate::runtime_mode::ModeToken,
+    handover: &super::armed::Handover,
+    after_switch: bool,
 ) -> SafetyExit {
     let stop = WatchStop::new();
     let (tx, mut done) = tokio::sync::oneshot::channel();
-    let (updates, mut status) = tokio::sync::watch::channel(0u8);
-    let armed = super::armed::Armed::at_start(state);
+    let (updates, mut status) = tokio::sync::watch::channel(Vec::new());
+    let armed = super::armed::Armed::at_start(state, handover, after_switch);
     let worker = {
         let (state, router, stop) = (state.clone(), router.clone(), stop.0.clone());
         crate::runtime_mode::spawn_thread("safety_abort", move || {
@@ -38,8 +40,8 @@ pub(super) async fn run(
         return SafetyExit::ModeChanged;
     }
     let mut last_warning = 0;
-    let mut notice = None;
-    let exit = loop {
+    let mut notice = super::armed::NotWatched::new(state);
+    loop {
         tokio::select! {
             biased;
             _ = shutdown.recv() => break SafetyExit::Shutdown,
@@ -58,19 +60,15 @@ pub(super) async fn run(
             Ok(()) = status.changed() => {
                 let stage = state.local_flight_state_snapshot();
                 if token.is_current() && liveness_abort_allowed_in_state(stage) {
-                    update_notice(state, *status.borrow_and_update(), &mut notice);
+                    notice.show(&status.borrow_and_update());
                     packet_warning(state, &mut last_warning);
                 } else {
-                    update_notice(state, 0, &mut notice);
+                    notice.show(&[]);
                     last_warning = 0;
                 }
             }
         }
-    };
-    if let Some((_, id)) = notice {
-        state.dismiss_notification(id);
     }
-    exit
 }
 
 /// Display and log only: nothing heard for 10 s, again every 10 s.
@@ -88,35 +86,13 @@ fn packet_warning(state: &AppState, last: &mut u64) {
     }
 }
 
-/// Names the control boards the watch cannot lose yet (never heard in this
-/// run). Display only; it holds no board table and sends nothing.
-fn update_notice(state: &AppState, waiting: u8, shown: &mut Option<(u8, u64)>) {
-    if shown.map_or(0, |(mask, _)| mask) == waiting {
-        return;
-    }
-    if let Some((_, id)) = shown.take() {
-        state.dismiss_notification(id);
-    }
-    if waiting != 0 {
-        let names = BOARDS
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| waiting & (1 << i) != 0)
-            .map(|(_, board)| board.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let text = format!("Disconnects are not watched until heard: {names}.");
-        *shown = Some((waiting, state.add_notification_with_persistence(text, true)));
-    }
-}
-
 fn watch(
     state: &Arc<AppState>,
     router: &Arc<Router>,
     stop: &(std::sync::Mutex<bool>, std::sync::Condvar),
     token: crate::runtime_mode::ModeToken,
     mut armed: super::armed::Armed,
-    updates: tokio::sync::watch::Sender<u8>,
+    updates: tokio::sync::watch::Sender<Vec<Board>>,
 ) -> Result<(SafetyAbortReason, AbortSent), SafetyExit> {
     loop {
         {
@@ -143,11 +119,11 @@ fn watch(
         {
             return Ok((reason, sent));
         }
-        let waiting = BOARDS
-            .iter()
-            .enumerate()
-            .filter(|(_, board)| !armed.contains(board))
-            .fold(0u8, |mask, (i, _)| mask | (1 << i));
+        let waiting: Vec<Board> = BOARDS
+            .into_iter()
+            .filter(|board| !armed.contains(board))
+            .collect();
+        // Every check: the packet warning runs on each.
         updates.send_replace(waiting);
         #[cfg(test)]
         state

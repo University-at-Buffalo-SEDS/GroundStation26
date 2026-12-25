@@ -380,7 +380,8 @@ enum SafetyExit {
 /// After a claimed abort the run ends and nothing is watched, so nothing aborts
 /// twice. Once that abort has ended ([`crate::gse::automatic_abort_ended`]:
 /// Clear GSE abort succeeded or Reset all boards finished) a fresh run starts
-/// (to-do 167). Every run arms only the boards heard within 12 s of its start
+/// (to-do 167). Every run arms only the boards heard within 12 s of its start,
+/// plus after a mode switch those the run before heard at its last check
 /// ([`armed`]); the board table is kept across runs and mode switches.
 pub async fn safety_supervisor(
     state: Arc<AppState>,
@@ -390,6 +391,9 @@ pub async fn safety_supervisor(
     let mut modes = crate::runtime_mode::subscribe();
     // The mode in which a run of this task last aborted.
     let mut aborted_in = None;
+    let handover = armed::Handover::default();
+    // The last run ended at a mode switch.
+    let mut after_switch = false;
     loop {
         // The admission waits out a mode switch, which replaces the claim.
         let (token, open) = {
@@ -401,15 +405,24 @@ pub async fn safety_supervisor(
         let watched = mode_watches_boards(token.mode);
         if watched && !(open && token.mode == crate::station_mode::Mode::TestFire) {
             let after_abort = open || aborted_in == Some(token);
-            match run_watch(&state, &router, &mut shutdown_rx, token, after_abort).await {
+            let start = Start {
+                after_abort,
+                after_switch: std::mem::take(&mut after_switch),
+                handover: &handover,
+            };
+            match run_watch(&state, &router, &mut shutdown_rx, token, start).await {
                 SafetyExit::Shutdown => return,
-                SafetyExit::ModeChanged => continue,
+                SafetyExit::ModeChanged => {
+                    after_switch = true;
+                    continue;
+                }
                 SafetyExit::Claimed => aborted_in = Some(token),
             }
         } else if watched {
             // Test Fire has only the watch: it waits for the open abort.
             aborted_in = Some(token);
         }
+        after_switch = false;
         if token != crate::runtime_mode::token() {
             continue;
         }
@@ -447,7 +460,21 @@ pub async fn safety_task(
     if !mode_watches_boards(token.mode) {
         return;
     }
-    let _ = run_watch(&state, &router, &mut shutdown_rx, token, false).await;
+    let start = Start {
+        after_abort: false,
+        after_switch: false,
+        handover: &armed::Handover::default(),
+    };
+    let _ = run_watch(&state, &router, &mut shutdown_rx, token, start).await;
+}
+
+/// How a run starts. `after_abort`: it follows an automatic abort, or starts
+/// (a mode change) while one lasts. `after_switch`: the run before ended at a
+/// mode switch, and `handover` holds what it heard at its last check.
+struct Start<'a> {
+    after_abort: bool,
+    after_switch: bool,
+    handover: &'a armed::Handover,
 }
 
 async fn run_watch(
@@ -455,12 +482,20 @@ async fn run_watch(
     router: &Arc<Router>,
     shutdown: &mut broadcast::Receiver<()>,
     token: crate::runtime_mode::ModeToken,
-    after_abort: bool,
+    start: Start<'_>,
 ) -> SafetyExit {
     if token.mode == crate::station_mode::Mode::TestFire {
-        test_fire::run(state, router, shutdown, token).await
+        test_fire::run(
+            state,
+            router,
+            shutdown,
+            token,
+            start.handover,
+            start.after_switch,
+        )
+        .await
     } else {
-        safety_loop(state, router, shutdown, token, after_abort).await
+        safety_loop(state, router, shutdown, token, start).await
     }
 }
 
@@ -473,6 +508,8 @@ enum Finding {
         evidence: Vec<crate::alert_condition_producers::Evidence>,
         warnings: Vec<(String, crate::alert_conditions::Key)>,
         log_only: Vec<String>,
+        /// Boards whose loss would abort now if they were armed, but are not.
+        not_watched: Vec<Board>,
     },
     /// The same cycle's packets.
     Packets {
@@ -526,14 +563,13 @@ impl Drop for WatchStop {
 }
 
 /// One run: the abort watch decides and sends on its own thread, this loop
-/// reports, and publishes the automatic flight state. `after_abort`: this
-/// run follows an automatic abort, or starts (a mode change) while one lasts.
+/// reports, and publishes the automatic flight state.
 async fn safety_loop(
     state: &Arc<AppState>,
     router: &Arc<Router>,
     shutdown_rx: &mut broadcast::Receiver<()>,
     token: crate::runtime_mode::ModeToken,
-    after_abort: bool,
+    start: Start<'_>,
 ) -> SafetyExit {
     let mut last_no_packet_warning_ms: u64 = 0;
     let warning_cooldown_ms = env_u64(
@@ -547,13 +583,14 @@ async fn safety_loop(
     let stop = WatchStop::new();
     // After an abort nothing from before this run counts: a board silent
     // since before it is warned about again.
-    if after_abort {
+    if start.after_abort {
         state.safety_tap.lock().unwrap().take();
         for status in state.board_status.lock().unwrap().values_mut() {
             status.warned = false;
         }
     }
-    let armed = armed::Armed::at_start(state);
+    let armed = armed::Armed::at_start(state, start.handover, start.after_switch);
+    let mut notice = armed::NotWatched::new(state);
     let watch = {
         let (state, router, required, stop, behind) = (
             state.clone(),
@@ -653,7 +690,9 @@ async fn safety_loop(
                 evidence,
                 warnings,
                 log_only,
+                not_watched,
             } => {
+                notice.show(&not_watched);
                 // This original finite owner precedes every status/layout/provider wait.
                 // Losing eligibility affects only automatic publication, never health
                 // observation or independent manual/automatic emergency supervision.
@@ -863,6 +902,7 @@ fn abort_watch(
         let mut board_warnings = Vec::new();
         let mut condition_evidence = Vec::new();
         let mut board_log_only = Vec::new();
+        let mut not_watched = Vec::new();
         armed.update(state);
         let required = required.lock().unwrap().clone();
         if let Some(required) = required {
@@ -926,6 +966,23 @@ fn abort_watch(
                         | Board::GatewayBoard
                 );
                 let in_flight_ignored_board = !on_ground && is_ground_board;
+                // HITL never aborts on its own: a board that leaves the
+                // bench is simply absent. Only a board reporting Abort stops it.
+                // The Valve Board counts in Normal (msg182 item 11);
+                // Testing and the integrated ground test only warn.
+                let abort_eligible = (*board != Board::ValveBoard
+                    || token.mode == crate::station_mode::Mode::Normal)
+                    && !crate::runtime_mode::is_hitl()
+                    && !suppress_disconnect_warnings
+                    && (on_ground || !is_ground_board);
+                if liveness_abort_allowed_in_state(current_state)
+                    && abort_eligible
+                    && !in_flight_ignored_board
+                    && !is_av_bay_board(*board)
+                    && !armed.contains(board)
+                {
+                    not_watched.push(*board);
+                }
 
                 if offline {
                     if is_av_bay_board(*board) {
@@ -955,15 +1012,6 @@ fn abort_watch(
                         status.warned = true;
                     }
 
-                    // HITL never aborts on its own: a board that leaves the
-                    // bench is simply absent. Only a board reporting Abort stops it.
-                    // The Valve Board counts in Normal (msg182 item 11);
-                    // Testing and the integrated ground test only warn.
-                    let abort_eligible = (*board != Board::ValveBoard
-                        || token.mode == crate::station_mode::Mode::Normal)
-                        && !crate::runtime_mode::is_hitl()
-                        && !suppress_disconnect_warnings
-                        && (on_ground || !is_ground_board);
                     if liveness_abort_allowed_in_state(current_state)
                         && abort_eligible
                         && !in_flight_ignored_board
@@ -1006,6 +1054,10 @@ fn abort_watch(
             evidence: condition_evidence,
             warnings: board_warnings,
             log_only: board_log_only,
+            not_watched: {
+                not_watched.sort_by_key(|board| board.as_str());
+                not_watched
+            },
         });
 
         // Value-range checks see every packet since the last cycle: those the

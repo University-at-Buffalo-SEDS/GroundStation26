@@ -151,7 +151,7 @@ The rule is: whatever a fresh start in the new mode would have.
     The board table (when each board was last heard) is not reset by a
     switch; it carries over unchanged. A disconnect watch that starts after a
     switch therefore watches only the boards heard in the 12 s before it
-    started. A board silent for longer gives a warning and no abort until it
+    started, plus those the previous run heard at its last check. A board silent for longer gives a warning and no abort until it
     is heard again. After an automatic disconnect abort the watch stops, and
     it starts again when that abort has ended: see
     [the disconnect watch](../gse-pressure-and-liveness.md#disconnect-watch).

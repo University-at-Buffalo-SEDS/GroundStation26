@@ -121,8 +121,11 @@ heartbeat that goes away never causes an automatic abort (Rylan, msg439: "one
 app going down should not abort the entire rocket"). The station's own
 "Ground Station" entry is not watched either.
 
-In Test Fire the station names the control boards it has not heard yet ("Disconnects are not
-watched until heard: …"), and warns after 10 s without any telemetry. Both
+In every mode with a watch the station keeps a notice up naming the boards
+whose automatic abort is off right now because they have not been heard
+since the watch started ("Automatic abort is off until heard: …"; see the
+next section). Losing one of those boards only warns. The notice goes once
+they are heard. Test Fire also warns after 10 s without any telemetry. Both
 are display only.
 
 ### Which boards a watch can lose
@@ -134,12 +137,22 @@ The same rule holds in every mode with a watch:
   automatic abort or a reset. The board table carries over a mode switch, so
   a board that has been silent for longer gives the "No messages from" warning
   and no abort. Once it has been heard, losing it again aborts.
+- After a mode switch the new run also watches the boards the run before
+  heard at its last check. The old run notices the switch only at its next
+  check (up to 0.5 s later) and stops without deciding; without this, a board
+  silent for 11.7 s at the switch would reach the new run past 12 s and not
+  be watched.
 - While no automatic abort can be claimed, a board that is not heard stops
   being watched. That is while another abort is latched, a reset is open,
   Launch is admitted or locked, Fire is committed, or the station is in a
   launch or flight state. When aborts can be claimed again, for example when
   the launch lock is released after an attempt, a board that dropped out in
   the meantime (during the burn) must be heard first.
+
+The automated tests for this run in Normal, Testing and Test Fire
+(`backend/src/safety_task/lost_board_tests.rs`). In the HITL and integrated
+ground test suites they skip themselves; the integrated ground test runs the
+same task as Testing.
 
 ### Disconnect watch after an abort
 

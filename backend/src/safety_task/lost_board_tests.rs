@@ -477,3 +477,122 @@ async fn a_reset_keeps_the_watch_off_until_it_ends() {
     scene.end().await;
     assert!(aborted, "the watch runs again after the reset");
 }
+
+/// Review round 3 SHOULD A: the run before a mode switch notices it only at
+/// its next check and stops there without deciding. A board heard at its last
+/// check and silent for 11.8 s at the switch reaches the new run past 12 s; it
+/// stays armed and its loss aborts, as it would have without the switch.
+async fn a_switch_keeps_a_board_heard_at_the_last_check(target: crate::station_mode::Mode) {
+    let scene = start_scene(FlightState::Idle).await;
+    scene.next_check(Board::ALL).await;
+    // The check's findings have been read; the old run waits for its next.
+    scene.aborts_within(100, Board::ALL, 0).await;
+    heard(&scene.state, Board::ActuatorBoard, 11_800);
+    crate::runtime_mode::switch_to(target, || Ok(()), |_| {}).expect("switch");
+    let aborted = scene
+        .aborts_within(3_000, &others(&[Board::ActuatorBoard]), 0)
+        .await;
+    scene.end().await;
+    assert!(
+        aborted,
+        "a board lost across the switch must abort in {target:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_from_normal_keeps_a_board_heard_at_the_last_check() {
+    crate::mode_suite!(Normal);
+    if in_own_process("a_switch_from_normal_keeps_a_board_heard_at_the_last_check") {
+        return;
+    }
+    a_switch_keeps_a_board_heard_at_the_last_check(crate::station_mode::Mode::TestFire).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_from_test_fire_keeps_a_board_heard_at_the_last_check() {
+    crate::mode_suite!(TestFire);
+    if in_own_process("a_switch_from_test_fire_keeps_a_board_heard_at_the_last_check") {
+        return;
+    }
+    a_switch_keeps_a_board_heard_at_the_last_check(crate::station_mode::Mode::Testing).await;
+}
+
+fn names_not_watched(state: &AppState, board: Board) -> bool {
+    state.notifications_snapshot().iter().any(|note| {
+        note.message
+            .starts_with("Automatic abort is off until heard:")
+            && note.message.contains(board.as_str())
+    })
+}
+
+async fn notice_within(scene: &Scene, ms: u64, fresh: &[Board], board: Board, shown: bool) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(ms) {
+        if names_not_watched(&scene.state, board) == shown {
+            return true;
+        }
+        scene.aborts_within(50, fresh, 0).await;
+    }
+    names_not_watched(&scene.state, board) == shown
+}
+
+/// Review round 3 SHOULD B: a board whose automatic abort is off (not heard
+/// since the run started) is named in a persistent notice, in Normal as in
+/// Test Fire, until it is heard; then the notice goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_boards_without_an_automatic_abort_are_named() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("the_boards_without_an_automatic_abort_are_named") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    let fresh = others(&[Board::ActuatorBoard]);
+    assert!(notice_within(&scene, 1_000, Board::ALL, Board::ActuatorBoard, false).await);
+    // Lost while a reset is open: not armed afterwards.
+    let barrier = &scene.state.operator_admission_barrier;
+    barrier.store(77, Ordering::Release);
+    heard(&scene.state, Board::ActuatorBoard, 13_000);
+    scene.aborts_within(1_500, &fresh, 0).await;
+    barrier.store(0, Ordering::Release);
+    assert!(
+        notice_within(&scene, 3_000, &fresh, Board::ActuatorBoard, true).await,
+        "the board without an automatic abort is named"
+    );
+    assert!(!names_not_watched(&scene.state, Board::ValveBoard));
+    heard(&scene.state, Board::ActuatorBoard, 0);
+    assert!(
+        notice_within(&scene, 3_000, Board::ALL, Board::ActuatorBoard, false).await,
+        "heard again, it is armed and no longer named"
+    );
+    scene.end().await;
+}
+
+/// Review round 3 LOW: with every board heard the check does not read the
+/// launch journal, so a long journal write does not hold up the watch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_launch_journal_does_not_hold_up_the_watch() {
+    crate::mode_suite!(Normal, TestFire);
+    if in_own_process("a_busy_launch_journal_does_not_hold_up_the_watch") {
+        return;
+    }
+    let scene = start_scene(FlightState::Idle).await;
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let holder = {
+        let state = scene.state.clone();
+        std::thread::spawn(move || {
+            let _journal = state.launch_history.lock().unwrap();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(2_500));
+        })
+    };
+    held_rx.recv().unwrap();
+    let before = scene.state.gse.abort_watch_cycles_for_test();
+    scene.aborts_within(2_000, Board::ALL, 0).await;
+    let checks = scene.state.gse.abort_watch_cycles_for_test() - before;
+    holder.join().unwrap();
+    scene.end().await;
+    assert!(
+        checks >= 2,
+        "only {checks} checks ran while the journal was held"
+    );
+}
