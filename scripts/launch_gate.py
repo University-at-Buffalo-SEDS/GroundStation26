@@ -32,11 +32,14 @@ lines) and must all appear in both modes in every version.
 
 Equal means: the same packets in the same order with the same type, sender,
 endpoints and payload; the same notifications in the same order; the same
-state lines; the same presses; packet and note times within the tolerance.
-Times are compared from the press: an entry at or after the moment the first
-press returned is measured from that moment (so a press that takes longer
-under load shifts nothing after it); an entry during the press (its own
-packets) is measured from the press start.
+state lines; the same presses; packet and note times after the press within
+the tolerance. Times after the press are measured from the moment the first
+press returned, so a press that takes longer under load shifts nothing after
+it. Entries written during the press itself (before it returned, in either
+version) are compared by count, order, kind and payload, never by time:
+their times only show how long the press's own work (disk writes included)
+took on this machine. Their spread is reported in its own informational
+section (PRESS-INTERNAL TIMES), so a real slowdown stays visible.
 
 Load: the runs use real time. When the only differences of a version are
 times, that version and the reference are traced once more (the reference
@@ -275,8 +278,9 @@ def from_press(at: int, press: int) -> int:
     return at - press if at >= press else at
 
 
-def compare(reference, other, tolerance: int) -> list[tuple[bool, str]]:
-    """(time only, text) for every difference."""
+def compare(reference, other, tolerance: int, spread=None) -> list[tuple[bool, str]]:
+    """(time only, text) for every difference. The time gaps of entries
+    written during the press go to `spread` (case, kind, index, ms, ms)."""
     diffs: list[tuple[bool, str]] = []
     for key in sorted(set(reference) | set(other)):
         a, b = reference.get(key), other.get(key)
@@ -295,6 +299,10 @@ def compare(reference, other, tolerance: int) -> list[tuple[bool, str]]:
                     diffs.append((False, f"{name} {kind} #{i}: {fmt(x)} <> {fmt(y)}"))
                     continue
                 if x[1] is None or (kind == "PRESS" and x[2] == "first"):
+                    continue
+                if x[1] < pa or y[1] < pb:
+                    if spread is not None:
+                        spread.append((name, kind, i, x[1], y[1]))
                     continue
                 rx, ry = from_press(x[1], pa), from_press(y[1], pb)
                 if abs(rx - ry) > tolerance:
@@ -398,7 +406,10 @@ def summarize(
     def compared(label):
         prefixes = notes if label == under_test else ()
         other, matched = split_expected(traces[reference], traces[label], prefixes)
-        return compare(traces[reference], other, tolerance), matched
+        spread.clear()
+        return compare(traces[reference], other, tolerance, spread), matched
+
+    spread: list = []
 
     for label in versions[1:]:
         diffs, matched = compared(label)
@@ -412,6 +423,19 @@ def summarize(
                 traces[name] = again[0]
                 rerun_done.add(name)
             diffs, matched = compared(label)
+        if spread:
+            worst = max(spread, key=lambda e: abs(e[3] - e[4]))
+            gap = abs(worst[3] - worst[4])
+            summary.append(
+                f"PRESS-INTERNAL TIMES ({label} vs {reference}, informational, not compared): "
+                f"{len(spread)} entries, largest gap {gap} ms "
+                f"({worst[0]} {worst[1]} #{worst[2]}: {worst[3]} ms <> {worst[4]} ms from the press start)"
+            )
+            summary.extend(
+                f"  {e[0]} {e[1]} #{e[2]}: {e[3]} ms <> {e[4]} ms"
+                for e in spread
+                if abs(e[3] - e[4]) > tolerance
+            )
         if matched:
             summary.append(f"EXPECTED NOTES ({label}, scripts/launch_gate_expected.json): {len(matched)}")
             summary.extend(f"  {text}" for text in matched)

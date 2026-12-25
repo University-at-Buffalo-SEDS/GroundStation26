@@ -79,6 +79,43 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(status, 1, packets)
             self.assertNotIn('IDENTICAL', text)
 
+    PRESS_PACKETS = (
+        ('0', 'FLIGHT_COMMAND', 'GS', 'FLIGHT_CONTROLLER', '01'),
+        ('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'),
+    )
+
+    def pressed(self, packets, press=20, note=1000):
+        key = ('Accepted', 'Normal')
+        return full_trace({key: trace(*key, packets, press=press, note=note)})
+
+    def test_press_internal_time_jitter_passes_and_is_reported(self):
+        late = (('0', 'FLIGHT_COMMAND', 'GS', 'FLIGHT_CONTROLLER', '01'),
+                ('54', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '06'))
+        status, text = self.summarize(
+            {'a': self.pressed(self.PRESS_PACKETS), 'b': self.pressed(late, press=60, note=1040)}
+        )
+        self.assertEqual(status, 0, text)
+        self.assertIn('PRESS-INTERNAL TIMES', text)
+        self.assertIn('largest gap 54 ms', text)
+        self.assertIn('b vs a: IDENTICAL', text)
+
+    def test_press_internal_order_payload_or_count_differences_fail(self):
+        a = self.pressed(self.PRESS_PACKETS)
+        swapped = self.pressed(tuple(reversed(self.PRESS_PACKETS)))
+        payload = self.pressed((self.PRESS_PACKETS[0], ('0', 'VALVE_COMMAND', 'GS', 'VALVE_BOARD', '07')))
+        fewer = self.pressed(self.PRESS_PACKETS[:1])
+        for b in (swapped, payload, fewer):
+            status, text = self.summarize({'a': a, 'b': b})
+            self.assertEqual(status, 1, text)
+            self.assertNotIn('IDENTICAL', text)
+
+    def test_a_post_press_shift_of_60_ms_still_fails(self):
+        status, text = self.summarize(
+            {'a': self.pressed(self.PRESS_PACKETS), 'b': self.pressed(self.PRESS_PACKETS, note=1060)}
+        )
+        self.assertEqual(status, 1, text)
+        self.assertNotIn('IDENTICAL', text)
+
     def test_times_are_measured_from_the_press(self):
         key = ('Accepted', 'Normal')
         slow = trace(*key, press=120, note=1120)

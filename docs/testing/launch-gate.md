@@ -59,7 +59,9 @@ python3 scripts/launch_gate.py --ref cfc98f99 --ref origin/dev --current
   an extra packet and a 60 ms time shift each count as a difference, that
   times are measured from the press, that a time-only difference is traced
   once more (and only that), that every version has its own build folder,
-  and that an expected note passes and is listed, an unlisted note fails, an
+  that press-internal time jitter passes and is reported while a
+  press-internal order, payload or count difference fails and a 60 ms shift
+  after the press still fails, and that an expected note passes and is listed, an unlisted note fails, an
   expected note never hides a packet difference, applies only to the version
   under test, and that only kind `NOTE` can be listed.
 
@@ -105,13 +107,20 @@ Each trace line starts with `LAUNCH_GATE|<case>|<mode>|`:
 
 Two traces are equal when they have the same packets in the same order (type,
 sender, endpoints and payload), the same notes, presses and state lines, and
-packet and note times within 50 ms of each other (`--tolerance-ms`). Times
-are compared from the press: an entry at or after the moment the first press
-returned (`PRESS|first|<ms>`) is measured from that moment, so a press that
-takes longer on a loaded machine shifts nothing after it; an entry during the
-press (its own packets) is measured from the press start. The runs use real
-time; the jitter seen between versions is about 5 ms on an idle machine and
-up to about 50 ms from the press under heavy load.
+packet and note times after the press within 50 ms of each other
+(`--tolerance-ms`). Times after the press are measured from the moment the
+first press returned (`PRESS|first|<ms>`), so a press that takes longer on a
+loaded machine shifts nothing after it.
+
+The entries the press itself writes (before it returned, in either version)
+are compared by count, order, kind and payload, but not by time. Their times
+only show how long the press's own work, disk writes included, took on that
+machine: gaps of 51-114 ms were seen between unchanged versions
+(cfc98f99 and dev). Their gaps are reported in their own informational
+section, `PRESS-INTERNAL TIMES` (the number of entries, the largest gap, and
+each gap over the tolerance), so a real slowdown stays visible without
+failing the gate. The runs use real time; after the press the jitter seen
+between versions is about 5 ms on an idle machine.
 
 ## Limits
 
