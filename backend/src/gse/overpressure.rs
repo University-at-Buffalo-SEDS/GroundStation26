@@ -586,11 +586,13 @@ pub(crate) fn degraded_refusal(rt: &Runtime, cmd: &TelemetryCommand) -> Option<S
     rt.overpressure.lock().degraded(rt.now())
 }
 
-/// Launch admitted (T-clock sticky inhibit) or in flight (the station's own
-/// state, or the Flight Computer's last report).
+/// Launch admitted (T-clock sticky inhibit) or in flight, by the station's
+/// own record and state only. The Flight Computer's report alone does not
+/// count here: an FC misreporting a flight phase on the pad must not leave
+/// PILOT open at the end of a main-valve window. The broadcast Abort still
+/// passes the shared decision, which the FC's report does refuse.
 fn launched(state: &AppState, inhibited: bool) -> bool {
     inhibited
-        || automatic_abort::fc_reports_post_launch(state)
         || matches!(
             state.local_flight_state_snapshot(),
             FlightState::Launch
@@ -817,10 +819,11 @@ impl Monitor {
                     }
                     if burn {
                         // A Launch admitted during the main-valve window: no
-                        // automatic valve action or Abort from then on.
-                        log::error!(
-                            "tank overpressure: main-valve window ended after Launch was admitted; no pilot close and no Abort sent"
-                        );
+                        // automatic valve action or Abort from then on. Shown
+                        // once: the latch is Aborted from here on.
+                        let message = "Tank overpressure: main-valve window ended after launch: PILOT left open, no automatic Abort.".to_string();
+                        log::error!("{message}");
+                        step.alarms.push(message);
                     } else {
                         // Pilot closed first, then Abort, in that order.
                         step.valves = vec![(0, false)];

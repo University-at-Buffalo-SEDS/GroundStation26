@@ -293,43 +293,67 @@ async fn after_launch_admission_overpressure_only_alarms() {
     );
 }
 
-/// The main-valve window ends after launch (a Launch on record, or the Flight
-/// Computer reporting a flight phase): no pilot close and no Abort, only what
-/// was already done before it.
+/// The main-valve window ends after launch (a Launch on record): no pilot
+/// close and no Abort, only what was already done before it, and the
+/// operator is told once.
 #[tokio::test]
 async fn a_main_valve_window_ending_after_launch_sends_no_pilot_close_or_abort() {
-    for fc_report in [false, true] {
-        let mut f = Fixture::new().await;
-        f.lead(960.0);
-        f.sample(965.0);
-        assert!(f.has(PILOT_OPEN), "main valve opened");
-        let before = f.commands().len();
-        if fc_report {
-            crate::fc_phase::observe(
-                &f.state,
-                FlightState::InFlight as u8,
-                crate::fc_phase::Source::FcFlightState,
-                1,
-            );
-        } else {
-            f.state
-                .launch_history
-                .lock()
-                .unwrap()
-                .inhibit_automatic_actions()
-                .unwrap();
-        }
-        f.advance(3_000);
-        f.advance(5_000);
-        assert!(
-            !f.has(PILOT_CLOSE),
-            "no pilot close after launch (fc report {fc_report}): {:?}",
-            f.commands()
-        );
-        assert_eq!(f.commands().len(), before, "{:?}", f.commands());
-        assert!(!f.state.abort_indicator_latched());
-        assert_eq!(f.latch().unwrap().abort, overpressure::AbortStage::Aborted);
-    }
+    let mut f = Fixture::new().await;
+    f.lead(960.0);
+    f.sample(965.0);
+    assert!(f.has(PILOT_OPEN), "main valve opened");
+    let before = f.commands().len();
+    f.state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
+    f.advance(3_000);
+    f.advance(5_000);
+    assert!(
+        !f.has(PILOT_CLOSE),
+        "no pilot close after launch: {:?}",
+        f.commands()
+    );
+    assert_eq!(f.commands().len(), before, "{:?}", f.commands());
+    assert!(!f.state.abort_indicator_latched());
+    assert_eq!(f.latch().unwrap().abort, overpressure::AbortStage::Aborted);
+    let notices = f
+        .state
+        .notifications_snapshot()
+        .iter()
+        .filter(|n| {
+            n.message.contains(
+                "main-valve window ended after launch: PILOT left open, no automatic Abort",
+            )
+        })
+        .count();
+    assert_eq!(notices, 1, "{:?}", f.state.notifications_snapshot());
+}
+
+/// An FC that reports a flight phase on the pad, with no Launch on record,
+/// does not stop the main-valve window from closing PILOT. The broadcast
+/// Abort is still refused by the FC's post-launch report (shared decision).
+#[tokio::test]
+async fn an_fc_misreporting_flight_on_the_pad_does_not_leave_pilot_open() {
+    let mut f = Fixture::new().await;
+    f.lead(960.0);
+    f.sample(965.0);
+    assert!(f.has(PILOT_OPEN), "main valve opened");
+    crate::fc_phase::observe(
+        &f.state,
+        FlightState::InFlight as u8,
+        crate::fc_phase::Source::FcFlightState,
+        1,
+    );
+    f.advance(3_000);
+    assert!(
+        f.position(PILOT_CLOSE) > f.position(PILOT_OPEN),
+        "PILOT closed at the end of the window: {:?}",
+        f.commands()
+    );
+    assert_eq!(f.latch().unwrap().abort, overpressure::AbortStage::Aborted);
 }
 
 #[tokio::test]
