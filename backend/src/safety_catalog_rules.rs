@@ -28,7 +28,7 @@ const TANK: &[Spec] = &[
         details: &[
             "Order: relief (as above), PILOT open, and the Actuator Board overpressure abort immediately if the relief stage has not already sent it; after the window: PILOT close, then the broadcast automatic Abort. The Actuator Board command never touches PILOT, so it does not wait. The broadcast Abort is sent only after the window, so neither the station's abort fence nor the Valve Board's abort safe state (which closes PILOT) can cut it short.",
             "If Abort is not admitted (already aborted, Stop pending, Launch admitted) the station alarms; Dump and Vent stay open.",
-            "If the main-valve window ends after launch (a Launch on record), PILOT is not closed and no Abort is sent.",
+            "If the main-valve window ends after launch (a Launch on record, or the Flight Computer reporting a flight phase), PILOT is not closed and no Abort is sent.",
             "While a Launch, another abort's record or a Clear GSE abort is being saved, the Abort is owed: it is sent once that is done (not after a saved Launch), and PILOT is not opened again.",
             "Detection, relief and Abort wait for no disk: they run on a thread of their own, from the readings as the radio or umbilical delivers them (the only source while that thread runs). Only while a Launch is being saved is nothing judged; the readings are judged when the save ends.",
         ],
@@ -574,10 +574,12 @@ const STOP: &[Spec] = &[
             "A Launch is admitted just before it is saved. An automatic abort, or an automatic supply close, that comes up while the save runs (or while a station mode change restores the qualification) waits for it: not sent if the Launch was saved, sent if the save failed.",
             "The one automatic valve action after Launch is the Valve Board's own auto-vent once its link or continuity has been lost for 150 s (never before Launch + 60 s); it is not an Abort. See \"Valve Board auto-vent after Launch\".",
             "The one exception is a Launch the boards received only in part: see \"Partly delivered Launch is aborted\".",
+            "The Flight Computer's own report counts too: while its last reported phase (received in the last 60 s) is Launch, a flight phase, Landed or Recovery, every automatic abort and automatic valve action is refused, even if the station itself is in Startup or Idle (a station restart mid-flight with the launch journal lost).",
         ],
         modes: ALL,
         enforced_in: &[
             "backend/src/gse/automatic_abort.rs:stage_allows_automatic_abort",
+            "backend/src/gse/automatic_abort.rs:fc_reports_post_launch",
             "backend/src/gse/automatic_abort.rs:admit_launch",
             "backend/src/gse.rs:automatic_abort_allowed",
             "backend/src/mission_phase.rs:MissionPhase::automatic_aborts_allowed",

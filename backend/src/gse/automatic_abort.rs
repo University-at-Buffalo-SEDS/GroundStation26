@@ -386,6 +386,39 @@ pub(super) fn stage_allows_automatic_abort(stage: FlightState) -> bool {
     )
 }
 
+/// How long the Flight Computer's last reported post-launch phase keeps the
+/// automatic aborts refused after it was received. The FC reports its state
+/// several times a second in flight; an FC unheard for this long (switched off
+/// after a recovery, or out of radio range) no longer holds them.
+pub(crate) const FC_POST_LAUNCH_HOLD_MS: u64 = 60_000;
+
+/// The Flight Computer reported a launch, flight, landed or recovery phase in
+/// the last [`FC_POST_LAUNCH_HOLD_MS`] (its BOARD_STATE_STATUS or its own
+/// FLIGHT_STATE, `fc_phase`), whatever the station's own state says. After a
+/// station restart mid-flight with the launch journal lost, the station boots
+/// in Startup and its own state may not follow the FC at once (or at all,
+/// after an Aborted restore); this keeps every automatic abort and automatic
+/// valve action refused meanwhile (Rylan 2026-12-26: "auto abort should not
+/// trigger after launch"). A manual Abort is never affected.
+// Safety catalog (About safety): no-automatic-abort-after-launch. Keep backend/src/safety_catalog_rules.rs in step.
+pub(crate) fn fc_reports_post_launch(state: &AppState) -> bool {
+    let now = crate::telemetry_task::get_current_timestamp_ms();
+    state.fc_phase.snapshot().is_some_and(|seen| {
+        matches!(
+            seen.phase,
+            FlightState::Launch
+                | FlightState::Ascent
+                | FlightState::Coast
+                | FlightState::Apogee
+                | FlightState::Descent
+                | FlightState::Reefing
+                | FlightState::InFlight
+                | FlightState::Landed
+                | FlightState::Recovery
+        ) && now.saturating_sub(seen.received_ms) <= FC_POST_LAUNCH_HOLD_MS
+    })
+}
+
 pub(crate) enum Decision {
     Claimed(AutomaticAbortClaim),
     /// A disconnect abort while in Startup, where none is armed.
@@ -452,8 +485,9 @@ pub(crate) fn automatic_abort_ended(state: &AppState) -> bool {
 }
 
 /// True from the Launch press on until Launch is unlocked again: Fire is
-/// committed, Launch is locked by a real attempt (the launch journal), or the
-/// station is in a launch, flight, landed or recovery state. Launch is
+/// committed, Launch is locked by a real attempt (the launch journal), the
+/// station is in a launch, flight, landed or recovery state, or the Flight
+/// Computer reports one ([`fc_reports_post_launch`]). Launch is
 /// unlocked again only by the station's own release (every board reads back
 /// healthy in Startup or Idle, which Reset all boards also reaches) or by the
 /// undo of a Launch that reached no board; the station is then before a new
@@ -462,6 +496,7 @@ pub(crate) fn automatic_abort_ended(state: &AppState) -> bool {
 pub(crate) fn launch_happened(state: &AppState) -> Option<bool> {
     let owner = &state.gse.abort;
     if owner.fire_committed()
+        || fc_reports_post_launch(state)
         || matches!(
             state.local_flight_state_snapshot(),
             FlightState::Launch
@@ -528,7 +563,7 @@ fn claim_from_source(
         {
             return Decision::Startup(stage);
         }
-        if !stage_allows_automatic_abort(stage) {
+        if !stage_allows_automatic_abort(stage) || fc_reports_post_launch(state) {
             return Decision::Unavailable;
         }
         #[cfg(test)]
@@ -597,6 +632,7 @@ pub(super) fn within_abort_boundary<T>(
         if inhibited
             || (!hitl && owner.fire_committed())
             || !stage_allows_automatic_abort(state.local_flight_state_snapshot())
+            || fc_reports_post_launch(state)
         {
             return Some(None);
         }

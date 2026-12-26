@@ -293,11 +293,12 @@ async fn after_launch_admission_overpressure_only_alarms() {
     );
 }
 
-/// The main-valve window ends after launch (a Launch on record): no pilot
-/// close and no Abort, only what was already done before it.
+/// The main-valve window ends after launch (a Launch on record, or the Flight
+/// Computer reporting a flight phase): no pilot close and no Abort, only what
+/// was already done before it.
 #[tokio::test]
 async fn a_main_valve_window_ending_after_launch_sends_no_pilot_close_or_abort() {
-    for fc_report in [false] {
+    for fc_report in [false, true] {
         let mut f = Fixture::new().await;
         f.lead(960.0);
         f.sample(965.0);

@@ -586,9 +586,11 @@ pub(crate) fn degraded_refusal(rt: &Runtime, cmd: &TelemetryCommand) -> Option<S
     rt.overpressure.lock().degraded(rt.now())
 }
 
-/// Launch admitted (T-clock sticky inhibit) or in flight.
+/// Launch admitted (T-clock sticky inhibit) or in flight (the station's own
+/// state, or the Flight Computer's last report).
 fn launched(state: &AppState, inhibited: bool) -> bool {
     inhibited
+        || automatic_abort::fc_reports_post_launch(state)
         || matches!(
             state.local_flight_state_snapshot(),
             FlightState::Launch

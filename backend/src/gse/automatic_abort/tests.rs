@@ -705,3 +705,75 @@ fn old_saved_record_defaults_to_no_automatic_abort_claim() {
     let restored: operational::Saved = serde_json::from_value(old).unwrap();
     assert!(!restored.automatic_abort_claimed);
 }
+
+/// A station restart mid-flight with the launch journal lost boots before
+/// launch (Startup or Idle) while the rocket flies: the Flight Computer's own
+/// report of a post-launch phase refuses every automatic abort, whatever the
+/// station's state says (Rylan 2026-12-26: "auto abort should not trigger
+/// after launch"). An FC heard in a pre-launch phase leaves them armed.
+#[tokio::test]
+async fn an_fc_reporting_post_launch_refuses_automatic_aborts_after_a_restart() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, router, seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    // Pre-launch FC report: automatic aborts stay armed.
+    crate::fc_phase::observe(
+        &state,
+        FlightState::Armed as u8,
+        crate::fc_phase::Source::FcStateReport,
+        1,
+    );
+    assert!(!fc_reports_post_launch(&state));
+    assert!(automatic_abort_allowed(&state));
+    for (step, phase) in [
+        FlightState::Launch,
+        FlightState::InFlight,
+        FlightState::Descent,
+        FlightState::Landed,
+        FlightState::Recovery,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        crate::fc_phase::observe(
+            &state,
+            phase as u8,
+            crate::fc_phase::Source::FcFlightState,
+            2 + step as i64,
+        );
+        for station in [FlightState::Startup, FlightState::Idle] {
+            state.set_preexisting_flight_state_for_test(station);
+            let generation = automatic_generation(&state);
+            assert!(fc_reports_post_launch(&state), "{phase:?}");
+            assert_eq!(launch_happened(&state), Some(true), "{phase:?}");
+            assert!(!automatic_abort_allowed(&state), "{phase:?} {station:?}");
+            assert!(claim_automatic_abort(&state).is_none(), "{phase:?} {station:?}");
+            assert!(!matches!(
+                claim_liveness_abort(&state),
+                Decision::Claimed(_)
+            ));
+            assert!(
+                !queue_automatic_abort_for_generation(&state, &router, generation, "test")
+                    .unwrap()
+            );
+            assert!(
+                !queue_automatic_supply_close(
+                    &state,
+                    &router,
+                    crate::rocket_commands::ActuatorBoardCommands::NitrousClose as u8,
+                    generation
+                )
+                .unwrap()
+            );
+            assert_eq!(accept_observed_abort(&state, true, generation), Some(false));
+        }
+    }
+    // The operator's Abort is never refused.
+    assert_eq!(
+        accept_observed_abort(&state, false, automatic_generation(&state)),
+        Some(true)
+    );
+    router.process_all_queues_with_timeout(0).unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 0, "no automatic ABORT left the station");
+    let _ = std::fs::remove_file(path);
+}
