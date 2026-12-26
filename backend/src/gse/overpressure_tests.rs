@@ -293,6 +293,44 @@ async fn after_launch_admission_overpressure_only_alarms() {
     );
 }
 
+/// The main-valve window ends after launch (a Launch on record): no pilot
+/// close and no Abort, only what was already done before it.
+#[tokio::test]
+async fn a_main_valve_window_ending_after_launch_sends_no_pilot_close_or_abort() {
+    for fc_report in [false] {
+        let mut f = Fixture::new().await;
+        f.lead(960.0);
+        f.sample(965.0);
+        assert!(f.has(PILOT_OPEN), "main valve opened");
+        let before = f.commands().len();
+        if fc_report {
+            crate::fc_phase::observe(
+                &f.state,
+                FlightState::InFlight as u8,
+                crate::fc_phase::Source::FcFlightState,
+                1,
+            );
+        } else {
+            f.state
+                .launch_history
+                .lock()
+                .unwrap()
+                .inhibit_automatic_actions()
+                .unwrap();
+        }
+        f.advance(3_000);
+        f.advance(5_000);
+        assert!(
+            !f.has(PILOT_CLOSE),
+            "no pilot close after launch (fc report {fc_report}): {:?}",
+            f.commands()
+        );
+        assert_eq!(f.commands().len(), before, "{:?}", f.commands());
+        assert!(!f.state.abort_indicator_latched());
+        assert_eq!(f.latch().unwrap().abort, overpressure::AbortStage::Aborted);
+    }
+}
+
 #[tokio::test]
 async fn latched_error_blocks_reclosure_until_acknowledged_below_relief() {
     let mut f = Fixture::new().await;

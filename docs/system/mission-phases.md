@@ -98,6 +98,8 @@ state alone (the HITL column above).
   `gse::automatic_abort_allowed` / `stage_allows_automatic_abort`. A Launch is admitted
   just before it is saved (`AbortOwner::admit_launch`): an automatic abort that comes up
   during the save waits for it, and goes only if the save failed.
+  If a tank overpressure main-valve window ends after launch, PILOT is not closed and no
+  Abort is sent.
   `gse/automatic_abort.rs::no_automatic_abort_path_acts_after_launch` enumerates every
   automatic path:
   - liveness abort;

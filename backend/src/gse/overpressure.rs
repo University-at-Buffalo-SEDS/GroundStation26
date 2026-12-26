@@ -813,9 +813,17 @@ impl Monitor {
                     if let Some(l) = &mut self.latch {
                         l.abort = AbortStage::Aborted;
                     }
-                    // Pilot closed first, then Abort, in that order.
-                    step.valves = vec![(0, false)];
-                    step.abort = true;
+                    if burn {
+                        // A Launch admitted during the main-valve window: no
+                        // automatic valve action or Abort from then on.
+                        log::error!(
+                            "tank overpressure: main-valve window ended after Launch was admitted; no pilot close and no Abort sent"
+                        );
+                    } else {
+                        // Pilot closed first, then Abort, in that order.
+                        step.valves = vec![(0, false)];
+                        step.abort = true;
+                    }
                 }
             }
             (None, Level::Untrusted(psi)) => {
