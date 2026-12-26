@@ -992,6 +992,19 @@ async fn a_test_fire_burn_ends_pilot_after_the_burn_window() {
     );
 }
 
+/// `watch` until a read is not busy: the service reads every 100 ms, so a
+/// single busy read there is followed by another; a test that steps the
+/// state once per read must not lose that step to a busy lock.
+fn settled_watch(state: &AppState, router: &Router) {
+    for _ in 0..200 {
+        if watch(state, router).is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("every PILOT read stayed busy");
+}
+
 /// A listening RRLS admits no Launch of its own: its attempt starts when it
 /// saw the station's state move from before Launch into Launch or flight.
 /// One that started in flight (a restart) never counts the evidence.
@@ -1009,25 +1022,25 @@ async fn an_rrls_counts_pilot_from_the_launch_it_saw() {
     // Started in flight (a restart): the evidence does not count.
     let state = crate::state::tests::test_app_state().await;
     state.set_preexisting_flight_state_for_test(FlightState::InFlight);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     fc_reports(&state, FlightState::Ascent);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(!ended(), "no Launch seen by this process");
     // Armed, then the primary's Launch.
     let state = crate::state::tests::test_app_state().await;
     state.set_preexisting_flight_state_for_test(FlightState::Armed);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     state.set_preexisting_flight_state_for_test(FlightState::Launch);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(!ended());
     valve_reports_pilot_open(&state);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(
         ended(),
         "the VB reported PILOT open after the Launch it saw"
     );
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(!ended(), "the attempt ended");
 }
 
