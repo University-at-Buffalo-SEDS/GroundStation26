@@ -615,6 +615,9 @@ pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
         history.release_launch_lock().unwrap_or(false)
     };
     if released {
+        // An FC still reporting a launch or flight phase (a hang-fire it was
+        // not reset from, or a misreport) no longer holds automatic aborts.
+        state.fc_phase.release_hold();
         state.set_launch_indicator_latched(false);
         state.add_notification(
             "Launch unlocked: every board on the network reads back healthy in Startup or Idle."

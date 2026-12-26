@@ -386,15 +386,13 @@ pub(super) fn stage_allows_automatic_abort(stage: FlightState) -> bool {
     )
 }
 
-/// How long the Flight Computer's last reported post-launch phase keeps the
-/// automatic aborts refused after it was received. The FC reports its state
-/// several times a second in flight; an FC unheard for this long (switched off
-/// after a recovery, or out of radio range) no longer holds them.
-pub(crate) const FC_POST_LAUNCH_HOLD_MS: u64 = 60_000;
-
 /// The Flight Computer reported a launch, flight, landed or recovery phase in
-/// the last [`FC_POST_LAUNCH_HOLD_MS`] (its BOARD_STATE_STATUS or its own
-/// FLIGHT_STATE, `fc_phase`), whatever the station's own state says. After a
+/// the last 60 s (`fc_phase::POST_LAUNCH_HOLD`; its BOARD_STATE_STATUS or its
+/// own FLIGHT_STATE), whatever the station's own state says. Ended at once by
+/// an FC report of any pre-launch phase (Idle and the fill states included),
+/// by Launch being unlocked and by Reset all (a new automatic generation);
+/// after either of those an FC still reporting a post-launch phase holds
+/// again only once it has reported a pre-launch one. After a
 /// station restart mid-flight with the launch journal lost, the station boots
 /// in Startup and its own state may not follow the FC at once (or at all,
 /// after an Aborted restore); this keeps every automatic abort and automatic
@@ -402,21 +400,7 @@ pub(crate) const FC_POST_LAUNCH_HOLD_MS: u64 = 60_000;
 /// trigger after launch"). A manual Abort is never affected.
 // Safety catalog (About safety): no-automatic-abort-after-launch. Keep backend/src/safety_catalog_rules.rs in step.
 pub(crate) fn fc_reports_post_launch(state: &AppState) -> bool {
-    let now = crate::telemetry_task::get_current_timestamp_ms();
-    state.fc_phase.snapshot().is_some_and(|seen| {
-        matches!(
-            seen.phase,
-            FlightState::Launch
-                | FlightState::Ascent
-                | FlightState::Coast
-                | FlightState::Apogee
-                | FlightState::Descent
-                | FlightState::Reefing
-                | FlightState::InFlight
-                | FlightState::Landed
-                | FlightState::Recovery
-        ) && now.saturating_sub(seen.received_ms) <= FC_POST_LAUNCH_HOLD_MS
-    })
+    state.fc_phase.post_launch_hold(automatic_generation(state))
 }
 
 pub(crate) enum Decision {

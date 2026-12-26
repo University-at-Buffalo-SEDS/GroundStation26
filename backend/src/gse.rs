@@ -21,7 +21,7 @@ mod rrls_http_tests;
 pub(crate) mod reset_generation;
 pub(crate) use automatic_abort::{
     AutomaticAbortClaim, Decision as AbortDecision, ModeSwitchHold, automatic_abort_ended,
-    decide_automatic_abort, decide_liveness_abort, fc_reports_post_launch, hold_for_mode_switch, launch_happened,
+    decide_automatic_abort, decide_liveness_abort, hold_for_mode_switch, launch_happened,
     send_claimed as send_automatic_abort,
 };
 #[cfg(test)]

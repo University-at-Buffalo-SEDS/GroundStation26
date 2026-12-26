@@ -101,7 +101,10 @@ state alone (the HITL column above).
   The Flight Computer's own report counts too (`fc_reports_post_launch`): while its last
   reported phase, received in the last 60 s, is Launch, a flight phase, Landed or Recovery,
   every automatic abort and automatic valve action is refused, even with the station in
-  Startup or Idle after a restart mid-flight that lost the launch journal. If a tank
+  Startup or Idle after a restart mid-flight that lost the launch journal. This ends at
+  once when the FC reports any pre-launch phase (Idle and the fill states included), when
+  Launch is unlocked and at Reset all; after an unlock or Reset all an FC still reporting a
+  post-launch phase holds again only once it has reported a pre-launch one. If a tank
   overpressure main-valve window ends after launch, PILOT is not closed and no Abort is
   sent. An automatic ABORT received from a board after launch is not acted on; the operator
   gets one warning, at most one every 30 s (`deferred_abort.rs:warn_post_launch_automatic`).

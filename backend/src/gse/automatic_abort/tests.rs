@@ -747,14 +747,16 @@ async fn an_fc_reporting_post_launch_refuses_automatic_aborts_after_a_restart() 
             assert!(fc_reports_post_launch(&state), "{phase:?}");
             assert_eq!(launch_happened(&state), Some(true), "{phase:?}");
             assert!(!automatic_abort_allowed(&state), "{phase:?} {station:?}");
-            assert!(claim_automatic_abort(&state).is_none(), "{phase:?} {station:?}");
+            assert!(
+                claim_automatic_abort(&state).is_none(),
+                "{phase:?} {station:?}"
+            );
             assert!(!matches!(
                 claim_liveness_abort(&state),
                 Decision::Claimed(_)
             ));
             assert!(
-                !queue_automatic_abort_for_generation(&state, &router, generation, "test")
-                    .unwrap()
+                !queue_automatic_abort_for_generation(&state, &router, generation, "test").unwrap()
             );
             assert!(
                 !queue_automatic_supply_close(
@@ -774,6 +776,126 @@ async fn an_fc_reporting_post_launch_refuses_automatic_aborts_after_a_restart() 
         Some(true)
     );
     router.process_all_queues_with_timeout(0).unwrap();
-    assert_eq!(seen.load(Ordering::SeqCst), 0, "no automatic ABORT left the station");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        0,
+        "no automatic ABORT left the station"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+fn fc_reports(state: &AppState, phase: u8) {
+    crate::fc_phase::observe(state, phase, crate::fc_phase::Source::FcFlightState, 1);
+}
+
+/// A hang-fire: the FC went to Launch, the motor never lit and the FC was
+/// reset. Its first pre-launch report, Idle and the fill states included,
+/// ends the post-launch hold at once.
+#[tokio::test]
+async fn an_fc_back_in_a_pre_launch_phase_ends_the_post_launch_hold() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    for pre_launch in [
+        FlightState::Startup,
+        FlightState::Idle,
+        FlightState::PreFill,
+        FlightState::FillTest,
+        FlightState::NitrogenFill,
+        FlightState::NitrousFill,
+        FlightState::Armed,
+    ] {
+        fc_reports(&state, FlightState::Launch as u8);
+        assert!(fc_reports_post_launch(&state));
+        assert!(!automatic_abort_allowed(&state));
+        fc_reports(&state, pre_launch as u8);
+        assert!(!fc_reports_post_launch(&state), "{pre_launch:?}");
+        assert_eq!(launch_happened(&state), Some(false), "{pre_launch:?}");
+        assert!(automatic_abort_allowed(&state), "{pre_launch:?}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// Reset all (a new automatic generation) ends the hold, and an FC that keeps
+/// reporting a post-launch phase does not start it again until it has
+/// reported a pre-launch one.
+#[tokio::test]
+async fn reset_all_ends_the_post_launch_hold_even_if_the_fc_misreports() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    fc_reports(&state, FlightState::Launch as u8);
+    assert!(fc_reports_post_launch(&state));
+    state
+        .automatic_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    assert!(!fc_reports_post_launch(&state));
+    fc_reports(&state, FlightState::InFlight as u8);
+    assert!(
+        !fc_reports_post_launch(&state),
+        "a misreport after Reset all"
+    );
+    assert!(automatic_abort_allowed(&state));
+    fc_reports(&state, FlightState::Startup as u8);
+    fc_reports(&state, FlightState::Launch as u8);
+    assert!(fc_reports_post_launch(&state), "a new launch holds again");
+    let _ = std::fs::remove_file(path);
+}
+
+/// Launch unlocked (every board healthy in Startup or Idle; in HITL no board
+/// in Abort) ends the hold, whether the FC is silent or keeps reporting a
+/// post-launch phase; it holds again only after a pre-launch report.
+#[tokio::test]
+async fn a_launch_lock_release_ends_the_post_launch_hold() {
+    crate::mode_suite!(Hitl);
+    let (state, _sent, _peer) = super::super::tests::button_test_state().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    let journal = std::env::temp_dir().join(format!(
+        "fc-hold-journal-{:032x}.json",
+        rand::random::<u128>()
+    ));
+    *state.launch_history.lock().unwrap() =
+        crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
+    state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
+    fc_reports(&state, FlightState::Launch as u8);
+    assert!(fc_reports_post_launch(&state));
+    // The FC is then silent: its last report is still Launch.
+    assert!(crate::board_recovery::try_release_launch_lock(&state));
+    assert!(!state.launch_history.lock().unwrap().launch_locked());
+    assert!(
+        !fc_reports_post_launch(&state),
+        "the hold ends with the lock"
+    );
+    assert_eq!(launch_happened(&state), Some(false));
+    fc_reports(&state, FlightState::Launch as u8);
+    assert!(
+        !fc_reports_post_launch(&state),
+        "a misreport after the release"
+    );
+    fc_reports(&state, FlightState::Armed as u8);
+    fc_reports(&state, FlightState::Launch as u8);
+    assert!(fc_reports_post_launch(&state), "a new launch holds again");
+    let _ = std::fs::remove_file(journal);
+}
+
+/// The hold is measured on the monotonic clock: 60 s after the FC's last
+/// post-launch report it is over.
+#[tokio::test]
+async fn the_post_launch_hold_ends_60_s_after_the_last_report() {
+    let (state, _router, _seen, path) = fixture().await;
+    fc_reports(&state, FlightState::Recovery as u8);
+    state
+        .fc_phase
+        .age_hold_for_test(std::time::Duration::from_secs(59));
+    assert!(fc_reports_post_launch(&state));
+    state
+        .fc_phase
+        .age_hold_for_test(std::time::Duration::from_secs(2));
+    assert!(!fc_reports_post_launch(&state));
     let _ = std::fs::remove_file(path);
 }

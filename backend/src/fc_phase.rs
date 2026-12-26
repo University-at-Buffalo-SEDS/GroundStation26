@@ -36,8 +36,24 @@ pub struct FcPhaseDto {
     pub age_ms: u64,
 }
 
+/// How long the Flight Computer's last post-launch report keeps automatic
+/// aborts refused (`gse::fc_reports_post_launch`). The FC reports its state
+/// several times a second in flight; an FC unheard for this long (switched off
+/// after a recovery, or out of radio range) no longer holds them.
+pub(crate) const POST_LAUNCH_HOLD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The FC's post-launch hold: when it last reported a launch, flight, landed
+/// or recovery phase (monotonic), in which automatic generation (Reset all).
 #[derive(Default)]
-pub struct Tracker(Mutex<Option<Observation>>);
+struct Hold {
+    since: Option<(std::time::Instant, u64)>,
+    /// Released (Launch unlocked, or Reset all): a post-launch report holds
+    /// again only after the FC has reported a pre-launch phase.
+    blocked: bool,
+}
+
+#[derive(Default)]
+pub struct Tracker(Mutex<Option<Observation>>, Mutex<Hold>);
 
 impl Tracker {
     pub fn snapshot(&self) -> Option<Observation> {
@@ -50,6 +66,70 @@ impl Tracker {
             source: seen.source,
             age_ms: now_ms.saturating_sub(seen.received_ms),
         })
+    }
+    /// Any FC report, Idle and the fill states included: a pre-launch phase
+    /// ends the hold at once, a post-launch one (re)starts it unless released.
+    fn note_hold(&self, value: u8, generation: u64) {
+        use FlightState as F;
+        let Some(phase) = crate::types::u8_to_flight_state(value) else {
+            return;
+        };
+        let mut hold = self.1.lock().unwrap();
+        match phase {
+            F::Startup
+            | F::Idle
+            | F::PreFill
+            | F::FillTest
+            | F::NitrogenFill
+            | F::NitrousFill
+            | F::Armed => *hold = Hold::default(),
+            F::Launch
+            | F::Ascent
+            | F::Coast
+            | F::Apogee
+            | F::Descent
+            | F::Reefing
+            | F::InFlight
+            | F::Landed
+            | F::Recovery => {
+                if hold.since.is_some_and(|(_, held)| held != generation) {
+                    // Reset all since: the same as a release.
+                    *hold = Hold {
+                        since: None,
+                        blocked: true,
+                    };
+                }
+                if !hold.blocked {
+                    hold.since = Some((std::time::Instant::now(), generation));
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Launch was unlocked: the hold ends, and an FC that still reports a
+    /// post-launch phase holds again only after reporting a pre-launch one.
+    pub(crate) fn release_hold(&self) {
+        *self.1.lock().unwrap() = Hold {
+            since: None,
+            blocked: true,
+        };
+    }
+    /// The FC reported a post-launch phase within [`POST_LAUNCH_HOLD`], in
+    /// this automatic generation, and nothing ended the hold since.
+    pub(crate) fn post_launch_hold(&self, generation: u64) -> bool {
+        self.1
+            .lock()
+            .unwrap()
+            .since
+            .is_some_and(|(at, held)| held == generation && at.elapsed() <= POST_LAUNCH_HOLD)
+    }
+    #[cfg(test)]
+    pub(crate) fn age_hold_for_test(&self, by: std::time::Duration) {
+        if let Some((at, _)) = &mut self.1.lock().unwrap().since {
+            *at = at
+                .checked_sub(by)
+                .expect("monotonic clock past the test age");
+        }
     }
     /// Records one FC report. Returns the previous phase when it changed.
     fn record(&self, next: FlightState, source: Source, now_ms: u64) -> Option<FlightState> {
@@ -84,6 +164,9 @@ fn fc_state(value: u8) -> Option<FlightState> {
 /// One FC state report. Deployment notifications follow the detailed edges
 /// (Apogee->Descent drogue, Descent->Reefing main) the FC reports here.
 pub fn observe(state: &crate::state::AppState, value: u8, source: Source, event_ms: i64) {
+    state
+        .fc_phase
+        .note_hold(value, crate::gse::automatic_generation(state));
     let Some(next) = fc_state(value) else {
         return;
     };
