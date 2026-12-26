@@ -965,9 +965,12 @@ fn resender_owed_flight_state() -> Option<u64> {
 }
 
 /// Every station repeat ends when PILOT becomes due, also one a recovery
-/// paused: it is not resumed afterwards.
+/// paused. The paused press is not dropped (Rylan msg450: "a manual abort
+/// should always go through"): if the recovery resets nothing it resumes as
+/// a post-PILOT press, with no repeats and no sticky copies; a board that
+/// never got it is owed one copy (none sent here: no topology).
 #[test]
-fn a_paused_resend_is_not_resumed_after_pilot() {
+fn a_paused_press_resumes_after_pilot_without_repeats() {
     crate::telemetry_schema::initialize().unwrap();
     let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
     let resender = AbortResend::default();
@@ -975,17 +978,47 @@ fn a_paused_resend_is_not_resumed_after_pilot() {
     resender.disarm("recovery prepared");
     resender.end_after_pilot();
     resender.resume();
-    assert_eq!(resender.active_resends(), None);
-    assert_eq!(
-        resender.step(
-            &gs,
-            Observation {
-                pilot_due: true,
-                ..observation(100_000, 0b111, 0)
-            }
-        ),
-        None
+    assert_eq!(resender.active_resends(), Some(0), "the press is kept");
+    assert!(
+        resender.armed.lock().unwrap().as_ref().unwrap().post_pilot,
+        "as a post-PILOT press"
     );
+    for t in (100_000..120_000).step_by(100) {
+        assert_eq!(
+            resender.step(
+                &gs,
+                Observation {
+                    pilot_due: true,
+                    ..observation(t, 0b111, 0)
+                }
+            ),
+            None,
+            "no repeats at {t}"
+        );
+    }
+    assert!(!crate::comms::abort_sticky_owed(), "no sticky copies");
+}
+
+/// Review row 803 (Rylan msg445 and msg450): a manual ABORT pressed before
+/// PILOT that has not reached a board when PILOT opens is still delivered
+/// after PILOT, once per board that never got it, stopping at the ack: the
+/// AV bay (RF, its radio route aged out at the press) and a ground board
+/// (GB, away past SEDSnet's 4.8 s), through real pending rows.
+#[test]
+fn a_press_before_pilot_undelivered_at_pilot_reaches_every_board_once() {
+    let run = abort_across_a_radio_outage_counted(40_000, 39_500, 0, 20_000, Some(1_000));
+    assert!(run.rf.is_some(), "RF gets it after PILOT: {run:?}");
+    assert!(
+        run.rf.is_some_and(|ms| ms >= 1_000),
+        "and it had not reached RF by PILOT: {run:?}"
+    );
+    assert!(run.max_resends <= 1, "no repeats: {run:?}");
+    assert!(!run.armed_at_end, "stops at the ack: {run:?}");
+    let (after, most, armed) =
+        ground_board_beside_another_abort(28_500, None, 10_000, Some(1_000), 0);
+    assert!(after >= 1, "GB gets it once back, after PILOT ({after})");
+    assert_eq!(most, 1, "with exactly one further send");
+    assert!(!armed, "stops at the ack");
 }
 
 /// Review round 5 BLOCKER: a manual ABORT pressed after PILOT is delivered

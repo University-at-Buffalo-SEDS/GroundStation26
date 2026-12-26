@@ -112,8 +112,11 @@ When PILOT opens:
 * the repeats of an earlier operator press stop for good (a recovery cannot
   resume them): no repeated ABORT, no ABORT written straight onto the radio,
   no sticky copies and no Aborted FLIGHT_STATE re-send. The press itself is
+  never dropped (Rylan: "a manual abort should always go through"): it is
   kept for the one further delivery below, so a board it never reached (the
-  AV bay unrouted at T-0.5) still gets it once;
+  AV bay unrouted at T-0.5) still gets it once. A press a recovery paused
+  is kept the same way and resumes as such if the recovery resets nothing.
+  Automatic ABORTs get no further send;
 * the radio drops its queued copies: the sticky ABORT gap copies, the
   FLIGHT_STATE=15 that rides them and the early FLIGHT_STATE=15 copies; a
   standby RRLS drops its repeat;

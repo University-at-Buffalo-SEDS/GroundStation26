@@ -504,28 +504,34 @@ impl AbortResend {
         }
     }
     /// PILOT is open: stop the repeats of an earlier press for good, also of
-    /// one a recovery paused (it is not resumed), and drop the radio's owed
-    /// Aborted FLIGHT_STATE and sticky ABORT copies. The press itself is
-    /// kept as a post-PILOT press: Rylan, "manual abort should always get
-    /// sent to all boards in any state", so a board that never got it gets
-    /// it once more, with no repeats.
+    /// one a recovery paused, and drop the radio's owed Aborted FLIGHT_STATE
+    /// and sticky ABORT copies. The press itself is never dropped (Rylan:
+    /// "manual abort should always get sent to all boards in any state", "a
+    /// manual abort should always go through"): it becomes a post-PILOT
+    /// press, so a board that never got it gets it once more, with no
+    /// repeats. A paused press becomes one too, and resumes as one if the
+    /// recovery resets nothing.
     pub(crate) fn end_after_pilot(&self) {
         crate::comms::set_abort_gap_flight_state(None);
         crate::comms::set_abort_sticky_owed(false);
         FLIGHT_STATE_UNACKED.store(0, Ordering::Release);
-        self.suspended.lock().unwrap().take();
-        let mut armed = self.armed.lock().unwrap();
-        if let Some(press) = armed.as_mut()
-            && !press.post_pilot
-        {
-            press.post_pilot = true;
-            press.in_flight = None;
-            press.flight_state_owed = false;
-            log::warn!(
-                "operator Abort repeats stopped after {} re-send(s): PILOT is open; \
-                 a board that never got it gets it once more",
-                press.resends
-            );
+        let to_post_pilot = |press: &mut Armed| {
+            if !press.post_pilot {
+                press.post_pilot = true;
+                press.in_flight = None;
+                press.flight_state_owed = false;
+                log::warn!(
+                    "operator Abort repeats stopped after {} re-send(s): PILOT is open; \
+                     a board that never got it gets it once more",
+                    press.resends
+                );
+            }
+        };
+        if let Some(press) = self.suspended.lock().unwrap().as_mut() {
+            to_post_pilot(press);
+        }
+        if let Some(press) = self.armed.lock().unwrap().as_mut() {
+            to_post_pilot(press);
         }
     }
     /// Keep `id` (the Aborted FLIGHT_STATE write of an operator press) from
