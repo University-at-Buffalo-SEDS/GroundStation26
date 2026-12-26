@@ -695,12 +695,10 @@ pub(crate) mod tests {
         }
         assert!(!state.abort_indicator_latched());
         assert_eq!(warnings(&state), 1, "{:?}", state.notifications_snapshot());
-        assert!(
-            state
-                .notifications_snapshot()
-                .iter()
-                .any(|n| n.message.contains("Automatic ABORT from VB received after launch"))
-        );
+        assert!(state.notifications_snapshot().iter().any(|n| {
+            n.message
+                .contains("Automatic ABORT from VB received after launch")
+        }));
     }
 }
 
