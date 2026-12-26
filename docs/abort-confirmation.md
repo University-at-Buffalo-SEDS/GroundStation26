@@ -147,12 +147,22 @@ over. A further send counts for a board only on this press's own evidence
 or it reads Aborted); another ABORT's traffic on the same side does not
 count, so a board the send was not addressed to is still owed its copy.
 
-A board in scope that never lists an ABORT endpoint and never reads
-Aborted is owed its copy but never sent one, and the press stays armed
-for it. Nothing is sent meanwhile; it ends at the usual stops (the station
-leaves Aborted, a recovery starts, or a newer operator Abort), or when the
-board becomes addressable and gets its copy. There is no time limit: a
-board that comes back late (post-landing safing) still gets it. The Aborted FLIGHT_STATE follows such a send once for
+A board acknowledges on the umbilical within a few milliseconds, before
+the next 100 ms pass: each own send's owners are read right after it is
+transmitted, so such a board is still seen leaving its row, whatever its
+readback does. A board heard again after being away is given one readback
+round (3 s) first: an ABORT its side held while it was away is written on
+its return, and that copy is its copy once it reads back Aborted.
+
+PB takes an Abort only from FLIGHT_STATE: its one copy is the Aborted
+FLIGHT_STATE, also when RF and FC already have the ABORT. Once PILOT is
+open every other Aborted FLIGHT_STATE re-send stays dropped; this operator
+follow-up is the one exception.
+
+The press is bounded: a board present and owed its copy that no ABORT is
+addressed to for 30 s (it lists no ABORT endpoint) is given up, and so is
+a board every further send to which went nowhere (three times). A board
+away is not given up: it gets its copy when it returns. The Aborted FLIGHT_STATE follows such a send once for
 the AV bay. That is at most one further send per board, never a repeat: no
 raw radio copy, no gap or sticky copies. A press made before PILOT that had
 not reached a board when PILOT opened is handled the same way.

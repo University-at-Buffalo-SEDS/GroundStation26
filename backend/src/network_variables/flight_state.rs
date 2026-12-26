@@ -286,10 +286,30 @@ pub(crate) fn resend_settled_flight_state(router: &Router) -> Result<bool> {
 pub(crate) fn resend_aborted_flight_state(router: &Router) -> Result<bool> {
     resend_latest_flight_state(router, &[], |value| value == NetworkFlightState::Aborted)
 }
+/// The one Aborted FLIGHT_STATE follow-up of an operator Abort
+/// (manual_abort_resend `once_per_board`): sent also once PILOT is open,
+/// where every other Aborted re-send stops (PB takes an Abort only from
+/// FLIGHT_STATE; Rylan: "a manual abort should always go through").
+pub(crate) fn resend_operator_aborted_flight_state(router: &Router) -> Result<bool> {
+    resend_latest_flight_state_after_pilot(
+        router,
+        &[],
+        |value| value == NetworkFlightState::Aborted,
+        true,
+    )
+}
 pub(super) fn resend_latest_flight_state(
     router: &Router,
     exhausted_heads: &[u64],
     wanted: impl Fn(NetworkFlightState) -> bool,
+) -> Result<bool> {
+    resend_latest_flight_state_after_pilot(router, exhausted_heads, wanted, false)
+}
+fn resend_latest_flight_state_after_pilot(
+    router: &Router,
+    exhausted_heads: &[u64],
+    wanted: impl Fn(NetworkFlightState) -> bool,
+    operator: bool,
 ) -> Result<bool> {
     let ty = crate::telemetry_schema::data_type(FLIGHT_STATE_TYPE);
     // This station's own last write, not the newest cached FLIGHT_STATE: the
@@ -314,9 +334,10 @@ pub(super) fn resend_latest_flight_state(
         .copied()
         .and_then(NetworkFlightState::from_u8)
         .filter(|value| latest.payload().len() == 1 && wanted(*value))
-        // PILOT is open: an Aborted value is not sent again (abort_after_pilot).
+        // PILOT is open: an Aborted value is not sent again (abort_after_pilot),
+        // except an operator Abort's one follow-up.
         .filter(|value| {
-            *value != NetworkFlightState::Aborted || !crate::abort_after_pilot::ended()
+            *value != NetworkFlightState::Aborted || operator || !crate::abort_after_pilot::ended()
         })
     else {
         return Ok(false);

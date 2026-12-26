@@ -113,7 +113,7 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
         state,
         router,
         claim,
-        |claim, packet_id| {
+        |claim, sent| {
             state.board_abort.request_abort_confirmation();
             if let Some(wire) = claim.wire() {
                 let recovery =
@@ -121,7 +121,7 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
                 state.abort_resend.arm(claim.epoch(), wire, recovery, mark);
                 state
                     .abort_resend
-                    .note_press_packet(claim.epoch(), router, packet_id);
+                    .note_press_packet(claim.epoch(), router, sent);
             }
         },
     )

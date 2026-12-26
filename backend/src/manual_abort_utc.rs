@@ -152,11 +152,18 @@ pub(crate) struct Published {
 /// Nothing here waits for a disk, a log, or a lock that is held across either:
 /// the ABORT and the Aborted FLIGHT_STATE (RF's and PB's only Abort) leave,
 /// and the station is Aborted, whatever else the station is waiting for.
+/// An operator Abort as it went out: its packet id and, when SEDSnet
+/// tracked it, the owners it froze (read right after the transmit).
+pub(crate) struct PressSent {
+    pub(crate) packet_id: u64,
+    pub(crate) owners: Option<Vec<u64>>,
+}
+
 pub(crate) fn publish_local_claim_unrecorded(
     state: &Arc<AppState>,
     router: &Router,
     claim: &mut Claim,
-    published: impl FnOnce(&Claim, u64),
+    published: impl FnOnce(&Claim, &PressSent),
 ) -> sedsnet::TelemetryResult<Option<Published>> {
     let Some(receipt) = publish_claim_receipt(state, router, claim)? else {
         return Ok(None);
@@ -164,9 +171,20 @@ pub(crate) fn publish_local_claim_unrecorded(
     // Transmit only: received packets are the router worker's, and their
     // handlers wait on station state.
     let flush_error = crate::telemetry_task::dispatch_abort_tx(router).err();
+    // Its owners as SEDSnet froze them, read right after the transmit and
+    // before any acknowledgement can be taken in (the router worker takes
+    // them in): a board that acknowledges at once is still seen leaving.
+    let sent = PressSent {
+        packet_id: receipt.packet_id,
+        owners: router
+            .export_reliable_pending_stats()
+            .iter()
+            .find(|row| row.packet_id == receipt.packet_id)
+            .map(|row| row.pending_destinations.clone()),
+    };
     let committed = receipt.is_primary_original(state, router)
         && crate::gse::commit_local_manual_stop(state, claim, &receipt);
-    published(claim, receipt.packet_id);
+    published(claim, &sent);
     let flight_state = committed.then(|| state.publish_local_manual_stop(router));
     if committed {
         let _ = crate::telemetry_task::dispatch_abort_tx(router);

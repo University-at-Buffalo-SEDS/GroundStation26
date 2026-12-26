@@ -1082,6 +1082,47 @@ fn ground_board_beside_another_abort(
     pilot_due_ms: Option<u64>,
     readback_ms: u64,
 ) -> (usize, u32, bool) {
+    let run = ground_board_run(
+        gb_silent_before_ms,
+        second,
+        gb_back_ms,
+        pilot_due_ms,
+        readback_ms,
+        false,
+        false,
+    );
+    (run.after, run.most, run.armed)
+}
+
+/// What `ground_board_run` saw.
+#[derive(Debug)]
+struct GbRun {
+    /// ABORTs (distinct packet ids) GB got after it came back.
+    after: usize,
+    /// ABORTs (distinct packet ids) GB got in all.
+    total: usize,
+    /// The most re-sends counted.
+    most: u32,
+    /// Still armed at the end.
+    armed: bool,
+}
+
+/// `ground_board_beside_another_abort`; with `hold_abort` GB's umbilical
+/// side holds the newest ABORT queued while GB is away and writes it on
+/// GB's return, as the radio worker's away handling does
+/// (telemetry_task/radio_io/away_drops.rs). With `link_presence` GB counts
+/// as present while its link is up (its own telemetry), not only while the
+/// station holds a fresh discovery route to it. `readback_ms` u64::MAX: GB
+/// never reads back Aborted.
+fn ground_board_run(
+    gb_silent_before_ms: u64,
+    second: Option<(Second, u64)>,
+    gb_back_ms: u64,
+    pilot_due_ms: Option<u64>,
+    readback_ms: u64,
+    hold_abort: bool,
+    link_presence: bool,
+) -> GbRun {
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1146,6 +1187,10 @@ fn ground_board_beside_another_abort(
     let start = now.load(Ordering::Relaxed);
     let press_at = start + 2_000 + gb_silent_before_ms;
     let gb_silent = (start + 2_000, press_at + gb_back_ms);
+    let held: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+    let is_abort = |b: &[u8]| {
+        sedsnet::wire_format::unpack_packet(b).is_ok_and(|packet| packet.data_type() == abort)
+    };
     let pump = |steps: usize| {
         for _ in 0..steps {
             now.fetch_add(10, Ordering::Relaxed);
@@ -1166,9 +1211,14 @@ fn ground_board_beside_another_abort(
                     let _ = gs.rx_packed_from_side(&b, gs_radio);
                 }
             }
+            if gb_up && let Some(b) = held.lock().unwrap().take() {
+                let _ = gb.rx_packed_from_side(&b, gb_side);
+            }
             for b in std::mem::take(&mut *to_gb.lock().unwrap()) {
                 if gb_up {
                     let _ = gb.rx_packed_from_side(&b, gb_side);
+                } else if hold_abort && is_abort(&b) {
+                    *held.lock().unwrap() = Some(b);
                 }
             }
             for b in std::mem::take(&mut *gb_to_gs.lock().unwrap()) {
@@ -1201,10 +1251,19 @@ fn ground_board_beside_another_abort(
     let mark = av_bay_routed_now(&gs);
     let (press, _, _) =
         crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
-    // As the publisher: transmitted before the press is armed and noted.
+    // As the publisher: transmitted, its owners read, then armed and noted.
     let _ = gs.process_all_queues();
+    let sent = |id: u64| crate::manual_abort_utc::PressSent {
+        packet_id: id,
+        owners: gs
+            .export_reliable_pending_stats()
+            .iter()
+            .find(|row| row.packet_id == id)
+            .map(|row| row.pending_destinations.clone()),
+    };
+    let press_sent = sent(press);
     arm_now(&resender, mark);
-    resender.note_press_packet(1, &gs, press);
+    resender.note_press_packet(1, &gs, &press_sent);
     let mut second = second;
     let mut most = 0;
     while now.load(Ordering::Relaxed) < press_at + gb_back_ms + 15_000 {
@@ -1219,15 +1278,20 @@ fn ground_board_beside_another_abort(
                     .unwrap();
             let _ = gs.process_all_queues();
             if owner == Second::Own {
-                resender.note_press_packet(1, &gs, id);
+                resender.note_press_packet(1, &gs, &sent(id));
             }
         }
         let got = gb_got
             .lock()
             .unwrap()
             .first()
-            .is_some_and(|(at, _)| t >= at + readback_ms);
-        let (owed, unheard) = match (got, gb_heard(&gs)) {
+            .is_some_and(|(at, _)| t >= at.saturating_add(readback_ms));
+        let heard = if link_presence {
+            t < gb_silent.0 || t >= gb_silent.1
+        } else {
+            gb_heard(&gs)
+        };
+        let (owed, unheard) = match (got, heard) {
             (true, _) => (0, 0),
             (false, true) => (GB_BIT, 0),
             (false, false) => (0, GB_BIT),
@@ -1243,13 +1307,20 @@ fn ground_board_beside_another_abort(
     }
     sedsnet::config::set_runtime_tuning_config(previous).unwrap();
     let back = press_at + gb_back_ms;
-    let after = gb_got
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(at, _)| *at >= back)
-        .count();
-    (after, most, resender.active_resends().is_some())
+    let got = gb_got.lock().unwrap();
+    let ids = |from: u64| {
+        got.iter()
+            .filter(|(at, _)| *at >= from)
+            .map(|(_, id)| *id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    GbRun {
+        after: ids(back),
+        total: ids(0),
+        most,
+        armed: resender.active_resends().is_some(),
+    }
 }
 
 /// Review round 6 BLOCKER 1: an acknowledgement is read only from this
@@ -1407,3 +1478,6 @@ fn another_aborts_traffic_does_not_count_as_reaching_a_board() {
     let armed = armed.as_ref().expect("FC is still owed its copy");
     assert_eq!(armed.extra_sent & FC, 0, "FC's copy is owed again");
 }
+
+#[path = "manual_abort_resend_once_tests.rs"]
+mod once;

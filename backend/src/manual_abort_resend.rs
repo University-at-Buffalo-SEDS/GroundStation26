@@ -1,6 +1,6 @@
-//! Re-send a retained operator Abort while an AV-bay board has not read it back.
+//! Re-send a retained operator Abort while a board has not read it back.
 //!
-//! ABORT is an unordered reliable SDK packet with a 4.8 s delivery window
+//! Before PILOT opens: ABORT is an unordered reliable SDK packet with a 4.8 s delivery window
 //! (400 ms x 12, crate::reliable_delivery_span). If the radio cannot carry it for that long, the SDK retires
 //! it silently. RF's own modem check, for one, holds the radio for up to 16 s
 //! with the modem in command mode, and nothing on the air reaches RF then. FC
@@ -25,6 +25,25 @@
 //! station asks for topology and sends it again (at most once a second) while
 //! an AV-bay route exists, until one does. This holds while the AV bay is
 //! unheard too.
+//!
+//! Every operator press also gets at most one further send per board that
+//! never got it (`once_per_board`), tracked by delivery: a board that left
+//! one of this press's own pending ABORTs (its owners read right after the
+//! transmit, before any acknowledgement), or reads Aborted, is done. The
+//! ground boards (AB, VB, GW, DAQ) get it in every state, every board once
+//! PILOT is open. PB takes an Abort only from FLIGHT_STATE, so its copy is
+//! the Aborted FLIGHT_STATE. A board heard again after being away gets one
+//! readback round first (an ABORT held for it on its side is written on its
+//! return). A board no ABORT is ever addressed to while present, or every
+//! send to which went nowhere, is given up.
+//!
+//! Once PILOT is open (crate::abort_after_pilot) nothing above repeats: an
+//! earlier press stops its repeats and keeps only that one further send per
+//! board, the Aborted FLIGHT_STATE follows only such a send (or is PB's
+//! copy), and nothing is written straight onto the radio. Rylan: "manual
+//! abort should always get sent to all boards in any state", "a manual
+//! abort should always go through, auto abort should not trigger after
+//! launch".
 use crate::manual_abort_intent::WirePolicy;
 use sedsnet::router::Router;
 use std::sync::Mutex;
@@ -200,7 +219,7 @@ struct Armed {
     /// The packet ids of this press's own ABORTs (the press and every send
     /// of this re-send); other ABORTs (automatic ones) are never read as an
     /// acknowledgement of it.
-    own_ids: Vec<u64>,
+    own_ids: std::collections::VecDeque<u64>,
     /// This press's own ABORTs still pending, as last seen: (packet id,
     /// owners still pending as a BOARDS mask, retries).
     own_rows: Vec<(u64, u8, u32)>,
@@ -220,6 +239,18 @@ struct Armed {
     /// send was not addressed to (SEDSnet froze its owners without it) is
     /// still owed its copy.
     extra_verify: Option<(u8, u64)>,
+    /// Per board (BOARDS order): further sends that went nowhere toward it
+    /// (its copy owed again); capped at `NOWHERE_MAX`.
+    nowhere: [u8; 7],
+    /// Per board: since when it is present and owed its copy but no ABORT
+    /// would be addressed to it; given up after `UNADDRESSABLE_GIVE_UP_MS`.
+    unaddressable_since: [Option<u64>; 7],
+    /// Per board: when it was heard again after being away (None while
+    /// away or never away).
+    returned_ms: [Option<u64>; 7],
+    /// Boards whose copy was given up (never addressable, or every send
+    /// went nowhere toward them).
+    given_up: u8,
 }
 
 /// AB, VB, GW and DAQ in `board_abort::BOARDS` order.
@@ -267,6 +298,22 @@ const TOPOLOGY_REQUEST_MS: u64 = 2_000;
 /// only to the umbilical (or nowhere). Radio delivery takes longer than one
 /// 100 ms pass, so a routed copy is seen pending at least once.
 const ROUTE_VERIFY_MS: u64 = 500;
+/// This press's own ABORT packet ids kept for matching pending rows: sends
+/// are at least 1 s apart and a row lives at most SEDSnet's 4.8 s span.
+const OWN_IDS_MAX: usize = 8;
+/// Further sends per board that may go nowhere toward it before its copy
+/// is given up.
+const NOWHERE_MAX: u8 = 2;
+/// A present board owed its copy that no ABORT would be addressed to for
+/// this long (a discovery route's lifetime) is given up.
+const UNADDRESSABLE_GIVE_UP_MS: u64 = 30_000;
+/// A board heard again after being away is given one readback round (the
+/// umbilical readback asks again within 3 s) to read back Aborted (an ABORT held for it on its side is written on its
+/// return) before its one copy is sent.
+const RETURN_SETTLE_MS: u64 = 3_000;
+/// PB in `board_abort::BOARDS` order: it takes an Abort only from the
+/// Aborted FLIGHT_STATE, so its one copy is that, not an ABORT.
+const PB_MASK: u8 = 0b100;
 /// Least interval between sends of an Abort the AV bay has not been routed.
 const UNROUTED_RESEND_MS: u64 = 1_000;
 
@@ -477,13 +524,17 @@ impl AbortResend {
             unrouted_reported: false,
             injected_ms: None,
             post_pilot,
-            own_ids: Vec::new(),
+            own_ids: std::collections::VecDeque::new(),
             own_rows: Vec::new(),
             acked: 0,
             extra_sent: 0,
             away: 0,
             armed_ms: None,
             extra_verify: None,
+            nowhere: [0; 7],
+            unaddressable_since: [None; 7],
+            returned_ms: [None; 7],
+            given_up: 0,
         });
     }
     /// A recovery is being prepared: stop re-sending at once, before the
@@ -544,13 +595,23 @@ impl AbortResend {
     pub(crate) fn kept_flight_state(&self) -> Option<u64> {
         *self.kept_flight_state.lock().unwrap()
     }
-    /// The operator Abort `epoch` went out as `packet_id`: its own pending
-    /// row is the only one read as acknowledging it.
-    pub(crate) fn note_press_packet(&self, epoch: u64, router: &Router, packet_id: u64) {
+    /// The operator Abort `epoch` went out as `sent`: its own pending row is
+    /// the only one read as acknowledging it, from the owners SEDSnet froze
+    /// (read right after the transmit, before any acknowledgement).
+    pub(crate) fn note_press_packet(
+        &self,
+        epoch: u64,
+        router: &Router,
+        sent: &crate::manual_abort_utc::PressSent,
+    ) {
         if let Some(armed) = self.armed.lock().unwrap().as_mut()
             && armed.epoch == epoch
         {
-            Self::own_abort(armed, router, packet_id);
+            let first = sent
+                .owners
+                .as_ref()
+                .map(|owners| board_mask(router, owners));
+            Self::own_abort(armed, router, sent.packet_id, first);
         }
     }
     /// The recovery that paused the re-send reset no board: resume it. A
@@ -709,10 +770,25 @@ impl AbortResend {
         sent
     }
 
-    /// This press's own ABORT `packet_id` was queued: track its pending row.
-    fn own_abort(armed: &mut Armed, router: &Router, packet_id: u64) {
-        armed.own_ids.push(packet_id);
+    /// This press's own ABORT `packet_id` was sent: track its pending row.
+    /// `first` is its owners as SEDSnet froze them when the caller read them
+    /// right after the transmit; otherwise the row as it stands now is its
+    /// first snapshot. A board that acknowledges before the next pass is
+    /// then still seen leaving the row.
+    fn own_abort(armed: &mut Armed, router: &Router, packet_id: u64, first: Option<u8>) {
+        armed.own_ids.push_back(packet_id);
+        while armed.own_ids.len() > OWN_IDS_MAX {
+            if let Some(old) = armed.own_ids.pop_front() {
+                armed.own_rows.retain(|(id, _, _)| *id != old);
+            }
+        }
         Self::track_acks(armed, router);
+        if let Some(boards) = first
+            && !armed.own_rows.iter().any(|(id, _, _)| *id == packet_id)
+        {
+            // Already gone again: its owners acknowledged it (next pass).
+            armed.own_rows.push((packet_id, boards, 0));
+        }
     }
 
     /// Acknowledgements of this press, from its own pending ABORTs only: a
@@ -749,20 +825,23 @@ impl AbortResend {
     /// Boards in `mask` still owed the one further delivery: in scope, not
     /// reading Aborted, not known to have the ABORT, not yet sent it again.
     fn once_pending(armed: &Armed, seen: &Observation, mask: u8) -> u8 {
-        (seen.owed | seen.unheard) & mask & !armed.acked & !armed.extra_sent
+        (seen.owed | seen.unheard) & mask & !armed.acked & !armed.extra_sent & !armed.given_up
     }
 
     /// The one further delivery of an operator ABORT, per board in `mask`:
     /// after PILOT every board, in every state the ground boards. Tracks
-    /// delivery, not route: a board that acknowledged the ABORT or reads
-    /// Aborted is done. A board still owed it once no ABORT is pending (the
-    /// last one ran out of retries, never named it, or it was away) gets one
-    /// more send once an ABORT would be addressed to it (SEDSnet's detailed
-    /// topology lists it with the ABORT endpoint): at once when it returns
-    /// from away, else one delivery span plus a readback round after the
-    /// last send. Never more than one per
-    /// board. After PILOT the Aborted FLIGHT_STATE follows such a send once
-    /// for the AV bay (PB takes an Abort only from it).
+    /// delivery, not route: a board that acknowledged one of this press's
+    /// own ABORTs or reads Aborted is done. A board still owed it with no
+    /// pending ABORT naming it (the last one ran out of retries, never named
+    /// it, or it was away) gets one more send once an ABORT would be
+    /// addressed to it (SEDSnet's detailed topology lists it with an ABORT
+    /// endpoint): one readback round after it is heard again from away,
+    /// else one delivery span plus a readback round after the last send.
+    /// PB takes an Abort only from FLIGHT_STATE: its one copy is the
+    /// Aborted FLIGHT_STATE. After PILOT that FLIGHT_STATE also follows a
+    /// further ABORT send to RF or FC once. Bounded: a board no ABORT is
+    /// ever addressed to while present, or every send to which went
+    /// nowhere, is given up.
     fn once_per_board(
         armed: &mut Armed,
         router: &Router,
@@ -771,17 +850,28 @@ impl AbortResend {
         armed_ms: u64,
     ) -> Option<u8> {
         let abort = crate::telemetry_schema::data_type("ABORT");
+        let flight_state = crate::telemetry_schema::data_type("FLIGHT_STATE");
+        let pending = router.export_reliable_pending_stats();
         // Boards any pending ABORT still names (this press's or another):
         // SEDSnet is still delivering to them.
-        let named_now = router
-            .export_reliable_pending_stats()
+        let named_now = pending
             .iter()
             .filter(|row| row.data_type == abort)
             .fold(0u8, |m, row| {
                 m | board_mask(router, &row.pending_destinations)
             });
+        let flight_state_pending = pending.iter().any(|row| row.data_type == flight_state);
         let own_named = armed.own_rows.iter().fold(0u8, |m, (_, b, _)| m | b);
-        armed.away |= seen.unheard & mask;
+        let bits = |m: u8| (0..7usize).filter(move |i| m & (1 << i) != 0);
+        for i in bits(mask) {
+            let bit = 1u8 << i;
+            if seen.unheard & bit != 0 {
+                armed.away |= bit;
+                armed.returned_ms[i] = None;
+            } else if armed.away & bit != 0 && armed.returned_ms[i].is_none() {
+                armed.returned_ms[i] = Some(seen.now_ms);
+            }
+        }
         if let Some((boards, since)) = armed.extra_verify.take() {
             // Only this press's own evidence: one of its rows names the
             // board, the board acknowledged one of them, or it reads Aborted.
@@ -791,33 +881,93 @@ impl AbortResend {
             let left = boards & !reached;
             if left != 0 {
                 if seen.now_ms.saturating_sub(since) >= ROUTE_VERIFY_MS {
+                    for i in bits(left) {
+                        armed.nowhere[i] = armed.nowhere[i].saturating_add(1);
+                        if armed.nowhere[i] > NOWHERE_MAX {
+                            armed.given_up |= 1 << i;
+                        } else {
+                            armed.extra_sent &= !(1 << i);
+                        }
+                    }
                     log::warn!(
                         "operator Abort went nowhere toward {}: still owed once",
-                        board_names(left)
+                        board_names(left & !armed.given_up)
                     );
-                    armed.extra_sent &= !left;
                 } else {
                     armed.extra_verify = Some((left, since));
                     return None;
                 }
             }
         }
-        if armed.post_pilot && armed.flight_state_owed && armed.own_rows.is_empty() {
-            armed.flight_state_owed = false;
-            match crate::network_variables::resend_aborted_flight_state(router) {
-                Ok(true) => log::info!("Aborted FLIGHT_STATE sent once after the post-PILOT Abort"),
-                Ok(false) => {}
-                Err(error) => log::warn!("Aborted FLIGHT_STATE send refused: {error}"),
-            }
-        }
-        let owed = seen.owed & mask & !armed.acked & !armed.extra_sent & !named_now;
         let since = armed.last_sent_ms.unwrap_or(armed_ms);
         let settled = seen.now_ms.saturating_sub(since) >= readback_resend_ms();
+        let returned = bits(armed.away)
+            .filter(|i| {
+                armed.returned_ms[*i]
+                    .is_some_and(|at| seen.now_ms.saturating_sub(at) >= RETURN_SETTLE_MS)
+            })
+            .fold(0u8, |m, i| m | (1 << i));
+        // A board back from away waits out its readback round on either
+        // path (an ABORT held for it is written on its return).
+        let settling = armed.away & !returned;
+        let ready = |owed: u8| {
+            if settled {
+                owed & !settling
+            } else {
+                owed & returned
+            }
+        };
+        if armed.post_pilot && !flight_state_pending && armed.own_rows.is_empty() {
+            // PB's one copy, and the follow-up of a further ABORT to RF or FC.
+            let pb = ready(
+                seen.owed & mask & PB_MASK & !armed.acked & !armed.extra_sent & !armed.given_up,
+            );
+            if armed.flight_state_owed || pb != 0 {
+                armed.flight_state_owed = false;
+                let sent =
+                    match crate::network_variables::resend_operator_aborted_flight_state(router) {
+                        Ok(sent) => sent,
+                        Err(error) => {
+                            log::warn!("Aborted FLIGHT_STATE send refused: {error}");
+                            false
+                        }
+                    };
+                if sent {
+                    log::info!("Aborted FLIGHT_STATE sent once after the post-PILOT Abort");
+                }
+                // Sent or not (no Aborted value of this station's to send),
+                // PB has had its one go.
+                armed.extra_sent |= pb;
+                if sent && pb != 0 {
+                    return Some(pb);
+                }
+            }
+        }
+        let owed = seen.owed
+            & mask
+            & !PB_MASK
+            & !armed.acked
+            & !armed.extra_sent
+            & !armed.given_up
+            & !named_now;
         // A board an ABORT would not be addressed to yet is not sent its one
-        // copy; a send that still went nowhere toward it leaves it owed
-        // (above).
+        // copy; one that stays so while present is given up.
         let reachable = abort_addressable_boards(router);
-        let due = if settled { owed } else { owed & armed.away } & reachable;
+        for i in bits(owed) {
+            if reachable & (1 << i) != 0 {
+                armed.unaddressable_since[i] = None;
+            } else {
+                let from = *armed.unaddressable_since[i].get_or_insert(seen.now_ms);
+                if seen.now_ms.saturating_sub(from) >= UNADDRESSABLE_GIVE_UP_MS {
+                    armed.given_up |= 1 << i;
+                    log::error!(
+                        "operator Abort not sent again to {}: no ABORT can be addressed to it",
+                        board_names(1 << i)
+                    );
+                }
+            }
+        }
+        let due = ready(owed) & reachable & !armed.given_up;
         if due == 0
             || armed
                 .last_sent_ms
@@ -827,7 +977,12 @@ impl AbortResend {
         }
         match crate::telemetry_task::queue_manual_abort_wire_receipted(router, armed.wire) {
             Ok((packet_id, _, _)) => {
-                Self::own_abort(armed, router, packet_id);
+                // Transmit now, so its row (owners frozen) is read before an
+                // acknowledgement can be taken in.
+                if let Err(error) = crate::telemetry_task::dispatch_abort_tx(router) {
+                    log::warn!("operator Abort transmit: {error:?}");
+                }
+                Self::own_abort(armed, router, packet_id, None);
                 armed.extra_sent |= due;
                 armed.extra_verify = Some((due, seen.now_ms));
                 armed.resends = armed.resends.saturating_add(1);
@@ -957,7 +1112,7 @@ impl AbortResend {
         }
         match crate::telemetry_task::queue_manual_abort_wire_receipted(router, armed.wire) {
             Ok((packet_id, _, _)) => {
-                Self::own_abort(armed, router, packet_id);
+                Self::own_abort(armed, router, packet_id, None);
                 armed.resends = armed.resends.saturating_add(1);
                 armed.last_sent_ms = Some(seen.now_ms);
                 log::warn!(
@@ -998,7 +1153,7 @@ impl AbortResend {
         }
         match crate::telemetry_task::queue_manual_abort_wire_receipted(router, armed.wire) {
             Ok((packet_id, _, _)) => {
-                Self::own_abort(armed, router, packet_id);
+                Self::own_abort(armed, router, packet_id, None);
                 armed.unaddressed &= !ready;
                 armed.flight_state_owed = true;
                 armed.in_flight = None;
@@ -1057,7 +1212,7 @@ impl AbortResend {
         let mark = send_mark(router);
         match crate::telemetry_task::queue_manual_abort_wire_receipted(router, armed.wire) {
             Ok((packet_id, _, _)) => {
-                Self::own_abort(armed, router, packet_id);
+                Self::own_abort(armed, router, packet_id, None);
                 // Still unrouted until the SDK shows it went toward the AV bay.
                 armed.mark = mark;
                 armed.verify = Some(None);
