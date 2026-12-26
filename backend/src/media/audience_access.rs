@@ -115,7 +115,7 @@ pub(in crate::media) async fn audience_access(
             .await
             .iter()
             .find(|ticket| {
-                ticket.id == token
+                ticket_id_matches(&ticket.id, token)
                     && ticket.resource == obs_resource
                     && ticket.expires > Instant::now()
             })
