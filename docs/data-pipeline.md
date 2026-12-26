@@ -365,9 +365,15 @@ on a break-up between Launch and Apogee: the IMU tumbling (pitch/yaw rate of
 at least 360 deg/s) or loaded sideways (at least 5 g) on 22 of the last 25
 estimator steps, and at the same time the barometer altitude moving faster
 than 450 m/s on 12 of them. Either sensor alone, a transient, a dropout or
-a deployment or landing shock never triggers it. The FC then sends the
-ordered message `RUD: break-up detected; automatic deployment stopped`,
-which lands in the messages table like any other FC message.
+a deployment or landing shock never triggers it. The FC stops first, then
+sends the ordered message `EV RUD: break-up detected; automatic deployment
+stopped` once per flight (an existing type; no other traffic). It lands in
+the messages table like any other FC message, and `recovery_events` raises
+one persistent operator notification per launch cycle: "Flight computer
+detected a breakup: automatic drogue/main off; manual Deploy still works"
+("SIMULATED flight: ..." in an integrated ground test). Display only: the
+station sends nothing and changes no state. Safety catalog:
+`board-fc-breakup-abort`.
 
 ### 2.7 RF board and power board
 

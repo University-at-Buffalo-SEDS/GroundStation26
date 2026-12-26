@@ -164,6 +164,22 @@ const BOARDS: &[Spec] = &[
         ],
         config_keys: &[],
     },
+    // FC estimator_thread.c watch_for_breakup; rud_detect.c rud_step; rud_detect.h RUD_NOTICE
+    Spec {
+        id: "board-fc-breakup-abort",
+        title: "FC break-up (RUD) detector: automatic drogue/main off",
+        summary: "Between Launch and Apogee the FC stops its own automatic drogue and main when the IMU (tumbling or a 5 g sideways load) and the barometer (an impossible altitude rate) both read a break-up for about 1 s; either sensor alone never trips it. Manual Deploy and Expand still work. The station shows \"Flight computer detected a breakup: automatic drogue/main off; manual Deploy still works\".",
+        details: &[
+            "The FC stops first, then sends one ordered message (\"EV RUD: break-up detected; automatic deployment stopped\", an existing type: no new radio traffic) once per flight; its normal BOARD_HEALTH status shows the estimator stopped. The station raises one persistent notification per launch cycle and logs it; it sends nothing and changes no state. A lost message only loses the notice: the FC's stop does not depend on the station.",
+            "Cleared only by the FC's reset to Startup (Reset all boards). In an integrated ground test the notice reads \"SIMULATED flight: ...\".",
+        ],
+        modes: FLIGHT,
+        enforced_in: &[
+            "FlightComputer26/Core/Src/estimator_thread.c:watch_for_breakup",
+            "backend/src/recovery_events.rs:notify_breakup",
+        ],
+        config_keys: &[],
+    },
     // FC recovery.c:273-297,643-669,868-871; fcconfig.h:143-144
     Spec {
         id: "board-fc-sensor-abort",

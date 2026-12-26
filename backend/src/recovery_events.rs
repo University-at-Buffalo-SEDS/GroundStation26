@@ -11,6 +11,12 @@
 //! Whichever arrives first raises one notification per deployment and launch
 //! cycle; the other is folded into it. The message carries the FC's own
 //! altitude; a state-only report uses the latest received altitude telemetry.
+//!
+//! The FC's break-up (RUD) detector sends one `ORDERED_MESSAGE` when it trips
+//! after Launch, "EV RUD: break-up detected; automatic deployment stopped"
+//! (FlightComputer26 `RUD_NOTICE`), after it has stopped every automatic
+//! deployment. It raises one notification per launch cycle,
+//! [`BREAKUP_NOTICE`]. Display only: nothing is sent and no state changes.
 use crate::{state::AppState, types::FlightState};
 use std::sync::Mutex;
 
@@ -90,14 +96,32 @@ pub fn deployments_for_transition(previous: FlightState, next: FlightState) -> V
     out
 }
 
-/// One notification per deployment per launch cycle. Each `AppState` owns its
-/// ledger, so one state's deployments can never be taken for another's. A
-/// prelaunch state re-arms both.
+/// The operator notification for the FC's break-up detector.
+pub const BREAKUP_NOTICE: &str =
+    "Flight computer detected a breakup: automatic drogue/main off; manual Deploy still works";
+
+/// FlightComputer26 `RUD_NOTICE` (rud_detect.h): the whole text the FC sends.
+pub const FC_RUD_NOTICE: &str = "RUD: break-up detected; automatic deployment stopped";
+
+/// The FC's break-up message: exactly `RUD_NOTICE`, behind the estimator's
+/// "EV " tag (the GS may add "FC: " before it).
+pub fn is_breakup_message(text: &str) -> bool {
+    let text = text.trim();
+    let text = text.strip_prefix("FC:").map(str::trim).unwrap_or(text);
+    let text = text.strip_prefix("EV ").unwrap_or(text);
+    text == FC_RUD_NOTICE
+}
+
+/// One notification per deployment, and one break-up notice, per launch
+/// cycle. Each `AppState` owns its ledger, so one state's deployments can
+/// never be taken for another's. A prelaunch state re-arms all three.
 #[derive(Debug, Default)]
-pub struct Ledger(Mutex<[bool; 2]>);
+pub struct Ledger(Mutex<[bool; 3]>);
+
+const BREAKUP_SLOT: usize = 2;
 
 pub fn rearm_for_new_cycle(state: &AppState) {
-    *state.recovery_events.0.lock().unwrap() = [false; 2];
+    *state.recovery_events.0.lock().unwrap() = [false; 3];
 }
 
 /// Whether this launch cycle already reported `kind` (FC message or state).
@@ -235,8 +259,35 @@ pub fn notify(
     Some(text)
 }
 
+/// The break-up notice, once per launch cycle. In an integrated ground test
+/// it is the replayed flight's, so it reads "SIMULATED flight: ...".
+fn notify_breakup(state: &AppState, event_ms: i64) -> Option<String> {
+    if std::mem::replace(
+        &mut state.recovery_events.0.lock().unwrap()[BREAKUP_SLOT],
+        true,
+    ) {
+        return None;
+    }
+    let text = if crate::igt::igt_active(state) && state.igt.simulated() {
+        format!("SIMULATED flight: {BREAKUP_NOTICE}")
+    } else {
+        BREAKUP_NOTICE.to_string()
+    };
+    log::warn!("{text}");
+    crate::flight_review::note(
+        event_ms,
+        crate::flight_review::LiveEntry::Message(text.clone()),
+    );
+    state.add_notification_with_persistence(text.clone(), true);
+    crate::web::persist_message_db_only(state, text.clone());
+    Some(text)
+}
+
 /// FC text message ingress.
 pub fn observe_fc_message(state: &AppState, text: &str, event_ms: i64) -> Option<String> {
+    if is_breakup_message(text) {
+        return notify_breakup(state, event_ms);
+    }
     let (kind, altitude_m) = parse_fc_message(text)?;
     notify(state, kind, Evidence::Message { altitude_m }, event_ms)
 }
@@ -393,6 +444,60 @@ mod tests {
         }
         assert!(observe_fc_message(&state, "PD approx altitude: 800", 3_000).is_some());
         assert!(observe_fc_message(&state, "PR approx altitude: 250", 4_000).is_some());
+    }
+
+    #[test]
+    fn recognises_the_fc_breakup_message() {
+        for text in [
+            "EV RUD: break-up detected; automatic deployment stopped",
+            "FC: EV RUD: break-up detected; automatic deployment stopped",
+            "RUD: break-up detected; automatic deployment stopped",
+        ] {
+            assert!(is_breakup_message(text), "{text}");
+            assert_eq!(parse_fc_message(text), None);
+        }
+        for text in [
+            "PD approx altitude: 812",
+            "EV new flight state: 7",
+            "RUD",
+            "RUD: break-up detected",
+            "EV RUD: break-up detected; automatic deployment stopped, maybe",
+            "XX RUD: break-up detected; automatic deployment stopped",
+        ] {
+            assert!(!is_breakup_message(text), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_breakup_raises_one_persistent_notice_per_cycle() {
+        let state = crate::state::tests::test_app_state().await;
+        let msg = "EV RUD: break-up detected; automatic deployment stopped";
+        assert_eq!(
+            observe_fc_message(&state, msg, 1_000).as_deref(),
+            Some(BREAKUP_NOTICE)
+        );
+        assert_eq!(
+            BREAKUP_NOTICE,
+            "Flight computer detected a breakup: automatic drogue/main off; manual Deploy still works"
+        );
+        // A repeat (an ordered resend, or a second report) adds nothing.
+        assert!(observe_fc_message(&state, msg, 1_200).is_none());
+        let count = |state: &AppState| {
+            state
+                .notifications_snapshot()
+                .iter()
+                .filter(|n| n.message == BREAKUP_NOTICE && n.persistent)
+                .count()
+        };
+        assert_eq!(count(&state), 1);
+        // It is not a deployment: both parachute notices stay armed.
+        assert!(!already_deployed(&state, Deployment::Drogue));
+        assert!(!already_deployed(&state, Deployment::Main));
+        assert!(observe_fc_message(&state, "PD approx altitude: 700", 2_000).is_some());
+        // A new prelaunch cycle re-arms it.
+        assert!(observe_fc_state(&state, FlightState::Landed, FlightState::Idle, 3_000).is_none());
+        assert!(observe_fc_message(&state, msg, 4_000).is_some());
+        rearm_for_new_cycle(&state);
     }
 
     #[tokio::test]
