@@ -104,7 +104,14 @@ state alone (the HITL column above).
   Startup or Idle after a restart mid-flight that lost the launch journal. This ends at
   once when the FC reports any pre-launch phase (Idle and the fill states included), when
   Launch is unlocked and at Reset all; after an unlock or Reset all an FC still reporting a
-  post-launch phase holds again only once it has reported a pre-launch one. If a tank
+  post-launch phase holds again only once it has reported a pre-launch one. At station
+  start the FC's last FLIGHT_STATE in the rolling recording seeds this hold
+  (`fc_phase/seed.rs`): if it is post-launch and at most 30 min old by the station clock,
+  or its age cannot be judged (clock not set, or behind the row), automatic aborts stay
+  refused even with the FC silent, with no 60 s expiry, until the FC reports a pre-launch
+  phase, Reset all, or Launch is unlocked; a notification says so. A missing, empty or
+  unreadable recording seeds nothing. The read is bounded (1.5 s) and done before the
+  safety and telemetry tasks start. If a tank
   overpressure main-valve window ends after launch, PILOT is not closed and no Abort is
   sent. An automatic ABORT received from a board after launch is not acted on; the operator
   gets one warning, at most one every 30 s (`deferred_abort.rs:warn_post_launch_automatic`).

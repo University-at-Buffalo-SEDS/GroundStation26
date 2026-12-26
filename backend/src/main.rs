@@ -643,6 +643,15 @@ async fn main() -> anyhow::Result<()> {
         daq_dac: Default::default(),
         auth,
     });
+    // A restart mid-flight: the FC's last FLIGHT_STATE on record holds the
+    // automatic aborts before the safety task starts (bounded read).
+    let seed = crate::fc_phase::seed::seed_post_launch_hold(
+        &state,
+        &recordings_dir,
+        telemetry_task::get_current_timestamp_ms(),
+    )
+    .await;
+    log::info!("FC post-launch hold at start: {}", seed.describe());
     // Recording is always on: the DB actor writes the rolling ring from start.
     state.recording_store.enable_rolling();
     state.set_recording_status(state.recording_status_snapshot());

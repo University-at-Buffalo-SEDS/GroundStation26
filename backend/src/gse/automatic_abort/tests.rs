@@ -899,3 +899,6 @@ async fn the_post_launch_hold_ends_60_s_after_the_last_report() {
     assert!(!fc_reports_post_launch(&state));
     let _ = std::fs::remove_file(path);
 }
+
+#[path = "db_seed_tests.rs"]
+mod db_seed_tests;

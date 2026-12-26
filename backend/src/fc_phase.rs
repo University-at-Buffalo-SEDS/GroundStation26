@@ -50,7 +50,12 @@ struct Hold {
     /// Released (Launch unlocked, or Reset all): a post-launch report holds
     /// again only after the FC has reported a pre-launch phase.
     blocked: bool,
+    /// Seeded at station start from the recording (`seed`): no 60 s expiry;
+    /// it lasts until a pre-launch FC report, Launch unlock or Reset all.
+    seeded: bool,
 }
+
+pub(crate) mod seed;
 
 #[derive(Default)]
 pub struct Tracker(Mutex<Option<Observation>>, Mutex<Hold>);
@@ -97,6 +102,7 @@ impl Tracker {
                     *hold = Hold {
                         since: None,
                         blocked: true,
+                        seeded: false,
                     };
                 }
                 if !hold.blocked {
@@ -112,16 +118,27 @@ impl Tracker {
         *self.1.lock().unwrap() = Hold {
             since: None,
             blocked: true,
+            seeded: false,
         };
     }
-    /// The FC reported a post-launch phase within [`POST_LAUNCH_HOLD`], in
-    /// this automatic generation, and nothing ended the hold since.
+    /// Station start after a recent post-launch FC report on record: holds
+    /// until a pre-launch FC report, Launch unlock or Reset all, with no
+    /// 60 s expiry (the FC may not be heard at all).
+    fn seed_hold(&self, generation: u64) {
+        *self.1.lock().unwrap() = Hold {
+            since: Some((std::time::Instant::now(), generation)),
+            blocked: false,
+            seeded: true,
+        };
+    }
+    /// The FC reported a post-launch phase within [`POST_LAUNCH_HOLD`] (or
+    /// the hold was seeded at station start), in this automatic generation,
+    /// and nothing ended the hold since.
     pub(crate) fn post_launch_hold(&self, generation: u64) -> bool {
-        self.1
-            .lock()
-            .unwrap()
-            .since
-            .is_some_and(|(at, held)| held == generation && at.elapsed() <= POST_LAUNCH_HOLD)
+        let hold = self.1.lock().unwrap();
+        hold.since.is_some_and(|(at, held)| {
+            held == generation && (hold.seeded || at.elapsed() <= POST_LAUNCH_HOLD)
+        })
     }
     #[cfg(test)]
     pub(crate) fn age_hold_for_test(&self, by: std::time::Duration) {
