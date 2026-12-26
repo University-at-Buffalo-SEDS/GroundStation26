@@ -139,7 +139,17 @@ pending, or one completed before running out of retries. A row that runs
 out is removed whole, so its owners are not acknowledged, and another
 ABORT's row (an automatic Abort, a re-queue frozen without an away board)
 says nothing about this press. Acknowledgements seen before PILOT carry
-over. A send shown going nowhere toward a board leaves that board owed. The Aborted FLIGHT_STATE follows such a send once for
+over. A further send counts for a board only on this press's own evidence
+(one of its own rows names the board, the board acknowledged one of them,
+or it reads Aborted); another ABORT's traffic on the same side does not
+count, so a board the send was not addressed to is still owed its copy.
+
+A board in scope that never lists an ABORT endpoint and never reads
+Aborted is owed its copy but never sent one, and the press stays armed
+for it. Nothing is sent meanwhile; it ends at the usual stops (the station
+leaves Aborted, a recovery starts, or a newer operator Abort), or when the
+board becomes addressable and gets its copy. There is no time limit: a
+board that comes back late (post-landing safing) still gets it. The Aborted FLIGHT_STATE follows such a send once for
 the AV bay. That is at most one further send per board, never a repeat: no
 raw radio copy, no gap or sticky copies. A press made before PILOT that had
 not reached a board when PILOT opened is handled the same way.

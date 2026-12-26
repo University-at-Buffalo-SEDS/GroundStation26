@@ -1266,3 +1266,111 @@ fn an_acknowledgement_before_pilot_carries_over() {
     assert_eq!(most, 0, "acknowledged: no further send");
     assert!(!armed, "nothing owed");
 }
+
+/// Review round 7 SHOULD: an extra send counts for a board only on this
+/// press's own evidence. After PILOT an extra send for FC went out but
+/// SEDSnet froze its row without FC; meanwhile another ABORT keeps retrying
+/// on the same radio side toward RF. That traffic does not count as
+/// reaching FC: FC is still owed its copy.
+#[test]
+fn another_aborts_traffic_does_not_count_as_reaching_a_board() {
+    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let previous = sedsnet::config::runtime_tuning_config();
+    sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
+    crate::telemetry_schema::initialize().unwrap();
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = |n: &Arc<AtomicU64>| {
+        let n = n.clone();
+        Box::new(move || n.load(Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync>
+    };
+    let gs = Router::new_with_clock(RouterConfig::new([]).with_sender("GS"), clock(&now));
+    let rf = Router::new_with_clock(
+        RouterConfig::new([EndpointHandler::new_packet_handler(
+            crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
+            |_| Ok(()),
+        )])
+        .with_sender("RF"),
+        clock(&now),
+    );
+    let (to_rf, to_gs): (Arc<Mutex<Vec<Vec<u8>>>>, Arc<Mutex<Vec<Vec<u8>>>>) = Default::default();
+    let link: crate::comms_config::CommsLinkConfig =
+        serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
+    let w = to_rf.clone();
+    let gs_side = gs.add_side_packed_with_options(
+        "rocket_comms",
+        move |b| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        },
+        crate::rocket_router_side_options(&link, false),
+    );
+    let w = to_gs.clone();
+    let rf_side = rf.add_side_packed_with_options(
+        "radio",
+        move |b| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        },
+        crate::rocket_router_side_options(&link, false),
+    );
+    let deaf = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pump = |steps: usize| {
+        for _ in 0..steps {
+            now.fetch_add(10, Ordering::Relaxed);
+            let _ = gs.process_all_queues();
+            let _ = rf.process_all_queues();
+            let up = !deaf.load(Ordering::Relaxed);
+            for b in std::mem::take(&mut *to_rf.lock().unwrap()) {
+                if up {
+                    let _ = rf.rx_packed_from_side(&b, rf_side);
+                }
+            }
+            for b in std::mem::take(&mut *to_gs.lock().unwrap()) {
+                if up {
+                    let _ = gs.rx_packed_from_side(&b, gs_side);
+                }
+            }
+        }
+    };
+    gs.announce_discovery().unwrap();
+    rf.announce_discovery().unwrap();
+    pump(100);
+    assert!(av_bay_abort_route(&gs), "the radio side reaches the AV bay");
+    // RF goes quiet: another ABORT keeps retrying toward it on the radio.
+    deaf.store(true, Ordering::Relaxed);
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    const FC: u8 = 0b10;
+    let t0 = now.load(Ordering::Relaxed);
+    resender.step(
+        &gs,
+        Observation {
+            pilot_due: true,
+            ..observation(t0, FC, 0)
+        },
+    );
+    // The extra send for FC went out, frozen without FC.
+    {
+        let mut armed = resender.armed.lock().unwrap();
+        let armed = armed.as_mut().unwrap();
+        armed.extra_sent |= FC;
+        armed.extra_verify = Some((FC, t0));
+    }
+    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
+    while now.load(Ordering::Relaxed) < t0 + 1_500 {
+        pump(10);
+        resender.step(
+            &gs,
+            Observation {
+                pilot_due: true,
+                ..observation(now.load(Ordering::Relaxed), FC, 0)
+            },
+        );
+    }
+    sedsnet::config::set_runtime_tuning_config(previous).unwrap();
+    let armed = resender.armed.lock().unwrap();
+    let armed = armed.as_ref().expect("FC is still owed its copy");
+    assert_eq!(armed.extra_sent & FC, 0, "FC's copy is owed again");
+}

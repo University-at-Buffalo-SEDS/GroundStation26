@@ -214,12 +214,12 @@ struct Armed {
     away: u8,
     /// When the press was first seen by `step`.
     armed_ms: Option<u64>,
-    /// The further send to these boards is being checked (since, the mark
-    /// taken before it): it counts for a board once one of this press's
-    /// pending ABORTs names it or a side that reaches it transmitted an
-    /// ABORT. A board it went nowhere toward (its route was not usable yet)
-    /// is still owed its copy.
-    extra_verify: Option<(u8, u64, SendMark)>,
+    /// The further send to these boards is being checked (since when): it
+    /// counts for a board once one of this press's own pending ABORTs names
+    /// it, it acknowledged one of them, or it reads Aborted. A board the
+    /// send was not addressed to (SEDSnet froze its owners without it) is
+    /// still owed its copy.
+    extra_verify: Option<(u8, u64)>,
 }
 
 /// AB, VB, GW and DAQ in `board_abort::BOARDS` order.
@@ -427,42 +427,6 @@ fn abort_addressable_boards(router: &Router) -> u8 {
                 .position(|board| board.sender_id() == node.sender_id)
         })
         .fold(0u8, |mask, i| mask | (1 << i))
-}
-
-/// Boards (BOARDS mask) behind a side that transmitted an ABORT since
-/// `mark`: the announcers of a fresh route on that side and the routers
-/// they list.
-fn boards_sent_toward(router: &Router, mark: &SendMark) -> u8 {
-    let ttl = sedsnet::discovery::DISCOVERY_ROUTE_TTL_MS;
-    let index = |sender: &str| {
-        crate::board_abort::BOARDS
-            .iter()
-            .position(|board| board.sender_id() == sender)
-    };
-    let sent: Vec<String> = abort_tx_by_side(router)
-        .into_iter()
-        .filter(|(side, sent)| {
-            *sent
-                > mark
-                    .abort_tx
-                    .iter()
-                    .find(|(name, _)| name == side)
-                    .map_or(0, |(_, n)| *n)
-        })
-        .map(|(side, _)| side)
-        .collect();
-    router
-        .export_topology()
-        .routes
-        .iter()
-        .filter(|route| route.age_ms <= ttl && sent.contains(&route.side_name))
-        .flat_map(|route| route.announcers.iter().filter(|peer| peer.age_ms <= ttl))
-        .fold(0u8, |mask, peer| {
-            std::iter::once(peer.sender_id.as_str())
-                .chain(peer.routers.iter().map(|node| node.sender_id.as_str()))
-                .filter_map(index)
-                .fold(mask, |mask, i| mask | (1 << i))
-        })
 }
 
 impl AbortResend {
@@ -812,15 +776,12 @@ impl AbortResend {
             });
         let own_named = armed.own_rows.iter().fold(0u8, |m, (_, b, _)| m | b);
         armed.away |= seen.unheard & mask;
-        if let Some((boards, since, mark)) = armed.extra_verify.take() {
-            let reached = boards
-                & (own_named
-                    | boards_sent_toward(router, &mark)
-                    | if sent_toward_av_bay(router, &mark) {
-                        AV_BAY_MASK
-                    } else {
-                        0
-                    });
+        if let Some((boards, since)) = armed.extra_verify.take() {
+            // Only this press's own evidence: one of its rows names the
+            // board, the board acknowledged one of them, or it reads Aborted.
+            // Another ABORT on the same side (a retry, an automatic Abort)
+            // says nothing about whether this send was addressed to it.
+            let reached = boards & (own_named | armed.acked | !(seen.owed | seen.unheard));
             let left = boards & !reached;
             if left != 0 {
                 if seen.now_ms.saturating_sub(since) >= ROUTE_VERIFY_MS {
@@ -830,7 +791,7 @@ impl AbortResend {
                     );
                     armed.extra_sent &= !left;
                 } else {
-                    armed.extra_verify = Some((left, since, mark));
+                    armed.extra_verify = Some((left, since));
                     return None;
                 }
             }
@@ -858,12 +819,11 @@ impl AbortResend {
         {
             return None;
         }
-        let mark = send_mark(router);
         match crate::telemetry_task::queue_manual_abort_wire_receipted(router, armed.wire) {
             Ok((packet_id, _, _)) => {
                 Self::own_abort(armed, router, packet_id);
                 armed.extra_sent |= due;
-                armed.extra_verify = Some((due, seen.now_ms, mark));
+                armed.extra_verify = Some((due, seen.now_ms));
                 armed.resends = armed.resends.saturating_add(1);
                 armed.last_sent_ms = Some(seen.now_ms);
                 if armed.post_pilot && due & AV_BAY_MASK != 0 {
