@@ -575,6 +575,7 @@ const STOP: &[Spec] = &[
             "The one automatic valve action after Launch is the Valve Board's own auto-vent once its link or continuity has been lost for 150 s (never before Launch + 60 s); it is not an Abort. See \"Valve Board auto-vent after Launch\".",
             "The one exception is a Launch the boards received only in part: see \"Partly delivered Launch is aborted\".",
             "The Flight Computer's own report counts too: while its last reported phase (received in the last 60 s) is Launch, a flight phase, Landed or Recovery, every automatic abort and automatic valve action is refused, even if the station itself is in Startup or Idle (a station restart mid-flight with the launch journal lost).",
+            "An automatic ABORT a board sends after launch is not acted on; the operator gets one warning (at most one every 30 s): \"Automatic ABORT from <board> received after launch: not acted on\".",
         ],
         modes: ALL,
         enforced_in: &[

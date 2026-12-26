@@ -103,7 +103,8 @@ state alone (the HITL column above).
   every automatic abort and automatic valve action is refused, even with the station in
   Startup or Idle after a restart mid-flight that lost the launch journal. If a tank
   overpressure main-valve window ends after launch, PILOT is not closed and no Abort is
-  sent.
+  sent. An automatic ABORT received from a board after launch is not acted on; the operator
+  gets one warning, at most one every 30 s (`deferred_abort.rs:warn_post_launch_automatic`).
   `gse/automatic_abort.rs::no_automatic_abort_path_acts_after_launch` enumerates every
   automatic path:
   - liveness abort;

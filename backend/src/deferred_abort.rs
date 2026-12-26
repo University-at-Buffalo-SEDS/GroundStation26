@@ -64,6 +64,10 @@ struct Pending {
 pub(crate) struct Inbox {
     state: Mutex<Pending>,
     wake: Notify,
+    /// When the operator was last warned of an automatic ABORT received after
+    /// launch (wall ms; 0: never). At most one warning per
+    /// [`POST_LAUNCH_WARNING_INTERVAL_MS`].
+    post_launch_warned_ms: std::sync::atomic::AtomicU64,
     /// Observations the worker took up so far.
     #[cfg(test)]
     pub(crate) claimed: std::sync::atomic::AtomicUsize,
@@ -183,6 +187,42 @@ impl Drop for Claim {
         }
     }
 }
+/// At most one operator warning per this interval for automatic ABORTs
+/// received after launch.
+const POST_LAUNCH_WARNING_INTERVAL_MS: u64 = 30_000;
+
+/// An automatic ABORT received after launch is not acted on (Rylan
+/// 2026-12-26: after launch automatic aborts may only warn); the operator is
+/// told once, not for every repeat.
+fn warn_post_launch_automatic(state: &AppState, packet: &Packet) {
+    if crate::gse::launch_happened(state) != Some(true) {
+        return;
+    }
+    let now = crate::telemetry_task::get_current_timestamp_ms();
+    let warned = &state.deferred_abort.post_launch_warned_ms;
+    let last = warned.load(std::sync::atomic::Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < POST_LAUNCH_WARNING_INTERVAL_MS {
+        return;
+    }
+    if warned
+        .compare_exchange(
+            last,
+            now.max(1),
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        return;
+    }
+    let sender = packet.sender();
+    let message = format!(
+        "Automatic ABORT from {sender} received after launch: not acted on (after launch automatic aborts only warn). A manual Abort still goes through."
+    );
+    log::warn!("{message}");
+    state.add_notification(message);
+}
+
 /// False: a Launch is being saved, which decides whether an automatic Abort
 /// still counts; ask again.
 fn apply(state: &Arc<AppState>, observation: &Observation) -> bool {
@@ -209,6 +249,7 @@ fn apply(state: &Arc<AppState>, observation: &Observation) -> bool {
                 "ignored stale automatic abort observation packet={}",
                 observation.packet.packet_id()
             );
+            warn_post_launch_automatic(state, &observation.packet);
             return true;
         }
         Some(true) => {}
@@ -610,6 +651,56 @@ pub(crate) mod tests {
         };
         apply(&state, &manual);
         assert!(state.abort_indicator_latched());
+    }
+
+    /// After launch a received automatic ABORT is not acted on, and the
+    /// operator is warned once, not for every repeat. Before launch a refused
+    /// (stale) one raises no warning.
+    #[tokio::test]
+    async fn a_post_launch_automatic_abort_warns_the_operator_once() {
+        let state = crate::state::tests::test_app_state().await;
+        let warnings = |state: &AppState| {
+            state
+                .notifications_snapshot()
+                .iter()
+                .filter(|n| n.message.contains("received after launch"))
+                .count()
+        };
+        let automatic = |state: &AppState, sender: &str| Observation {
+            packet: Packet::new(
+                crate::telemetry_schema::data_type("ABORT"),
+                &[crate::telemetry_schema::endpoint("ABORT")],
+                sender,
+                10_000,
+                Arc::from(b"SEDS_AUTO_ABORT_V1:heartbeat lost".as_slice()),
+            )
+            .unwrap(),
+            generation: crate::gse::automatic_generation(state),
+            automatic: true,
+        };
+        // Before launch, a stale generation is refused without a warning.
+        let mut stale = automatic(&state, "VB");
+        stale.generation = stale.generation.wrapping_add(1);
+        apply(&state, &stale);
+        assert_eq!(warnings(&state), 0);
+        *state.state.lock().unwrap() = FlightState::Launch;
+        state
+            .launch_history
+            .lock()
+            .unwrap()
+            .inhibit_automatic_actions()
+            .unwrap();
+        for sender in ["VB", "AB", "VB", "AB", "VB"] {
+            apply(&state, &automatic(&state, sender));
+        }
+        assert!(!state.abort_indicator_latched());
+        assert_eq!(warnings(&state), 1, "{:?}", state.notifications_snapshot());
+        assert!(
+            state
+                .notifications_snapshot()
+                .iter()
+                .any(|n| n.message.contains("Automatic ABORT from VB received after launch"))
+        );
     }
 }
 
