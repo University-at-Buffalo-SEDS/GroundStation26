@@ -225,8 +225,10 @@ fn resend_stops_on_readback_reset_or_recovery() {
         None
     );
     assert_eq!(resender.active_resends(), None);
-    // Umbilical-only owed boards never trigger an AV-bay re-send: each gets
-    // the one further send of an operator press, once, then nothing.
+    // Umbilical-only owed boards never trigger an AV-bay re-send. Each is
+    // owed the one further send of an operator press, but only once an
+    // ABORT would be addressed to it (none here: no topology). Real rows:
+    // a_ground_board_through_real_pending_rows_gets_one_copy_when_back.
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
     assert_eq!(resender.step(&gs, seen(0b1111000, true, None)), None);
@@ -235,12 +237,8 @@ fn resend_stops_on_readback_reset_or_recovery() {
         now_ms: 100_000 + dt,
         ..seen(0b1111000, true, None)
     };
-    assert_eq!(
-        resender.step(&gs, later(readback_resend_ms())),
-        Some(0b1111000)
-    );
-    assert_eq!(resender.step(&gs, later(readback_resend_ms() + 100)), None);
-    assert_eq!(resender.active_resends(), None);
+    assert_eq!(resender.step(&gs, later(readback_resend_ms())), None);
+    assert_eq!(resender.active_resends(), Some(0), "owed, not sent");
 }
 
 /// deploy-hitl-a1: the ABORT reached and was acknowledged by the AV bay at
@@ -990,34 +988,6 @@ fn a_paused_resend_is_not_resumed_after_pilot() {
     );
 }
 
-/// Steps `resender` every 100 ms from `from_ms` for `ms`, with the boards
-/// `owed_unheard(t)` gives, and returns (the most re-sends counted while
-/// armed, still armed at the end).
-fn run_once_rule(
-    resender: &AbortResend,
-    gs: &Router,
-    from_ms: u64,
-    ms: u64,
-    pilot_due: bool,
-    owed_unheard: impl Fn(u64) -> (u8, u8),
-) -> (u32, bool) {
-    let mut most = 0;
-    for t in (from_ms..from_ms + ms).step_by(100) {
-        let (owed, unheard) = owed_unheard(t - from_ms);
-        resender.step(
-            gs,
-            Observation {
-                pilot_due,
-                ..observation(t, owed, unheard)
-            },
-        );
-        most = most.max(resender.active_resends().unwrap_or(0));
-    }
-    (most, resender.active_resends().is_some())
-}
-
-const VB_BIT: u8 = 0b1_0000;
-
 /// Review round 5 BLOCKER: a manual ABORT pressed after PILOT is delivered
 /// to a board whose SEDSnet retries ran out. Press in Descent with the AV
 /// bay routed; the RF link fades for 10 s (past SEDSnet's 4.8 s), then
@@ -1052,29 +1022,247 @@ fn a_press_just_before_pilot_still_reaches_the_av_bay_once() {
     assert!(!crate::comms::abort_sticky_owed(), "no sticky copies");
 }
 
-/// Review round 5 SHOULD 2: the ground boards (AB, VB, GW, DAQ) have only
-/// SEDSnet after a press. A ground board away past SEDSnet's 4.8 s at a
-/// manual press (post-landing safing, or before Launch) gets it once when it
-/// returns, also while the AV bay already reads Aborted; never more.
-#[test]
-fn a_ground_board_away_at_a_press_gets_it_once_when_it_returns() {
+/// How the second ABORT of `ground_board_beside_another_abort` is owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Second {
+    /// Another ABORT (an automatic one): not this press's.
+    Other,
+    /// A re-queue of this press (as `send_to_unaddressed` makes), frozen
+    /// without the away board.
+    Own,
+}
+
+/// Real pending rows: GS with RF on the radio and the Gateway Board (a
+/// ground board) on the umbilical. GB goes silent `gb_silent_before_ms`
+/// before the press (its route then ages out of the 30 s TTL during the
+/// press's span), RF goes silent at the press. `second` queues another ABORT
+/// `second_at_ms` after the press (None: no second ABORT). GB is heard again
+/// `gb_back_ms` after the press (0: never silent). PILOT is due from
+/// `pilot_due_ms` after the press. RF reads Aborted throughout; GB reads
+/// Aborted `readback_ms` after it first got an ABORT. Returns (the ABORTs GB
+/// got after it came back, the most re-sends counted, still armed at the
+/// end).
+fn ground_board_beside_another_abort(
+    gb_silent_before_ms: u64,
+    second: Option<(Second, u64)>,
+    gb_back_ms: u64,
+    pilot_due_ms: Option<u64>,
+    readback_ms: u64,
+) -> (usize, u32, bool) {
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    let previous = sedsnet::config::runtime_tuning_config();
+    sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
     crate::telemetry_schema::initialize().unwrap();
-    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
-    for pilot_due in [false, true] {
-        let resender = AbortResend::default();
-        arm_now(&resender, routed_mark());
-        // The AV bay reads Aborted; the VB is away for 10 s.
-        let (most, armed) =
-            run_once_rule(&resender, &gs, 100_000, 10_000, pilot_due, |_| (0, VB_BIT));
-        assert_eq!(most, 0, "nothing while the VB is away ({pilot_due})");
-        assert!(armed, "waiting for the VB ({pilot_due})");
-        let (most, armed) =
-            run_once_rule(&resender, &gs, 110_000, 20_000, pilot_due, |_| (VB_BIT, 0));
-        assert_eq!(most, 1, "once when it returns ({pilot_due})");
-        assert!(!armed, "never more ({pilot_due})");
-        assert!(!crate::comms::abort_sticky_owed());
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = |n: &Arc<AtomicU64>| {
+        let n = n.clone();
+        Box::new(move || n.load(Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync>
+    };
+    let abort = crate::telemetry_schema::data_type("ABORT");
+    let gb_got: Arc<Mutex<Vec<(u64, u64)>>> = Default::default();
+    let board = |name: &str, got: Option<Arc<Mutex<Vec<(u64, u64)>>>>| {
+        let at = now.clone();
+        Arc::new(Router::new_with_clock(
+            RouterConfig::new([EndpointHandler::new_packet_handler(
+                crate::telemetry_schema::endpoint("ABORT"),
+                move |p| {
+                    if let Some(got) = got.as_ref()
+                        && p.data_type() == abort
+                    {
+                        got.lock()
+                            .unwrap()
+                            .push((at.load(Ordering::Relaxed), p.packet_id()));
+                    }
+                    Ok(())
+                },
+            )])
+            .with_sender(name),
+            clock(&now),
+        ))
+    };
+    let gs = Arc::new(Router::new_with_clock(
+        RouterConfig::new([]).with_sender("GS"),
+        clock(&now),
+    ));
+    let (rf, gb) = (board("RF", None), board("GB", Some(gb_got.clone())));
+    type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
+    let (to_rf, rf_to_gs, to_gb, gb_to_gs): (Wire, Wire, Wire, Wire) = Default::default();
+    let link: crate::comms_config::CommsLinkConfig =
+        serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
+    let tx = |w: &Wire| {
+        let w = w.clone();
+        move |b: &[u8]| {
+            w.lock().unwrap().push(b.to_vec());
+            Ok(())
+        }
+    };
+    let gs_radio = gs.add_side_packed_with_options(
+        "rocket_comms",
+        tx(&to_rf),
+        crate::rocket_router_side_options(&link, false),
+    );
+    let rf_side = rf.add_side_packed_with_options(
+        "radio",
+        tx(&rf_to_gs),
+        crate::rocket_router_side_options(&link, false),
+    );
+    let gs_umbilical = gs.add_side_packed("umbilical_comms", tx(&to_gb));
+    let gb_side = gb.add_side_packed("umbilical", tx(&gb_to_gs));
+    let start = now.load(Ordering::Relaxed);
+    let press_at = start + 2_000 + gb_silent_before_ms;
+    let gb_silent = (start + 2_000, press_at + gb_back_ms);
+    let pump = |steps: usize| {
+        for _ in 0..steps {
+            now.fetch_add(10, Ordering::Relaxed);
+            let t = now.load(Ordering::Relaxed);
+            let rf_up = t < press_at;
+            let gb_up = t < gb_silent.0 || t >= gb_silent.1;
+            for r in [&gs, &rf, &gb] {
+                let _ = r.poll_discovery();
+                let _ = r.process_all_queues();
+            }
+            for b in std::mem::take(&mut *to_rf.lock().unwrap()) {
+                if rf_up {
+                    let _ = rf.rx_packed_from_side(&b, rf_side);
+                }
+            }
+            for b in std::mem::take(&mut *rf_to_gs.lock().unwrap()) {
+                if rf_up {
+                    let _ = gs.rx_packed_from_side(&b, gs_radio);
+                }
+            }
+            for b in std::mem::take(&mut *to_gb.lock().unwrap()) {
+                if gb_up {
+                    let _ = gb.rx_packed_from_side(&b, gb_side);
+                }
+            }
+            for b in std::mem::take(&mut *gb_to_gs.lock().unwrap()) {
+                if gb_up {
+                    let _ = gs.rx_packed_from_side(&b, gs_umbilical);
+                }
+            }
+        }
+    };
+    // GB counts as present only while the station hears it (a fresh route).
+    let gb_heard = |router: &Router| {
+        let ttl = sedsnet::discovery::DISCOVERY_ROUTE_TTL_MS;
+        router.export_topology().routes.iter().any(|route| {
+            route.age_ms <= ttl
+                && route
+                    .announcers
+                    .iter()
+                    .any(|peer| peer.age_ms <= ttl && peer.sender_id == "GB")
+        })
+    };
+    for r in [&gs, &rf, &gb] {
+        r.announce_discovery().unwrap();
     }
+    pump(100);
+    while now.load(Ordering::Relaxed) < press_at {
+        pump(10);
+    }
+    const GB_BIT: u8 = 0b10_0000;
+    let resender = AbortResend::default();
+    let mark = av_bay_routed_now(&gs);
+    let (press, _, _) =
+        crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
+    // As the publisher: transmitted before the press is armed and noted.
+    let _ = gs.process_all_queues();
+    arm_now(&resender, mark);
+    resender.note_press_packet(1, &gs, press);
+    let mut second = second;
+    let mut most = 0;
+    while now.load(Ordering::Relaxed) < press_at + gb_back_ms + 15_000 {
+        pump(5);
+        let t = now.load(Ordering::Relaxed);
+        if let Some((owner, at)) = second
+            && t >= press_at + at
+        {
+            second = None;
+            let (id, _, _) =
+                crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed)
+                    .unwrap();
+            let _ = gs.process_all_queues();
+            if owner == Second::Own {
+                resender.note_press_packet(1, &gs, id);
+            }
+        }
+        let got = gb_got
+            .lock()
+            .unwrap()
+            .first()
+            .is_some_and(|(at, _)| t >= at + readback_ms);
+        let (owed, unheard) = match (got, gb_heard(&gs)) {
+            (true, _) => (0, 0),
+            (false, true) => (GB_BIT, 0),
+            (false, false) => (0, GB_BIT),
+        };
+        resender.step(
+            &gs,
+            Observation {
+                pilot_due: pilot_due_ms.is_some_and(|due| t >= press_at + due),
+                ..observation(t, owed, unheard)
+            },
+        );
+        most = most.max(resender.active_resends().unwrap_or(0));
+    }
+    sedsnet::config::set_runtime_tuning_config(previous).unwrap();
+    let back = press_at + gb_back_ms;
+    let after = gb_got
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| *at >= back)
+        .count();
+    (after, most, resender.active_resends().is_some())
+}
+
+/// Review round 6 BLOCKER 1: an acknowledgement is read only from this
+/// press's own pending rows. GB is away (its route ages out during the
+/// press's span); another ABORT queued meanwhile does not name it; the
+/// press's row then runs out with GB still on it and is removed whole. GB
+/// did not acknowledge it: once it is back it gets the ABORT, with exactly
+/// one further send. The same when the second ABORT is this press's own
+/// re-queue frozen without GB (`send_to_unaddressed`). Before and after
+/// PILOT.
+#[test]
+fn a_ground_board_left_off_another_abort_row_still_gets_the_press() {
+    for second in [Second::Other, Second::Own] {
+        for pilot in [None, Some(0)] {
+            let (after, most, armed) =
+                ground_board_beside_another_abort(28_500, Some((second, 2_000)), 10_000, pilot, 0);
+            assert!(
+                after >= 1,
+                "{second:?} {pilot:?}: GB gets the ABORT once back ({after}, {most})"
+            );
+            assert_eq!(most, 1, "{second:?} {pilot:?}: exactly one further send");
+            assert!(!armed, "{second:?} {pilot:?}: then nothing left");
+        }
+    }
+}
+
+/// Real pending rows, no second ABORT: GB away past SEDSnet's 4.8 s at the
+/// press gets it once when it returns, before and after PILOT.
+#[test]
+fn a_ground_board_through_real_pending_rows_gets_one_copy_when_back() {
+    for pilot in [None, Some(0)] {
+        let (after, most, armed) =
+            ground_board_beside_another_abort(28_500, None, 10_000, pilot, 0);
+        assert!(after >= 1, "{pilot:?}: away, then back: gets it ({after})");
+        assert_eq!(most, 1, "{pilot:?}: one further send");
+        assert!(!armed);
+    }
+}
+
+/// Review round 6 LOW: GB was there and acknowledged the press at once, but
+/// its readback is slow. PILOT opens half a second later: the
+/// acknowledgement seen before PILOT carries over, so it is sent nothing
+/// more.
+#[test]
+fn an_acknowledgement_before_pilot_carries_over() {
+    let (_, most, armed) = ground_board_beside_another_abort(0, None, 0, Some(500), 20_000);
+    assert_eq!(most, 0, "acknowledged: no further send");
+    assert!(!armed, "nothing owed");
 }

@@ -128,10 +128,18 @@ An operator ABORT pressed while PILOT is open still reaches every board
 It goes out with SEDSnet's own reliable delivery. Then, per board, the
 station tracks delivery, not route (`manual_abort_resend` `once_per_board`):
 a board that acknowledged the ABORT or reads Aborted is done; a board still
-owed it once no ABORT is pending (SEDSnet's retries ran out, it was never
-named as an owner, or it was away) is sent it exactly once more: at once
-when it returns from away, otherwise one delivery span plus a readback round
-after the last send. The Aborted FLIGHT_STATE follows such a send once for
+owed it with no pending ABORT naming it (SEDSnet's retries ran out, it was
+never named as an owner, or it was away) is sent it exactly once more: at
+once when it returns from away, otherwise one delivery span plus a readback
+round after the last send, and only once an ABORT would be addressed to it
+(SEDSnet's detailed topology lists it with an ABORT endpoint). An
+acknowledgement is read only from this press's own ABORTs (the press and
+its own sends, by packet id): a board left one of them while it was still
+pending, or one completed before running out of retries. A row that runs
+out is removed whole, so its owners are not acknowledged, and another
+ABORT's row (an automatic Abort, a re-queue frozen without an away board)
+says nothing about this press. Acknowledgements seen before PILOT carry
+over. A send shown going nowhere toward a board leaves that board owed. The Aborted FLIGHT_STATE follows such a send once for
 the AV bay. That is at most one further send per board, never a repeat: no
 raw radio copy, no gap or sticky copies. A press made before PILOT that had
 not reached a board when PILOT opened is handled the same way.

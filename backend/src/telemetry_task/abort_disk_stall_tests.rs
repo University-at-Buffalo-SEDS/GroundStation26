@@ -844,7 +844,7 @@ async fn an_aborted_launch_holds_no_mode_change() {
         &rig.state,
         &rig.router,
         &mut claim,
-        |_| {},
+        |_, _| {},
     );
     assert!(published.unwrap().is_some());
     drop(claim);

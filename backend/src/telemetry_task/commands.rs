@@ -256,6 +256,17 @@ pub(crate) fn capped_abort_payload(reason: &str) -> &str {
     &reason[..end]
 }
 
+/// The endpoints every ABORT is addressed to.
+pub(crate) const ABORT_ENDPOINTS: [&str; 7] = [
+    "GROUND_STATION",
+    "FLIGHT_CONTROLLER",
+    "VALVE_BOARD",
+    "ACTUATOR_BOARD",
+    "ABORT",
+    "FLIGHT_STATE",
+    "SD_CARD",
+];
+
 fn abort_packet_from_at(
     _router: &Router,
     reason: &str,
@@ -265,15 +276,7 @@ fn abort_packet_from_at(
     let reason = capped_abort_payload(reason);
     Packet::new(
         crate::telemetry_schema::data_type("ABORT"),
-        &[
-            crate::telemetry_schema::endpoint("GROUND_STATION"),
-            crate::telemetry_schema::endpoint("FLIGHT_CONTROLLER"),
-            crate::telemetry_schema::endpoint("VALVE_BOARD"),
-            crate::telemetry_schema::endpoint("ACTUATOR_BOARD"),
-            crate::telemetry_schema::endpoint("ABORT"),
-            crate::telemetry_schema::endpoint("FLIGHT_STATE"),
-            crate::telemetry_schema::endpoint("SD_CARD"),
-        ],
+        &ABORT_ENDPOINTS.map(crate::telemetry_schema::endpoint),
         sender,
         original,
         Arc::from(reason.as_bytes()),

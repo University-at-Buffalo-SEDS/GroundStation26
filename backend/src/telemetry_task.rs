@@ -29,8 +29,8 @@ pub(crate) use commands::{
 };
 // The Valve Board overpressure acknowledgement must still reach the board while
 // an Abort is latched, so it uses the raw controller queue in every build.
-pub(crate) use commands::manual_abort_packet;
 pub(crate) use commands::queue_controller_command;
+pub(crate) use commands::{ABORT_ENDPOINTS, manual_abort_packet};
 #[cfg(test)]
 pub(crate) use commands::{queue_manual_abort_wire, queue_priority_manual_abort_packet};
 mod heartbeat;

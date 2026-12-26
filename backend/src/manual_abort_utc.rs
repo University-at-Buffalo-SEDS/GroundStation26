@@ -156,7 +156,7 @@ pub(crate) fn publish_local_claim_unrecorded(
     state: &Arc<AppState>,
     router: &Router,
     claim: &mut Claim,
-    published: impl FnOnce(&Claim),
+    published: impl FnOnce(&Claim, u64),
 ) -> sedsnet::TelemetryResult<Option<Published>> {
     let Some(receipt) = publish_claim_receipt(state, router, claim)? else {
         return Ok(None);
@@ -166,7 +166,7 @@ pub(crate) fn publish_local_claim_unrecorded(
     let flush_error = crate::telemetry_task::dispatch_abort_tx(router).err();
     let committed = receipt.is_primary_original(state, router)
         && crate::gse::commit_local_manual_stop(state, claim, &receipt);
-    published(claim);
+    published(claim, receipt.packet_id);
     let flight_state = committed.then(|| state.publish_local_manual_stop(router));
     if committed {
         let _ = crate::telemetry_task::dispatch_abort_tx(router);
@@ -201,7 +201,7 @@ pub(crate) fn publish_local_claim(
     router: &Router,
     claim: &mut Claim,
 ) -> sedsnet::TelemetryResult<bool> {
-    let Some(published) = publish_local_claim_unrecorded(state, router, claim, |_| {})? else {
+    let Some(published) = publish_local_claim_unrecorded(state, router, claim, |_, _| {})? else {
         return Ok(false);
     };
     published.record(state);

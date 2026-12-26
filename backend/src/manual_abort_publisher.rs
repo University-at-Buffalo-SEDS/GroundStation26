@@ -109,16 +109,23 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
     // Before any of its writes is built: they leave their stamps in it.
     crate::abort_progress::begin(claim.epoch());
     let av_bay_routed = mark.av_bay_routed();
-    let published =
-        crate::manual_abort_utc::publish_local_claim_unrecorded(state, router, claim, |claim| {
+    let published = crate::manual_abort_utc::publish_local_claim_unrecorded(
+        state,
+        router,
+        claim,
+        |claim, packet_id| {
             state.board_abort.request_abort_confirmation();
             if let Some(wire) = claim.wire() {
                 let recovery =
                     crate::board_recovery::coordinator::recovery_activity(state).flatten();
                 state.abort_resend.arm(claim.epoch(), wire, recovery, mark);
+                state
+                    .abort_resend
+                    .note_press_packet(claim.epoch(), router, packet_id);
             }
-        })
-        .ok()??;
+        },
+    )
+    .ok()??;
     // An operator Abort's own Aborted FLIGHT_STATE write (PB's only path to
     // it) is never completed when PILOT opens: only automatic writes are.
     state
