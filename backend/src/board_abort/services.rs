@@ -172,15 +172,20 @@ pub(crate) fn block_policy(state: &AppState, policy: &mut crate::sequences::Acti
 /// lock and never waits: a busy status table counts as present, so contention
 /// keeps an Abort blocking rather than releasing it.
 pub(crate) fn present_mask(state: &AppState) -> u8 {
+    known_present_mask(state).unwrap_or(u8::MAX)
+}
+/// `present_mask` when it is known: None on an RRLS (no local board
+/// presence) or while the status table is busy.
+pub(crate) fn known_present_mask(state: &AppState) -> Option<u8> {
     // RRLS mirrors the primary's Abort rows and has no local board presence.
     if crate::rrls::is_rrls() {
-        return u8::MAX;
+        return None;
     }
     let Ok(status) = state.board_status.try_lock() else {
-        return u8::MAX;
+        return None;
     };
     let now = Instant::now();
-    BOARDS.iter().enumerate().fold(0, |mask, (i, board)| {
+    Some(BOARDS.iter().enumerate().fold(0, |mask, (i, board)| {
         let seen = status
             .get(board)
             .and_then(|row| row.last_seen_instant)
@@ -189,7 +194,7 @@ pub(crate) fn present_mask(state: &AppState) -> u8 {
                     .is_none_or(|age| age <= ABORT_PRESENCE_TTL)
             });
         if seen { mask | (1 << i) } else { mask }
-    })
+    }))
 }
 pub(crate) fn snapshot_for_state(state: &AppState) -> Snapshot {
     let required = required_mask(state)

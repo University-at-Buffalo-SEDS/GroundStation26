@@ -454,3 +454,24 @@ fn the_first_pass_of_an_absence_drops_commands_already_moved_and_keeps_the_order
         reference_order(&[(255, abort), (200, query), (16, frame(3)),])
     );
 }
+
+/// Review round 11: the operator ABORTs held for the return are listed (the
+/// operator Abort re-send counts their write as those boards' copy); an
+/// automatic ABORT and other frames are not.
+#[test]
+fn the_held_operator_aborts_are_listed_for_the_return() {
+    crate::telemetry_schema::initialize().unwrap();
+    let mut backlog = WireBacklog::new(true);
+    let operator = canonical("ABORT", 7, b"operator");
+    let automatic = canonical("ABORT", 8, b"SEDS_AUTO_ABORT_V1:x");
+    let id = |bytes: &[u8]| serialize::unpack_packet(bytes).unwrap().packet_id();
+    for (priority, bytes) in [
+        (255u8, operator.clone()),
+        (255, automatic),
+        (200, valve(1, 5)),
+        (16, frame(3)),
+    ] {
+        backlog.push(priority, bytes, false);
+    }
+    assert_eq!(backlog.held_operator_aborts(), vec![id(&operator)]);
+}

@@ -32,10 +32,15 @@
 //! transmit, before any acknowledgement), or reads Aborted, is done. The
 //! ground boards (AB, VB, GW, DAQ) get it in every state, every board once
 //! PILOT is open. PB takes an Abort only from FLIGHT_STATE, so its copy is
-//! the Aborted FLIGHT_STATE. A board heard again after being away gets one
-//! readback round first (an ABORT held for it on its side is written on its
-//! return). A board no ABORT is ever addressed to while present, or every
-//! send to which went nowhere, is given up.
+//! the Aborted FLIGHT_STATE, counted only when actually sent. A board heard
+//! again after being away gets one readback round first; an operator ABORT
+//! its side held while it was away and wrote on the return (radio_io
+//! away_drops reports it) is its copy. A send whose retries ran out before
+//! the board acknowledged goes once more, never again. A board no ABORT is
+//! addressed to for 30 s of continuous known presence, or every send to
+//! which went nowhere, is given up; time away, a busy presence read and an
+//! RRLS (no local presence) never count, and a board heard again after
+//! being away starts fresh.
 //!
 //! Once PILOT is open (crate::abort_after_pilot) nothing above repeats: an
 //! earlier press stops its repeats and keeps only that one further send per
@@ -248,9 +253,22 @@ struct Armed {
     /// Per board: when it was heard again after being away (None while
     /// away or never away).
     returned_ms: [Option<u64>; 7],
-    /// Boards whose copy was given up (never addressable, or every send
-    /// went nowhere toward them).
+    /// Boards whose copy was given up (never addressable while present, or
+    /// every send went nowhere toward them); cleared when the board is heard
+    /// again after being away.
     given_up: u8,
+    /// Per own ABORT (packet id): the boards its row named when first read.
+    named_at_send: Vec<(u64, u8)>,
+    /// Boards still named by one of this press's own ABORTs when it ran out
+    /// of retries (SEDSnet gave up on them).
+    ran_out: u8,
+    /// Boards whose one further delivery was sent again: the send named
+    /// them, SEDSnet's retries ran out, and they were heard again after
+    /// being away. Never more than once.
+    redelivered: u8,
+    /// When PB's Aborted FLIGHT_STATE copy was last refused (retried at
+    /// most once a second).
+    pb_refused_ms: Option<u64>,
 }
 
 /// AB, VB, GW and DAQ in `board_abort::BOARDS` order.
@@ -268,6 +286,9 @@ pub(crate) struct AbortResend {
     /// The Aborted FLIGHT_STATE write of the last operator press: PB's only
     /// path to that Abort, never completed when PILOT opens.
     kept_flight_state: Mutex<Option<u64>>,
+    /// Operator ABORTs a side held while its peer was away and wrote on the
+    /// peer's return (radio_io away_drops): (side id, packet ids).
+    held_written: Mutex<Vec<(usize, Vec<u64>)>>,
 }
 
 /// What the caller observed this pass.
@@ -282,6 +303,10 @@ pub(crate) struct Observation {
     pub unheard: u8,
     /// PILOT is open (crate::abort_after_pilot): nothing is repeated.
     pub pilot_due: bool,
+    /// Presence was read this pass. False on an RRLS (no local board
+    /// presence) or a busy status table: then every board reads present,
+    /// and nothing is concluded from presence (no return, no give-up).
+    pub presence_known: bool,
 }
 
 /// A present AV-bay board still not reading Aborted this long after the last
@@ -535,6 +560,10 @@ impl AbortResend {
             unaddressable_since: [None; 7],
             returned_ms: [None; 7],
             given_up: 0,
+            named_at_send: Vec::new(),
+            ran_out: 0,
+            redelivered: 0,
+            pb_refused_ms: None,
         });
     }
     /// A recovery is being prepared: stop re-sending at once, before the
@@ -614,6 +643,17 @@ impl AbortResend {
             Self::own_abort(armed, router, sent.packet_id, first);
         }
     }
+    /// A side held these operator ABORTs while its peer was away and is
+    /// writing them now that the peer is back (radio_io away_drops). One of
+    /// this press's own is the copy of the boards it named on that side.
+    pub(crate) fn note_held_aborts_written(&self, side_id: usize, packet_ids: Vec<u64>) {
+        if !packet_ids.is_empty() {
+            self.held_written
+                .lock()
+                .unwrap()
+                .push((side_id, packet_ids));
+        }
+    }
     /// The recovery that paused the re-send reset no board: resume it. A
     /// newer operator Abort armed meanwhile is kept instead. The next pass
     /// stops it again if the station has left Aborted or the boards read back.
@@ -653,6 +693,8 @@ impl AbortResend {
         // Every pass, also the one that turns it into a post-PILOT press,
         // so acknowledgements seen before PILOT carry over.
         Self::track_acks(armed, router);
+        let held = std::mem::take(&mut *self.held_written.lock().unwrap());
+        Self::credit_held(armed, router, held);
         if seen.pilot_due && !armed.post_pilot {
             drop(guard);
             self.end_after_pilot();
@@ -666,6 +708,7 @@ impl AbortResend {
         } else {
             GROUND_MASK
         };
+        Self::note_presence(armed, &seen, once_mask);
         let once_pending = Self::once_pending(armed, &seen, once_mask);
         let stopped =
             seen.epoch != armed.epoch || !seen.station_aborted || seen.recovery != armed.recovery;
@@ -780,6 +823,7 @@ impl AbortResend {
         while armed.own_ids.len() > OWN_IDS_MAX {
             if let Some(old) = armed.own_ids.pop_front() {
                 armed.own_rows.retain(|(id, _, _)| *id != old);
+                armed.named_at_send.retain(|(id, _)| *id != old);
             }
         }
         Self::track_acks(armed, router);
@@ -788,6 +832,55 @@ impl AbortResend {
         {
             // Already gone again: its owners acknowledged it (next pass).
             armed.own_rows.push((packet_id, boards, 0));
+        }
+        let named = armed
+            .own_rows
+            .iter()
+            .find(|(id, _, _)| *id == packet_id)
+            .map_or(0, |(_, boards, _)| *boards);
+        armed.named_at_send.push((packet_id, named));
+    }
+
+    /// Credit held operator ABORTs written on a side's return: for each of
+    /// this press's own, the boards it named that the side reaches (its
+    /// discovery routes, fresh or not) have their copy. Nothing else is
+    /// credited: a board not shown behind that side is still owed.
+    fn credit_held(armed: &mut Armed, router: &Router, held: Vec<(usize, Vec<u64>)>) {
+        for (side_id, ids) in held {
+            let named = armed
+                .named_at_send
+                .iter()
+                .filter(|(id, _)| ids.contains(id))
+                .fold(0u8, |m, (_, boards)| m | boards);
+            if named == 0 {
+                continue;
+            }
+            let index = |sender: &str| {
+                crate::board_abort::BOARDS
+                    .iter()
+                    .position(|board| board.sender_id() == sender)
+            };
+            let behind = router
+                .export_topology()
+                .routes
+                .iter()
+                .filter(|route| route.side_id == side_id)
+                .flat_map(|route| route.announcers.iter())
+                .flat_map(|peer| {
+                    std::iter::once(peer.sender_id.as_str())
+                        .chain(peer.routers.iter().map(|node| node.sender_id.as_str()))
+                })
+                .filter_map(index)
+                .fold(0u8, |m, i| m | (1 << i));
+            let credited = named & behind & !armed.acked;
+            if credited != 0 {
+                armed.extra_sent |= credited;
+                armed.ran_out &= !credited;
+                log::info!(
+                    "operator Abort held while {} was away was written on its return: its copy",
+                    board_names(credited)
+                );
+            }
         }
     }
 
@@ -816,16 +909,60 @@ impl AbortResend {
             match now.iter().find(|(now_id, _, _)| now_id == id) {
                 Some((_, boards, _)) => armed.acked |= before & !boards,
                 None if retries.saturating_add(3) < max_retries => armed.acked |= before,
-                None => {}
+                // Ran out: SEDSnet gave up on the boards still named.
+                None => armed.ran_out |= before & !armed.acked,
             }
         }
         armed.own_rows = now;
     }
 
     /// Boards in `mask` still owed the one further delivery: in scope, not
-    /// reading Aborted, not known to have the ABORT, not yet sent it again.
+    /// reading Aborted, not known to have the ABORT, and not yet sent it
+    /// again, or sent it with SEDSnet still delivering it (a run-out
+    /// re-delivers it once).
     fn once_pending(armed: &Armed, seen: &Observation, mask: u8) -> u8 {
-        (seen.owed | seen.unheard) & mask & !armed.acked & !armed.extra_sent & !armed.given_up
+        let own_named = armed.own_rows.iter().fold(0u8, |m, (_, b, _)| m | b);
+        let delivering = armed.extra_sent & !armed.redelivered & own_named;
+        (seen.owed | seen.unheard)
+            & mask
+            & !armed.acked
+            & (!armed.extra_sent | delivering)
+            & !armed.given_up
+    }
+
+    /// Presence and delivery bookkeeping for the boards in `mask`, before
+    /// `step` decides whether anything is still owed. Presence unknown (an
+    /// RRLS, a busy status table): every board reads present, so no away,
+    /// return or give-up is concluded from it.
+    fn note_presence(armed: &mut Armed, seen: &Observation, mask: u8) {
+        let bits = |m: u8| (0..7usize).filter(move |i| m & (1 << i) != 0);
+        for i in bits(mask).filter(|_| seen.presence_known) {
+            let bit = 1u8 << i;
+            if seen.unheard & bit != 0 {
+                armed.away |= bit;
+                armed.returned_ms[i] = None;
+                armed.nowhere[i] = 0;
+                armed.unaddressable_since[i] = None;
+            } else if armed.away & bit != 0 && armed.returned_ms[i].is_none() {
+                // Heard again: a fresh start for this board's bounds.
+                armed.returned_ms[i] = Some(seen.now_ms);
+                armed.given_up &= !bit;
+            }
+        }
+        // The further send named the board but SEDSnet gave up before it
+        // acknowledged: it is owed once more (sent when it is heard and
+        // ready), never again (Rylan: resend only after SEDSnet gave up or
+        // the board was away; stop at the ack).
+        let redo = armed.ran_out & armed.extra_sent & !armed.acked & !armed.redelivered & mask;
+        if redo != 0 {
+            armed.extra_sent &= !redo;
+            armed.redelivered |= redo;
+            log::warn!(
+                "operator Abort to {} ran out of retries: owed once more",
+                board_names(redo)
+            );
+        }
+        armed.ran_out &= !redo;
     }
 
     /// The one further delivery of an operator ABORT, per board in `mask`:
@@ -863,15 +1000,6 @@ impl AbortResend {
         let flight_state_pending = pending.iter().any(|row| row.data_type == flight_state);
         let own_named = armed.own_rows.iter().fold(0u8, |m, (_, b, _)| m | b);
         let bits = |m: u8| (0..7usize).filter(move |i| m & (1 << i) != 0);
-        for i in bits(mask) {
-            let bit = 1u8 << i;
-            if seen.unheard & bit != 0 {
-                armed.away |= bit;
-                armed.returned_ms[i] = None;
-            } else if armed.away & bit != 0 && armed.returned_ms[i].is_none() {
-                armed.returned_ms[i] = Some(seen.now_ms);
-            }
-        }
         if let Some((boards, since)) = armed.extra_verify.take() {
             // Only this press's own evidence: one of its rows names the
             // board, the board acknowledged one of them, or it reads Aborted.
@@ -917,29 +1045,40 @@ impl AbortResend {
                 owed & returned
             }
         };
-        if armed.post_pilot && !flight_state_pending && armed.own_rows.is_empty() {
+        let pb_spaced = armed
+            .pb_refused_ms
+            .is_none_or(|at| seen.now_ms.saturating_sub(at) >= UNROUTED_RESEND_MS);
+        if armed.post_pilot && !flight_state_pending && armed.own_rows.is_empty() && pb_spaced {
             // PB's one copy, and the follow-up of a further ABORT to RF or FC.
             let pb = ready(
                 seen.owed & mask & PB_MASK & !armed.acked & !armed.extra_sent & !armed.given_up,
             );
             if armed.flight_state_owed || pb != 0 {
-                armed.flight_state_owed = false;
-                let sent =
-                    match crate::network_variables::resend_operator_aborted_flight_state(router) {
-                        Ok(sent) => sent,
-                        Err(error) => {
-                            log::warn!("Aborted FLIGHT_STATE send refused: {error}");
-                            false
+                match crate::network_variables::resend_operator_aborted_flight_state(router) {
+                    Ok(true) => {
+                        armed.flight_state_owed = false;
+                        // Only a FLIGHT_STATE actually sent is PB's copy.
+                        armed.extra_sent |= pb;
+                        log::info!("Aborted FLIGHT_STATE sent once after the post-PILOT Abort");
+                        if pb != 0 {
+                            return Some(pb);
                         }
-                    };
-                if sent {
-                    log::info!("Aborted FLIGHT_STATE sent once after the post-PILOT Abort");
-                }
-                // Sent or not (no Aborted value of this station's to send),
-                // PB has had its one go.
-                armed.extra_sent |= pb;
-                if sent && pb != 0 {
-                    return Some(pb);
+                    }
+                    Ok(false) => {
+                        // No Aborted value of this station's to send (none is
+                        // pending): nothing can be PB's copy.
+                        armed.flight_state_owed = false;
+                        if pb != 0 {
+                            armed.given_up |= pb;
+                            log::error!(
+                                "Aborted FLIGHT_STATE not sent to PB: the station holds no Aborted value to send"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        armed.pb_refused_ms = Some(seen.now_ms);
+                        log::warn!("Aborted FLIGHT_STATE send refused: {error}");
+                    }
                 }
             }
         }
@@ -951,10 +1090,12 @@ impl AbortResend {
             & !armed.given_up
             & !named_now;
         // A board an ABORT would not be addressed to yet is not sent its one
-        // copy; one that stays so while present is given up.
+        // copy; one that stays so for 30 s of continuous known presence is
+        // given up (never while presence is unknown or the board is away).
         let reachable = abort_addressable_boards(router);
-        for i in bits(owed) {
-            if reachable & (1 << i) != 0 {
+        for i in bits(mask) {
+            let bit = 1u8 << i;
+            if owed & bit == 0 || reachable & bit != 0 || !seen.presence_known {
                 armed.unaddressable_since[i] = None;
             } else {
                 let from = *armed.unaddressable_since[i].get_or_insert(seen.now_ms);
@@ -984,6 +1125,8 @@ impl AbortResend {
                 }
                 Self::own_abort(armed, router, packet_id, None);
                 armed.extra_sent |= due;
+                // Only this send's own run-out counts toward a re-delivery.
+                armed.ran_out &= !due;
                 armed.extra_verify = Some((due, seen.now_ms));
                 armed.resends = armed.resends.saturating_add(1);
                 armed.last_sent_ms = Some(seen.now_ms);
@@ -1239,7 +1382,8 @@ pub(crate) fn observe(state: &crate::state::AppState, now_ms: u64) -> Option<Obs
     let recovery = crate::board_recovery::coordinator::recovery_activity(state)?;
     let aborted = state.board_abort.masks().0;
     let scope = crate::board_recovery::scope::mode_scope(crate::station_mode::local_mode());
-    let present = crate::board_abort::present_mask(state);
+    let known = crate::board_abort::known_present_mask(state);
+    let present = known.unwrap_or(u8::MAX);
     Some(Observation {
         now_ms,
         epoch: state.manual_abort_intent.epoch(),
@@ -1248,6 +1392,7 @@ pub(crate) fn observe(state: &crate::state::AppState, now_ms: u64) -> Option<Obs
         owed: scope & present & !aborted,
         unheard: scope & !present & !aborted,
         pilot_due: crate::abort_after_pilot::ended(),
+        presence_known: known.is_some(),
     })
 }
 

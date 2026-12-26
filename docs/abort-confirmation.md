@@ -151,18 +151,29 @@ A board acknowledges on the umbilical within a few milliseconds, before
 the next 100 ms pass: each own send's owners are read right after it is
 transmitted, so such a board is still seen leaving its row, whatever its
 readback does. A board heard again after being away is given one readback
-round (3 s) first: an ABORT its side held while it was away is written on
-its return, and that copy is its copy once it reads back Aborted.
+round (3 s) first. An operator ABORT its side held while it was away is
+written on its return; the radio worker reports that write, and it is the
+copy of every board the ABORT named behind that side, whatever the
+readback does.
+
+"Once" means once delivered: if the further send named the board but
+SEDSnet's retries ran out before it acknowledged, it is sent once more when
+the board is heard and ready, and never again. The press stays armed while
+SEDSnet is still delivering that send.
 
 PB takes an Abort only from FLIGHT_STATE: its one copy is the Aborted
 FLIGHT_STATE, also when RF and FC already have the ABORT. Once PILOT is
 open every other Aborted FLIGHT_STATE re-send stays dropped; this operator
 follow-up is the one exception.
 
-The press is bounded: a board present and owed its copy that no ABORT is
-addressed to for 30 s (it lists no ABORT endpoint) is given up, and so is
-a board every further send to which went nowhere (three times). A board
-away is not given up: it gets its copy when it returns. The Aborted FLIGHT_STATE follows such a send once for
+The press is bounded: a board owed its copy that no ABORT is addressed to
+for 30 s of continuous known presence (it lists no ABORT endpoint) is given
+up, and so is a board every further send to which went nowhere (three
+times). Time away does not count, and nothing is given up while presence
+is unknown (a busy status read, or an RRLS, which has no local presence).
+A board heard again after being away starts fresh: a given-up board is
+owed again. PB's copy counts only when the Aborted FLIGHT_STATE was
+actually sent. The Aborted FLIGHT_STATE follows such a send once for
 the AV bay. That is at most one further send per board, never a repeat: no
 raw radio copy, no gap or sticky copies. A press made before PILOT that had
 not reached a board when PILOT opened is handled the same way.

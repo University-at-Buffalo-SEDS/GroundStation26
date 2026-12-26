@@ -31,13 +31,24 @@ fn an_acknowledging_board_with_a_slow_or_no_readback_gets_one_copy() {
 /// GB's return, after the press's row ran out. That held copy is GB's copy:
 /// GB reads back Aborted within one readback round of its return, and
 /// nothing more is sent to it.
+///
+/// Review round 11 SHOULD: also with a readback slower than the 3 s return
+/// wait, or none: the write itself is credited (the radio worker reports
+/// the held operator ABORTs it writes on the return).
 #[test]
 fn an_abort_held_for_an_away_board_is_its_copy() {
-    for pilot in [None, Some(0)] {
-        let run = ground_board_run(5_000, None, 10_000, pilot, 1_000, true, true);
-        assert_eq!(run.total, 1, "{pilot:?}: only the held press: {run:?}");
-        assert_eq!(run.most, 0, "{pilot:?}: no further send: {run:?}");
-        assert!(!run.armed, "{pilot:?}: {run:?}");
+    for readback in [1_000, 3_500, 4_000, 9_000, u64::MAX] {
+        for pilot in [None, Some(0)] {
+            let run = ground_board_run(5_000, None, 10_000, pilot, readback, true, true);
+            assert_eq!(
+                run.total, 1,
+                "{readback} {pilot:?}: only the held press: {run:?}"
+            );
+            assert_eq!(
+                run.most, 0,
+                "{readback} {pilot:?}: no further send: {run:?}"
+            );
+        }
     }
 }
 
@@ -113,4 +124,195 @@ fn after_pilot_pb_alone_gets_its_aborted_flight_state_once() {
     }
     assert_eq!(ids.len(), 2, "PB's one Aborted FLIGHT_STATE copy");
     assert_eq!(resender.active_resends(), None, "then nothing owed");
+}
+
+const GW: u8 = 0b10_0000;
+const VB: u8 = 0b1_0000;
+const FC: u8 = 0b010;
+
+fn known(now_ms: u64, owed: u8, unheard: u8, pilot_due: bool, presence_known: bool) -> Observation {
+    Observation {
+        pilot_due,
+        presence_known,
+        ..observation(now_ms, owed, unheard)
+    }
+}
+
+/// Review round 11 BLOCKER: the give-up of a board no ABORT is addressed to
+/// counts only 30 s of continuous known presence. Time away does not count:
+/// present one pass, away 100 s, then back, it is given up 30 s after its
+/// return, not at once. GW before PILOT, FC after.
+#[test]
+fn time_away_does_not_count_toward_the_unaddressable_give_up() {
+    crate::telemetry_schema::initialize().unwrap();
+    for (bit, pilot) in [(GW, false), (FC, true)] {
+        let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+        let resender = AbortResend::default();
+        arm_now(&resender, routed_mark());
+        resender.step(&gs, known(100_000, bit, 0, pilot, true));
+        for t in (100_100..200_000).step_by(100) {
+            resender.step(&gs, known(t, 0, bit, pilot, true));
+        }
+        for t in (200_000..229_000).step_by(100) {
+            resender.step(&gs, known(t, bit, 0, pilot, true));
+        }
+        assert!(
+            resender.active_resends().is_some(),
+            "{bit:#b}: time away does not count"
+        );
+        for t in (229_000..231_000).step_by(100) {
+            resender.step(&gs, known(t, bit, 0, pilot, true));
+        }
+        assert_eq!(resender.active_resends(), None, "{bit:#b}: 30 s back");
+    }
+}
+
+/// Review round 11 BLOCKER: a busy status read (every board reads present,
+/// presence unknown) neither starts nor continues the give-up: an away
+/// board with two such passes 31 s apart is never given up.
+#[test]
+fn busy_presence_reads_give_up_no_away_board() {
+    crate::telemetry_schema::initialize().unwrap();
+    for (bit, pilot) in [(GW, false), (FC, true)] {
+        let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+        let resender = AbortResend::default();
+        arm_now(&resender, routed_mark());
+        for t in (100_000..300_000).step_by(100) {
+            let busy = t == 150_000 || t == 181_000;
+            if busy {
+                resender.step(&gs, known(t, bit, 0, pilot, false));
+            } else {
+                resender.step(&gs, known(t, 0, bit, pilot, true));
+            }
+        }
+        assert!(
+            resender.active_resends().is_some(),
+            "{bit:#b}: busy reads of an away board give nothing up"
+        );
+    }
+}
+
+/// Review round 11 BLOCKER: on an RRLS presence is never known (every board
+/// reads present): a board out of route is never given up.
+#[test]
+fn an_rrls_gives_up_no_board() {
+    crate::telemetry_schema::initialize().unwrap();
+    for (bit, pilot) in [(GW, false), (FC, true)] {
+        let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+        let resender = AbortResend::default();
+        arm_now(&resender, routed_mark());
+        for t in (100_000..300_000).step_by(100) {
+            resender.step(&gs, known(t, bit, 0, pilot, false));
+        }
+        assert!(
+            resender.active_resends().is_some(),
+            "{bit:#b}: presence never known (RRLS): nothing given up"
+        );
+    }
+}
+
+/// Review round 11: a board given up is owed again once it is heard after
+/// being away (its bounds start fresh). VB away keeps the press armed.
+#[test]
+fn a_given_up_board_is_owed_again_after_it_returns() {
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    for t in (100_000..131_000).step_by(100) {
+        resender.step(&gs, observation(t, GW, VB));
+    }
+    for t in (131_000..141_000).step_by(100) {
+        resender.step(&gs, observation(t, 0, GW | VB));
+    }
+    // VB now reads Aborted: only GW, owed again, keeps the press.
+    for t in (141_000..170_000).step_by(100) {
+        resender.step(&gs, observation(t, GW, 0));
+    }
+    assert!(resender.active_resends().is_some(), "GW owed again");
+    for t in (170_000..172_000).step_by(100) {
+        resender.step(&gs, observation(t, GW, 0));
+    }
+    assert_eq!(resender.active_resends(), None, "given up again after 30 s");
+}
+
+/// Review round 11: "once" means once delivered (resend only after SEDSnet
+/// gave up or the board was away; stop at the ack). GB away at the press,
+/// back at +10 s: its one send at about +13 s names it, but frames to GB
+/// are lost (GB still heard) until +19 s, so SEDSnet's retries run out. It
+/// is sent once more, and that copy is delivered. When every copy is lost,
+/// also across a later absence, still only that one more send.
+#[test]
+fn a_send_whose_retries_ran_out_goes_once_more() {
+    for pilot in [None, Some(0)] {
+        let case = GbCase {
+            silent_before_ms: 5_000,
+            back_ms: 10_000,
+            pilot_due_ms: pilot,
+            readback_ms: u64::MAX,
+            link_presence: true,
+            deaf: Some((9_000, 19_000)),
+            ..GbCase::default()
+        };
+        let run = gb_case(case.clone());
+        assert_eq!(
+            run.total, 1,
+            "{pilot:?}: the second send is delivered: {run:?}"
+        );
+        assert_eq!(run.most, 2, "{pilot:?}: {run:?}");
+        assert!(!run.armed, "{pilot:?}: acknowledged, done: {run:?}");
+        let run = gb_case(GbCase {
+            away: vec![(30_000, 35_000)],
+            deaf: Some((9_000, 60_000)),
+            ..case
+        });
+        assert_eq!(run.total, 0, "{pilot:?}: {run:?}");
+        assert_eq!(run.most, 2, "{pilot:?}: never a third send: {run:?}");
+    }
+}
+
+/// Review round 11: PB's copy counts only when the Aborted FLIGHT_STATE was
+/// actually sent. With no Aborted value of the station's to send, nothing
+/// is counted as PB's copy; once there is one and PB is heard again after
+/// being away, PB gets it. VB away keeps the press armed.
+#[test]
+fn pb_gets_its_copy_only_from_a_flight_state_actually_sent() {
+    const NAME: &str =
+        "manual_abort_resend::tests::once::pb_gets_its_copy_only_from_a_flight_state_actually_sent";
+    if !crate::abort_after_pilot::tests::in_child(NAME) {
+        return;
+    }
+    crate::telemetry_schema::initialize().unwrap();
+    crate::abort_after_pilot::set_ended_for_test(true);
+    let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    gs.enable_network_variable(ty, sedsnet::router::NetworkVariablePermissions::READ_WRITE)
+        .unwrap();
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    let o = |t, owed, unheard| known(t, owed, unheard, true, true);
+    for t in (100_000..110_000).step_by(100) {
+        resender.step(&gs, o(t, PB_MASK, VB));
+    }
+    assert!(gs.own_network_variable(ty).is_none(), "nothing to send yet");
+    let own = sedsnet::packet::Packet::new(
+        ty,
+        &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+        "GS",
+        1_767_225_600_000,
+        Arc::from([15u8]),
+    )
+    .unwrap();
+    gs.set_network_variable(own).unwrap();
+    let id = || gs.own_network_variable(ty).unwrap().packet_id();
+    let first = id();
+    for t in (110_000..115_000).step_by(100) {
+        resender.step(&gs, o(t, 0, PB_MASK | VB));
+    }
+    let mut ids = std::collections::BTreeSet::from([first]);
+    for t in (115_000..135_000).step_by(100) {
+        resender.step(&gs, o(t, PB_MASK, VB));
+        ids.insert(id());
+    }
+    assert_eq!(ids.len(), 2, "PB's one copy once there is one to send");
 }

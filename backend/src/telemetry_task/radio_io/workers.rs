@@ -123,6 +123,13 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                             return;
                         }
                         away_drops.report(worker_name, &tx_worker_state, present);
+                        if present {
+                            // Back: the held operator ABORTs go out now.
+                            tx_worker_state.abort_resend.note_held_aborts_written(
+                                side_id,
+                                backlog.held_operator_aborts(),
+                            );
+                        }
                     }
                     peer_was_away = !present;
                     if !present {

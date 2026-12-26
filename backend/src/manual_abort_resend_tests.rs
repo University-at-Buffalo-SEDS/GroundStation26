@@ -141,6 +141,7 @@ fn abort_across_rf_until_pilot(
                         unheard: 0,
                         pilot_due: pilot_due_ms
                             .is_some_and(|due| now.load(Ordering::Relaxed) >= abort_at + due),
+                        presence_known: true,
                     },
                 )
                 .is_some()
@@ -196,6 +197,7 @@ fn resend_stops_on_readback_reset_or_recovery() {
         owed,
         unheard: 0,
         pilot_due: false,
+        presence_known: true,
     };
     for (owed, aborted, recovery) in [
         (0u8, true, None),
@@ -519,6 +521,7 @@ fn observation(now_ms: u64, owed: u8, unheard: u8) -> Observation {
         owed,
         unheard,
         pilot_due: false,
+        presence_known: true,
     }
 }
 
@@ -557,6 +560,7 @@ fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset(
         owed,
         unheard: 0,
         pilot_due: false,
+        presence_known: true,
     };
     let resender = AbortResend::default();
     resender.arm(1, WirePolicy::Untimed, None, routed_mark());
@@ -1094,235 +1098,6 @@ fn ground_board_beside_another_abort(
     (run.after, run.most, run.armed)
 }
 
-/// What `ground_board_run` saw.
-#[derive(Debug)]
-struct GbRun {
-    /// ABORTs (distinct packet ids) GB got after it came back.
-    after: usize,
-    /// ABORTs (distinct packet ids) GB got in all.
-    total: usize,
-    /// The most re-sends counted.
-    most: u32,
-    /// Still armed at the end.
-    armed: bool,
-}
-
-/// `ground_board_beside_another_abort`; with `hold_abort` GB's umbilical
-/// side holds the newest ABORT queued while GB is away and writes it on
-/// GB's return, as the radio worker's away handling does
-/// (telemetry_task/radio_io/away_drops.rs). With `link_presence` GB counts
-/// as present while its link is up (its own telemetry), not only while the
-/// station holds a fresh discovery route to it. `readback_ms` u64::MAX: GB
-/// never reads back Aborted.
-fn ground_board_run(
-    gb_silent_before_ms: u64,
-    second: Option<(Second, u64)>,
-    gb_back_ms: u64,
-    pilot_due_ms: Option<u64>,
-    readback_ms: u64,
-    hold_abort: bool,
-    link_presence: bool,
-) -> GbRun {
-    let _serial = crate::RUNTIME_TUNING_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let previous = sedsnet::config::runtime_tuning_config();
-    sedsnet::config::set_runtime_tuning_config(crate::network_delivery_tuning()).unwrap();
-    crate::telemetry_schema::initialize().unwrap();
-    let now = Arc::new(AtomicU64::new(1_000));
-    let clock = |n: &Arc<AtomicU64>| {
-        let n = n.clone();
-        Box::new(move || n.load(Ordering::Relaxed)) as Box<dyn sedsnet::router::Clock + Send + Sync>
-    };
-    let abort = crate::telemetry_schema::data_type("ABORT");
-    let gb_got: Arc<Mutex<Vec<(u64, u64)>>> = Default::default();
-    let board = |name: &str, got: Option<Arc<Mutex<Vec<(u64, u64)>>>>| {
-        let at = now.clone();
-        Arc::new(Router::new_with_clock(
-            RouterConfig::new([EndpointHandler::new_packet_handler(
-                crate::telemetry_schema::endpoint("ABORT"),
-                move |p| {
-                    if let Some(got) = got.as_ref()
-                        && p.data_type() == abort
-                    {
-                        got.lock()
-                            .unwrap()
-                            .push((at.load(Ordering::Relaxed), p.packet_id()));
-                    }
-                    Ok(())
-                },
-            )])
-            .with_sender(name),
-            clock(&now),
-        ))
-    };
-    let gs = Arc::new(Router::new_with_clock(
-        RouterConfig::new([]).with_sender("GS"),
-        clock(&now),
-    ));
-    let (rf, gb) = (board("RF", None), board("GB", Some(gb_got.clone())));
-    type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
-    let (to_rf, rf_to_gs, to_gb, gb_to_gs): (Wire, Wire, Wire, Wire) = Default::default();
-    let link: crate::comms_config::CommsLinkConfig =
-        serde_json::from_value(serde_json::json!({"interface": "serial", "port": "/dev/test-radio", "protocol": "raw_uart"})).unwrap();
-    let tx = |w: &Wire| {
-        let w = w.clone();
-        move |b: &[u8]| {
-            w.lock().unwrap().push(b.to_vec());
-            Ok(())
-        }
-    };
-    let gs_radio = gs.add_side_packed_with_options(
-        "rocket_comms",
-        tx(&to_rf),
-        crate::rocket_router_side_options(&link, false),
-    );
-    let rf_side = rf.add_side_packed_with_options(
-        "radio",
-        tx(&rf_to_gs),
-        crate::rocket_router_side_options(&link, false),
-    );
-    let gs_umbilical = gs.add_side_packed("umbilical_comms", tx(&to_gb));
-    let gb_side = gb.add_side_packed("umbilical", tx(&gb_to_gs));
-    let start = now.load(Ordering::Relaxed);
-    let press_at = start + 2_000 + gb_silent_before_ms;
-    let gb_silent = (start + 2_000, press_at + gb_back_ms);
-    let held: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-    let is_abort = |b: &[u8]| {
-        sedsnet::wire_format::unpack_packet(b).is_ok_and(|packet| packet.data_type() == abort)
-    };
-    let pump = |steps: usize| {
-        for _ in 0..steps {
-            now.fetch_add(10, Ordering::Relaxed);
-            let t = now.load(Ordering::Relaxed);
-            let rf_up = t < press_at;
-            let gb_up = t < gb_silent.0 || t >= gb_silent.1;
-            for r in [&gs, &rf, &gb] {
-                let _ = r.poll_discovery();
-                let _ = r.process_all_queues();
-            }
-            for b in std::mem::take(&mut *to_rf.lock().unwrap()) {
-                if rf_up {
-                    let _ = rf.rx_packed_from_side(&b, rf_side);
-                }
-            }
-            for b in std::mem::take(&mut *rf_to_gs.lock().unwrap()) {
-                if rf_up {
-                    let _ = gs.rx_packed_from_side(&b, gs_radio);
-                }
-            }
-            if gb_up && let Some(b) = held.lock().unwrap().take() {
-                let _ = gb.rx_packed_from_side(&b, gb_side);
-            }
-            for b in std::mem::take(&mut *to_gb.lock().unwrap()) {
-                if gb_up {
-                    let _ = gb.rx_packed_from_side(&b, gb_side);
-                } else if hold_abort && is_abort(&b) {
-                    *held.lock().unwrap() = Some(b);
-                }
-            }
-            for b in std::mem::take(&mut *gb_to_gs.lock().unwrap()) {
-                if gb_up {
-                    let _ = gs.rx_packed_from_side(&b, gs_umbilical);
-                }
-            }
-        }
-    };
-    // GB counts as present only while the station hears it (a fresh route).
-    let gb_heard = |router: &Router| {
-        let ttl = sedsnet::discovery::DISCOVERY_ROUTE_TTL_MS;
-        router.export_topology().routes.iter().any(|route| {
-            route.age_ms <= ttl
-                && route
-                    .announcers
-                    .iter()
-                    .any(|peer| peer.age_ms <= ttl && peer.sender_id == "GB")
-        })
-    };
-    for r in [&gs, &rf, &gb] {
-        r.announce_discovery().unwrap();
-    }
-    pump(100);
-    while now.load(Ordering::Relaxed) < press_at {
-        pump(10);
-    }
-    const GB_BIT: u8 = 0b10_0000;
-    let resender = AbortResend::default();
-    let mark = av_bay_routed_now(&gs);
-    let (press, _, _) =
-        crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
-    // As the publisher: transmitted, its owners read, then armed and noted.
-    let _ = gs.process_all_queues();
-    let sent = |id: u64| crate::manual_abort_utc::PressSent {
-        packet_id: id,
-        owners: gs
-            .export_reliable_pending_stats()
-            .iter()
-            .find(|row| row.packet_id == id)
-            .map(|row| row.pending_destinations.clone()),
-    };
-    let press_sent = sent(press);
-    arm_now(&resender, mark);
-    resender.note_press_packet(1, &gs, &press_sent);
-    let mut second = second;
-    let mut most = 0;
-    while now.load(Ordering::Relaxed) < press_at + gb_back_ms + 15_000 {
-        pump(5);
-        let t = now.load(Ordering::Relaxed);
-        if let Some((owner, at)) = second
-            && t >= press_at + at
-        {
-            second = None;
-            let (id, _, _) =
-                crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed)
-                    .unwrap();
-            let _ = gs.process_all_queues();
-            if owner == Second::Own {
-                resender.note_press_packet(1, &gs, &sent(id));
-            }
-        }
-        let got = gb_got
-            .lock()
-            .unwrap()
-            .first()
-            .is_some_and(|(at, _)| t >= at.saturating_add(readback_ms));
-        let heard = if link_presence {
-            t < gb_silent.0 || t >= gb_silent.1
-        } else {
-            gb_heard(&gs)
-        };
-        let (owed, unheard) = match (got, heard) {
-            (true, _) => (0, 0),
-            (false, true) => (GB_BIT, 0),
-            (false, false) => (0, GB_BIT),
-        };
-        resender.step(
-            &gs,
-            Observation {
-                pilot_due: pilot_due_ms.is_some_and(|due| t >= press_at + due),
-                ..observation(t, owed, unheard)
-            },
-        );
-        most = most.max(resender.active_resends().unwrap_or(0));
-    }
-    sedsnet::config::set_runtime_tuning_config(previous).unwrap();
-    let back = press_at + gb_back_ms;
-    let got = gb_got.lock().unwrap();
-    let ids = |from: u64| {
-        got.iter()
-            .filter(|(at, _)| *at >= from)
-            .map(|(_, id)| *id)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-    };
-    GbRun {
-        after: ids(back),
-        total: ids(0),
-        most,
-        armed: resender.active_resends().is_some(),
-    }
-}
-
 /// Review round 6 BLOCKER 1: an acknowledgement is read only from this
 /// press's own pending rows. GB is away (its route ages out during the
 /// press's span); another ABORT queued meanwhile does not name it; the
@@ -1479,5 +1254,8 @@ fn another_aborts_traffic_does_not_count_as_reaching_a_board() {
     assert_eq!(armed.extra_sent & FC, 0, "FC's copy is owed again");
 }
 
+#[path = "manual_abort_resend_gb_harness.rs"]
+mod gb;
+use gb::*;
 #[path = "manual_abort_resend_once_tests.rs"]
 mod once;

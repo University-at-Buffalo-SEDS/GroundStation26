@@ -409,6 +409,25 @@ impl WireBacklog {
         });
     }
 
+    /// Packet ids of the operator ABORTs held in the backlog (written on the
+    /// peer's return, after their row may have run out of retries): the
+    /// operator Abort re-send counts such a write as those boards' copy.
+    pub(super) fn held_operator_aborts(&self) -> Vec<u64> {
+        let operator = |bytes: &Vec<u8>| {
+            matches!(replaced_kind(bytes), Some((Replaced::OperatorAbort, _)))
+                .then(|| serialize::unpack_packet(bytes).ok().map(|p| p.packet_id()))
+                .flatten()
+        };
+        self.ordered
+            .iter()
+            .chain(self.routing.iter())
+            .chain(self.receipts.iter())
+            .map(|(_, b)| b)
+            .chain(self.priorities.values().flatten())
+            .filter_map(operator)
+            .collect()
+    }
+
     /// Drop the commands already in the backlog (moved while the peer was
     /// there, not yet written), and expire its housekeeping frames: once, on
     /// the first pass of an absence. Everything else keeps its place.
