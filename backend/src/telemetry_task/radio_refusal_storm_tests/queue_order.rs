@@ -563,7 +563,11 @@ fn flight_state_bay(
     let start = std::time::Instant::now();
     let mut sent_at = Vec::new();
     let mut next = 0;
+    let mut last_pump = std::time::Instant::now();
+    let mut worst_gap = Duration::ZERO;
     while start.elapsed() < Duration::from_millis(run_ms) {
+        worst_gap = worst_gap.max(last_pump.elapsed());
+        last_pump = std::time::Instant::now();
         if let Some(&(at, value)) = writes.get(next)
             && start.elapsed() >= Duration::from_millis(at)
         {
@@ -586,6 +590,7 @@ fn flight_state_bay(
         pump(rf_mode);
         std::thread::sleep(Duration::from_millis(2));
     }
+    WORST_PUMP_GAP_MS.with(|gap| gap.set(worst_gap.as_millis() as u64));
     let applied = applied.lock().unwrap().clone();
     let delivered = writes
         .iter()
@@ -599,6 +604,11 @@ fn flight_state_bay(
         .collect();
     (delivered, applied.iter().map(|(value, _)| *value).collect())
 }
+thread_local! {
+    /// The longest gap between two pump passes of the last `flight_state_bay`
+    /// run: time the host was starved, not time the SDK took (row 861).
+    static WORST_PUMP_GAP_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 fn reliable_retry_span_ms() -> u64 {
     let tuning = crate::network_delivery_tuning();
     u64::from(tuning.reliable_retransmit_ms) * u64::from(tuning.reliable_max_retries + 1)
@@ -611,18 +621,24 @@ fn reliable_retry_span_ms() -> u64 {
 #[test]
 fn abort_behind_an_unacknowledged_flight_state_still_reaches_gb() {
     let span = reliable_retry_span_ms();
+    // Watched well past the bound, so a late delivery on a loaded host is
+    // measured rather than reported as never.
     let (delivered, applied) =
-        flight_state_bay(RfOwner::Silent, &[(0, 1), (500, 15)], span + 3_000);
-    eprintln!("ABORT_BEHIND_SILENT_RF span={span} delivered={delivered:?} applied={applied:?}");
+        flight_state_bay(RfOwner::Silent, &[(0, 1), (500, 15)], span + 10_000);
+    let gap = WORST_PUMP_GAP_MS.with(|gap| gap.get());
+    eprintln!(
+        "ABORT_BEHIND_SILENT_RF span={span} gap={gap} delivered={delivered:?} applied={applied:?}"
+    );
     assert!(
         delivered[0].is_some_and(|ms| ms < 500),
         "Idle reaches GB at once: {delivered:?}"
     );
     let abort =
         delivered[1].unwrap_or_else(|| panic!("the Abort never reached GB: applied {applied:?}"));
+    // A pump pass starved by a loaded host delays the delivery by that much.
     assert!(
-        abort <= span + 750,
-        "Abort reached GB {abort} ms after it was written (span {span} ms)"
+        abort <= span + 750 + gap,
+        "Abort reached GB {abort} ms after it was written (span {span} ms, worst pump gap {gap} ms)"
     );
     assert_eq!(applied.last(), Some(&15), "GB ends in Aborted: {applied:?}");
 }

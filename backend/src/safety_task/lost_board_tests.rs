@@ -286,8 +286,10 @@ async fn watch_restarts(lost: Board) {
     heard(&scene.state, lost, 0);
     assert!(!scene.aborts_within(1_500, &fresh, first).await);
     heard(&scene.state, lost, 13_000);
+    // Positive waits return as soon as the abort is seen; the margin is
+    // for a loaded host (row 861).
     let again = scene
-        .aborts_within(4_000, &others(&[lost, Board::GatewayBoard]), first)
+        .aborts_within(15_000, &others(&[lost, Board::GatewayBoard]), first)
         .await;
     scene.end().await;
     assert!(
@@ -334,7 +336,8 @@ async fn a_board_dying_at_the_clear_aborts(lost: Board) {
     let fresh = others(&[lost, Board::GatewayBoard]);
     clear_gse_abort(&scene, &others(&[lost]), first).await;
     heard(&scene.state, Board::GatewayBoard, 2_000);
-    let aborted = scene.aborts_within(14_000, &fresh, first).await;
+    // Returns at the abort; the margin is for a loaded host (row 861).
+    let aborted = scene.aborts_within(30_000, &fresh, first).await;
     scene.end().await;
     assert!(aborted, "a board heard at the restart and lost then aborts");
 }

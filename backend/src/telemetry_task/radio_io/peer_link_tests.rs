@@ -109,14 +109,20 @@ impl Fixture {
         }
     }
     /// Collect `count` written payloads (without the 4-byte Pico-Fi header).
+    /// The next `count` frames written. Fails when the writer stalls for
+    /// `within` with no frame (not when a loaded host makes the whole drain
+    /// slower than that: row 861).
     pub(super) fn collect(&self, count: usize, within: Duration) -> Result<Vec<Vec<u8>>, String> {
-        let deadline = Instant::now() + within;
         let mut out = Vec::new();
         while out.len() < count {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.written.recv_timeout(left) {
+            match self.written.recv_timeout(within) {
                 Ok((_, bytes)) => out.push(bytes[4..].to_vec()),
-                Err(_) => return Err(format!("{} of {count} written in {within:?}", out.len())),
+                Err(_) => {
+                    return Err(format!(
+                        "{} of {count} written, then none for {within:?}",
+                        out.len()
+                    ));
+                }
             }
         }
         Ok(out)

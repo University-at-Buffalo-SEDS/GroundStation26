@@ -457,6 +457,14 @@ async fn board_abort_managed_cache_keeps_original_board_provenance_without_overw
     )
     .unwrap();
     fixture.inject_state(legitimate).await;
+    // The callback's receipt is recorded before the state is normalized and
+    // stored: under parallel load the store can trail it (row 861).
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while crate::network_variables::flight_state() != 16 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     assert_eq!(
         crate::network_variables::flight_state(),
         16,
