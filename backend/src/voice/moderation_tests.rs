@@ -15,13 +15,18 @@ struct Moderated {
 /// Accounts `bot0..bot{bots}` (token `bot{i}-token`) with voice; `bot0` is an
 /// application administrator.
 async fn moderated(bots: usize, max_participants: usize) -> Moderated {
+    moderated_with(bots, max_participants, 1).await
+}
+
+/// As `moderated`, with `bot0..bot{admins}` administrators.
+async fn moderated_with(bots: usize, max_participants: usize, admins: usize) -> Moderated {
     use crate::recording_export::tests::{TestDirectory, export_state};
     let root = TestDirectory::new();
     let app = export_state(&root.0, true).await;
     let users: Vec<_> = (0..bots)
         .map(|i| {
             serde_json::json!({"username":format!("bot{i}"),
-                "roles": if i == 0 { vec!["admin"] } else { vec![] },
+                "roles": if i < admins { vec!["admin"] } else { vec![] },
                 "password":{"salt_b64":"","hash_b64":""},
                 "permissions":{"view_data":true,"voice_transmit":true}})
         })
@@ -37,6 +42,20 @@ async fn moderated(bots: usize, max_participants: usize) -> Moderated {
                 .bind(format!("bot{i}-{suffix}")).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
         }
     }
+    let (address, state) = serve(&app, max_participants).await;
+    Moderated {
+        _root: root,
+        app,
+        address,
+        state,
+    }
+}
+
+/// A voice station (fresh in-memory state) on `app`.
+async fn serve(
+    app: &Arc<AppState>,
+    max_participants: usize,
+) -> (std::net::SocketAddr, Arc<VoiceState>) {
     let limits = floor::Limits {
         max_participants,
         max_talkers: 4,
@@ -50,12 +69,7 @@ async fn moderated(bots: usize, max_participants: usize) -> Moderated {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Moderated {
-        _root: root,
-        app,
-        address,
-        state,
-    }
+    (address, state)
 }
 
 /// Opens a voice socket and sends `auth` with `extra` fields; returns the
@@ -180,6 +194,49 @@ async fn only_administrators_moderate_and_never_themselves() {
     assert_eq!(gone, reqwest::StatusCode::NOT_FOUND);
     let ok = moderate(&m, 0, serde_json::json!({"action":"mute","peer":bob_id})).await;
     assert_eq!(ok, reqwest::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn administrators_cannot_moderate_each_other() {
+    let m = moderated_with(3, 32, 2).await;
+    let (_a, _) = joined(&m, 0).await;
+    let (mut other, other_id) = joined(&m, 1).await;
+    for body in [
+        serde_json::json!({"action":"kick","peer":other_id}),
+        serde_json::json!({"action":"mute","peer":other_id}),
+        serde_json::json!({"action":"deafen","peer":other_id}),
+        serde_json::json!({"action":"disable","peer":other_id,"minutes":5}),
+        // Not in the call: the accounts file still says administrator.
+        serde_json::json!({"action":"mute","user":"BOT1"}),
+        serde_json::json!({"action":"disable","user":"bot1","minutes":5}),
+    ] {
+        assert_eq!(
+            moderate(&m, 0, body.clone()).await,
+            reqwest::StatusCode::FORBIDDEN,
+            "{body}"
+        );
+    }
+    // Nothing changed for the other administrator: still in the call.
+    assert!(!closes_within(&mut other, Duration::from_millis(300)).await);
+    assert!(
+        m.state
+            .moderation
+            .lock()
+            .unwrap()
+            .flags("bot1")
+            .eq(&moderation::Flags::default())
+    );
+    // Yourself, by any spelling, is refused too.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"mute","user":"Bot0"})).await,
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    // A non-administrator is still moderated.
+    let (_c, carl_id) = joined(&m, 2).await;
+    assert_eq!(
+        moderate(&m, 1, serde_json::json!({"action":"mute","peer":carl_id})).await,
+        reqwest::StatusCode::OK
+    );
 }
 
 #[tokio::test]

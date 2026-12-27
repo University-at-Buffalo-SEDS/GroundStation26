@@ -614,7 +614,7 @@ fn roster_message(peers: &BTreeMap<u32, Peer>) -> Message {
     text(
         serde_json::json!({"type":"roster", "peers":peers.iter().map(|(id,p)| {
         let state = p.floor_state();
-        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"},"admin_muted":p.server_muted,"deafened":p.deafened})}).collect::<Vec<_>>() }),
+        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"},"admin_muted":p.server_muted,"deafened":p.deafened,"admin":p.priority})}).collect::<Vec<_>>() }),
     )
 }
 fn roster(peers: &BTreeMap<u32, Peer>) {
@@ -725,7 +725,10 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         let refusal = {
             let mut peers = state.peers.lock().await;
             let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(left) = moderation.disabled_for(&account, now) {
+            // Administrators are never moderated (`moderation::apply`); a
+            // state left on an account before it became one does not apply.
+            let exempt = principal.is_admin();
+            if let Some(left) = moderation.disabled_for(&account, now).filter(|_| !exempt) {
                 Some((
                     moderation::disabled_refusal(left),
                     serde_json::json!({"type":"waiting","reason":"disabled","remaining_ms":moderation::millis(left),"message":moderation::disabled_text(left)}),
@@ -751,7 +754,11 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     // A join by hand after a kick is allowed.
                     moderation.unfence(&group);
                 }
-                let flags = moderation.flags(&account);
+                let flags = if exempt {
+                    moderation::Flags::default()
+                } else {
+                    moderation.flags(&account)
+                };
                 let (tx, ctl) = peer.take().expect("admitted once");
                 let _ = ctl.try_send(text(serde_json::json!({
                     "type":"joined","id":id,"sample_rate":16000,"codec":codec,

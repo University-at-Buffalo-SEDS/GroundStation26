@@ -8,7 +8,8 @@
 //! Mute, deafen and disable belong to the account (every session of that
 //! user, and a rejoin cannot shed them); kick removes one session and the
 //! watch it linked (its `voice_device_group`). The state lives in memory: a
-//! station restart clears it. Each action is audited to the station's
+//! station restart clears it. Administrators are not moderated: not by each other, not by themselves.
+//! Each action is audited to the station's
 //! messages like a confirmed setting change. Nothing here touches commands,
 //! ABORT or Launch; it only decides which voice frames are relayed.
 use super::{Peer, VoiceState, rebalance, text};
@@ -251,7 +252,7 @@ pub(crate) async fn post(
     }
     let admin = principal.username.clone().unwrap_or_default();
     match apply(&state, &admin, request, Instant::now()).await {
-        Ok(summary) => {
+        Ok((summary, _)) => {
             audit(&state, &summary);
             Json(serde_json::json!({"ok":true,"summary":summary})).into_response()
         }
@@ -293,13 +294,13 @@ pub(crate) fn send_lists(peers: &BTreeMap<u32, Peer>, moderation: &mut Moderatio
     }
 }
 
-/// Applies one action and returns the audit text.
+/// Applies one action and returns the audit text and the account it touched.
 pub(crate) async fn apply(
     state: &VoiceState,
     admin: &str,
     request: Request,
     now: Instant,
-) -> Result<String, (StatusCode, String)> {
+) -> Result<(String, String), (StatusCode, String)> {
     let bad = |m: &str| Err((StatusCode::BAD_REQUEST, m.to_owned()));
     let mut peers = state.peers.lock().await;
     let target = match (request.peer, request.user.as_deref()) {
@@ -315,8 +316,20 @@ pub(crate) async fn apply(
         (None, Some(user)) if !user.trim().is_empty() => user.trim().to_owned(),
         _ => return bad("Name a participant (peer) or an account (user)"),
     };
-    if target == admin {
+    if target.eq_ignore_ascii_case(admin) {
         return bad("You cannot moderate yourself");
+    }
+    // Administrators are not moderated by each other: no kick, mute, deafen
+    // or disable. Lifting what an older station left on one stays possible.
+    let restricts = matches!(
+        request.action,
+        Action::Kick | Action::Mute | Action::Deafen | Action::Disable
+    );
+    if restricts && is_admin_account(state, &peers, request.peer, &target) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Administrators cannot be moderated".into(),
+        ));
     }
     let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
     let summary = match request.action {
@@ -367,13 +380,17 @@ pub(crate) async fn apply(
                 _ => (moderation.set_deafened(&target, false), "undeafened"),
             };
             let flags = moderation.flags(&target);
-            for (id, peer) in peers.iter_mut().filter(|(_, p)| p.account == target) {
+            for (id, peer) in peers
+                .iter_mut()
+                .filter(|(_, p)| p.account == target && !p.priority)
+            {
                 apply_flags(*id, peer, flags);
                 let _ = peer.ctl.try_send(state_message(flags));
             }
             if !changed {
                 // Repeated request: state confirmed, nothing to audit twice.
-                return Ok(format!("Voice moderation: {target} already {verb}"));
+                let summary = format!("Voice moderation: {target} already {verb}");
+                return Ok((summary, target));
             }
             format!("Voice moderation: {admin} {verb} {target} in voice chat")
         }
@@ -385,7 +402,32 @@ pub(crate) async fn apply(
     drop(peers);
     // A freed place or a lifted disable admits those waiting.
     state.lobby.notify_waiters();
-    Ok(summary)
+    Ok((summary, target))
+}
+
+/// Whether `account` is an application administrator: the participant
+/// joined as one, or the station's accounts file says so.
+fn is_admin_account(
+    state: &VoiceState,
+    peers: &BTreeMap<u32, Peer>,
+    peer: Option<u32>,
+    account: &str,
+) -> bool {
+    if peer
+        .and_then(|id| peers.get(&id))
+        .is_some_and(|p| p.priority)
+        || peers
+            .values()
+            .any(|p| p.priority && p.account.eq_ignore_ascii_case(account))
+    {
+        return true;
+    }
+    state.app.auth.load_users_file().is_ok_and(|file| {
+        file.users.iter().any(|u| {
+            u.username.eq_ignore_ascii_case(account)
+                && u.roles.contains(&crate::auth::StreamRole::Admin)
+        })
+    })
 }
 
 /// Removes a participant at once (its audio stops with this call); the

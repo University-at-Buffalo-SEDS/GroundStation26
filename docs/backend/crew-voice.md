@@ -119,8 +119,12 @@ Administrators in the call see the disabled accounts with their remaining
 time (`moderation_list`, sent on each change and once a second while any
 account is disabled) and **Lift** to end one early. Mute, deafen and
 disable belong to the account, kick to the session. Moderation state is in
-memory: a station restart clears it. An administrator cannot moderate
-their own account; administrators can moderate each other.
+memory: a station restart clears it. Administrators are not
+moderated: an administrator cannot kick, mute, deafen or disable another
+administrator (403 "Administrators cannot be moderated") or their own
+account (400), and the page shows no controls on administrators' rows
+(the roster's `admin`). Lifting a disable, unmuting or undeafening stays
+possible on any account.
 
 **Kick against rejoin.** A kicked page receives the `kicked` error before
 its socket closes; the station sends that notice even when the connection
@@ -333,7 +337,7 @@ with the same shared account, are unaffected. Code: `backend/src/voice/pairing.r
    for a place (see "Rejoining" and "Full call").
 2. Receive `{"type":"joined","id":N,"sample_rate":16000,"codec":"pcm16","frame_samples":320,"device":"web","max_participants":32,"max_talkers":4,"can_moderate":false}`
    (or `waiting` first) and `roster` updates (`peers[]`: `id`, `name`, `transmitting` = on air, `waiting`, `device` = `web|watch`,
-   `admin_muted`, `deafened`). Your own moderation state arrives as
+   `admin_muted`, `deafened`, `admin` = an administrator, not moderated). Your own moderation state arrives as
    `{"type":"moderation","muted":bool,"deafened":bool}` on join (when set) and on change;
    administrators also receive `moderation_list` (`disabled[]`: `user`, `remaining_ms`, `by`;
    `restricted[]`: `user`, `muted`, `deafened`). Refusals and removals are
@@ -389,7 +393,8 @@ refused, a join by hand is not), the linked watch held off after a kick
 (refused with `kicked` with or without waiting, until the phone joins by
 hand; a full call still refuses it with "full"), a disable (removal, the administrator's
 remaining time, lifting it admits the waiter) and its expiry without
-polling; `voice::moderation::unit` the state rules. In the frontend,
+polling, and administrators refused when they moderate each other (in the
+call or by account name); `voice::moderation::unit` the state rules. In the frontend,
 `tests/station-voice-rejoin_browser.mjs` checks the page's rejoin, full,
 kick, disable, mute and administrator controls against a fake socket.
 
