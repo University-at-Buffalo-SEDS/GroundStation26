@@ -6,8 +6,10 @@
 //! served (`VoiceState::ready`). Disables that ended while the station was
 //! down are pruned at load and never come back. Kick fences stay in memory
 //! only: they are an hour-long guard against a raced rejoin, not a ban.
-//! A failed write is logged; the action still applies until the next restart.
-use super::moderation::{Moderation, Stored};
+//! A failed write is logged and reported (`save` returns `false`); the
+//! action still applies in memory until the next restart.
+use super::VoiceState;
+use super::moderation::Stored;
 use sqlx::SqlitePool;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,26 +42,71 @@ async fn ensure(db: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Reads the stored state into `moderation`, pruning disables that ended
-/// (at `now_ms`) and rows left with nothing. An error is logged and
-/// returned: the next request tries again (`VoiceState::ready`).
-pub(crate) async fn load(
-    db: &SqlitePool,
-    moderation: &std::sync::Mutex<Moderation>,
-) -> Result<(), sqlx::Error> {
-    let result = try_load(db, moderation).await;
+/// Reads the stored state into the station's moderation. Only the reads
+/// can fail the load (tried again on the next request): ended disables are
+/// dropped in memory (`Moderation::restore`), and creating or upgrading the
+/// table and pruning its rows are best effort, so a database that has gone
+/// read-only (a remount, a long-held write lock) still loads and enforces
+/// the stored mutes and disables.
+pub(crate) async fn load(state: &VoiceState) -> Result<(), sqlx::Error> {
+    let result = try_load(state).await;
     if let Err(error) = &result {
-        log::warn!("voice moderation state not loaded (tried again on the next request): {error}");
+        log::error!("voice moderation state not loaded (tried again on the next request): {error}");
     }
     result
 }
 
-async fn try_load(
-    db: &SqlitePool,
-    moderation: &std::sync::Mutex<Moderation>,
-) -> Result<(), sqlx::Error> {
-    ensure(db).await?;
+async fn try_load(state: &VoiceState) -> Result<(), sqlx::Error> {
+    let db = &state.app.auth_db;
     let wall = now_ms();
+    let present: (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM sqlite_master WHERE type IN ('table','view') AND name='voice_moderation'",
+    )
+    .fetch_one(db)
+    .await?;
+    let rows: Vec<(String, String, bool, bool, Option<i64>, String)> = if present.0 == 0 {
+        Vec::new()
+    } else {
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('voice_moderation')")
+                .fetch_all(db)
+                .await?;
+        // A table from before the accounts file's spelling was kept.
+        let query = if columns.iter().any(|(name,)| name == "name") {
+            "SELECT username, name, muted, deafened, disabled_until_ms, disabled_by FROM voice_moderation"
+        } else {
+            "SELECT username, '', muted, deafened, disabled_until_ms, disabled_by FROM voice_moderation"
+        };
+        sqlx::query_as(query).fetch_all(db).await?
+    };
+    {
+        let now = Instant::now();
+        let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
+        for (user, name, muted, deafened, until_ms, by) in rows {
+            moderation.restore(
+                &user,
+                Stored {
+                    name,
+                    muted,
+                    deafened,
+                    disabled_until_ms: until_ms,
+                    disabled_by: by,
+                },
+                wall,
+                now,
+            );
+        }
+    }
+    if let Err(error) = prune(state, wall).await {
+        log::warn!("voice moderation: stored rows not tidied (they stay ignored): {error}");
+    }
+    Ok(())
+}
+
+/// Drops ended disables and empty rows from the table (best effort).
+async fn prune(state: &VoiceState, wall: i64) -> Result<(), sqlx::Error> {
+    let db = &state.app.auth_db;
+    ensure_once(state).await?;
     sqlx::query(
         "UPDATE voice_moderation SET disabled_until_ms=NULL, disabled_by=''
          WHERE disabled_until_ms IS NOT NULL AND disabled_until_ms<=?",
@@ -72,36 +119,26 @@ async fn try_load(
     )
     .execute(db)
     .await?;
-    let rows: Vec<(String, String, bool, bool, Option<i64>, String)> = sqlx::query_as(
-        "SELECT username, name, muted, deafened, disabled_until_ms, disabled_by FROM voice_moderation",
-    )
-    .fetch_all(db)
-    .await?;
-    let now = Instant::now();
-    let mut moderation = moderation.lock().unwrap_or_else(|e| e.into_inner());
-    for (user, name, muted, deafened, until_ms, by) in rows {
-        moderation.restore(
-            &user,
-            Stored {
-                name,
-                muted,
-                deafened,
-                disabled_until_ms: until_ms,
-                disabled_by: by,
-            },
-            wall,
-            now,
-        );
-    }
     Ok(())
 }
 
+/// Creates or upgrades the table once per station run (tried again after a
+/// failure).
+async fn ensure_once(state: &VoiceState) -> Result<(), sqlx::Error> {
+    state
+        .store_ready
+        .get_or_try_init(|| ensure(&state.app.auth_db))
+        .await
+        .map(|_| ())
+}
+
 /// Writes one account's state (`None`: nothing left, the row goes), under
-/// its `moderation::key`.
-pub(crate) async fn save(db: &SqlitePool, user: &str, stored: Option<Stored>) {
+/// its `moderation::key`; `false` (logged) when the database refused it.
+pub(crate) async fn save(state: &VoiceState, user: &str, stored: Option<Stored>) -> bool {
+    let db = &state.app.auth_db;
     let user = &super::moderation::key(user);
     let result = async {
-        ensure(db).await?;
+        ensure_once(state).await?;
         match stored {
             Some(s) => sqlx::query(
                 "INSERT INTO voice_moderation(username,name,muted,deafened,disabled_until_ms,disabled_by)
@@ -126,7 +163,11 @@ pub(crate) async fn save(db: &SqlitePool, user: &str, stored: Option<Stored>) {
         }
     }
     .await;
-    if let Err(error) = result {
-        log::warn!("voice moderation state for {user} not stored: {error}");
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!("voice moderation state for {user} not stored: {error}");
+            false
+        }
     }
 }

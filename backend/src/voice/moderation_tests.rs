@@ -865,7 +865,7 @@ async fn a_failed_first_load_is_tried_again() {
         .await
         .unwrap();
     moderation_store::save(
-        &m.app.auth_db,
+        &m.state,
         "bot1",
         Some(moderation::Stored {
             name: "bot1".into(),
@@ -962,4 +962,67 @@ async fn a_table_from_before_the_name_column_is_upgraded() {
     let (mut bob, _) = joined(&m, 1).await;
     assert!(m.state.loaded.get().is_some());
     assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
+}
+
+#[tokio::test]
+async fn a_database_that_refuses_writes_still_loads_and_moderation_works_unsaved() {
+    let m = moderated(3, 32).await;
+    for statement in [
+        "CREATE TABLE voice_moderation (username TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+         muted INTEGER NOT NULL, deafened INTEGER NOT NULL, disabled_until_ms INTEGER,
+         disabled_by TEXT NOT NULL DEFAULT '')",
+        "INSERT INTO voice_moderation VALUES ('bot1', 'bot1', 1, 0, NULL, '')",
+        // An ended disable: pruning it would need a write.
+        "INSERT INTO voice_moderation VALUES ('bot2', 'bot2', 0, 0, 1, 'bot0')",
+        "CREATE TRIGGER no_insert BEFORE INSERT ON voice_moderation BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+        "CREATE TRIGGER no_update BEFORE UPDATE ON voice_moderation BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+        "CREATE TRIGGER no_delete BEFORE DELETE ON voice_moderation BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+    ] {
+        sqlx::query(statement)
+            .execute(&m.app.auth_db)
+            .await
+            .unwrap();
+    }
+    // Loaded from the reads alone: the stored mute applies, the ended
+    // disable does not.
+    let (_admin, _) = joined(&m, 0).await;
+    let (mut bob, bob_id) = joined(&m, 1).await;
+    assert!(m.state.loaded.get().is_some());
+    assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
+    let (_carl, _) = joined(&m, 2).await;
+    // A moderation action applies in memory and says it was not saved.
+    let reply: serde_json::Value = reqwest::Client::new()
+        .post(format!("http://{}/api/voice/moderation", m.address))
+        .bearer_auth("bot0-token")
+        .json(&serde_json::json!({"action":"deafen","peer":bob_id}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["saved"], false);
+    assert!(
+        reply["summary"]
+            .as_str()
+            .unwrap()
+            .ends_with(moderation::NOT_SAVED),
+        "{reply}"
+    );
+    loop {
+        if first_of(&mut bob, &["moderation"]).await["deafened"] == true {
+            break;
+        }
+    }
+    assert_eq!(
+        m.audit_row().await.as_deref(),
+        Some(
+            format!(
+                "Voice moderation: bot0 deafened bot1 in voice chat{}",
+                moderation::NOT_SAVED
+            )
+            .as_str()
+        )
+    );
 }

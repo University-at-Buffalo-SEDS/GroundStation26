@@ -376,14 +376,19 @@ pub(crate) async fn post(
         );
     }
     match apply(&state, &caller, request, Instant::now()).await {
-        Ok(done) => {
-            persist(&state, &done.target).await;
+        Ok(mut done) => {
+            // Applied in memory either way; a refused write is said.
+            let saved = persist(&state, &done.target).await;
+            if !saved {
+                done.summary.push_str(NOT_SAVED);
+            }
             if done.changed {
                 audit(&state, done.summary.clone());
             } else {
                 log::info!("{}", done.summary);
             }
-            Json(serde_json::json!({"ok":true,"summary":done.summary})).into_response()
+            Json(serde_json::json!({"ok":true,"summary":done.summary,"saved":saved}))
+                .into_response()
         }
         Err((status, message)) => {
             if status == StatusCode::FORBIDDEN {
@@ -672,14 +677,18 @@ pub(crate) async fn apply(
 
 /// Stores `user`'s state now. Writes are serialized and each stores the
 /// state at the time it runs, so the last write is the current state.
-pub(crate) async fn persist(state: &VoiceState, user: &str) {
+pub(crate) async fn persist(state: &VoiceState, user: &str) -> bool {
     let _order = state.persist.lock().await;
     let stored = {
         let moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
         moderation.stored(user, super::moderation_store::now_ms(), Instant::now())
     };
-    super::moderation_store::save(&state.app.auth_db, user, stored).await;
+    super::moderation_store::save(state, user, stored).await
 }
+
+/// Appended to a summary whose state the database refused to store.
+pub(crate) const NOT_SAVED: &str =
+    " (not saved: the station's database refused the write; it applies until the station restarts)";
 
 /// Removes a participant at once (its audio stops with this call); the
 /// notice is the last message its connection sends before it closes.

@@ -304,6 +304,8 @@ struct VoiceState {
     lobby_accounts: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     /// Orders moderation writes (`moderation::persist`).
     persist: Mutex<()>,
+    /// The moderation table created or upgraded (once per run).
+    store_ready: tokio::sync::OnceCell<()>,
 }
 
 impl VoiceState {
@@ -324,6 +326,7 @@ impl VoiceState {
             guard: moderation::Guard::default(),
             lobby_accounts: std::sync::Mutex::new(std::collections::HashMap::new()),
             persist: Mutex::new(()),
+            store_ready: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -331,7 +334,7 @@ impl VoiceState {
     /// `false` while it cannot be read (tried again on the next call).
     async fn ready(&self) -> bool {
         self.loaded
-            .get_or_try_init(|| moderation_store::load(&self.app.auth_db, &self.moderation))
+            .get_or_try_init(|| moderation_store::load(self))
             .await
             .is_ok()
     }

@@ -175,10 +175,17 @@ undeafen, lift), and `"minutes"` for `disable` (default 10). 200
 `{"ok":true,"summary":…}`; 400 for your own account, a kick without a
 participant, minutes out of range or a body that is not this JSON; 404 when
 the participant left or there is no such account; 503 when the accounts
-file or the stored moderation cannot be read. While the stored moderation
-cannot be read (a fault in the auth database, which also holds the
-sessions) participants are admitted without it, with an error in the log,
-and moderation is refused until it loads.
+file or the stored moderation cannot be read. Loading needs only reads: ended
+disables are dropped in memory, and creating, upgrading and tidying the
+table are best effort, so a database that has gone read-only (a remount, a
+long-held write lock) still loads and enforces the stored state. While the
+stored moderation cannot be read at all (a fault in the auth database,
+which also holds the sessions) participants are admitted without it, with
+an error in the log, and moderation is refused until it loads. When the
+database refuses a write, the action still applies in memory until the
+station restarts, and the response says so (`"saved": false`, and the
+summary and audit row end with "not saved: …"). The table is created or
+upgraded once per station run.
 `GET /api/voice/moderation` (administrators) returns the
 `moderation_list` body. `GET /api/voice/status` adds `can_moderate`.
 
@@ -429,7 +436,9 @@ any case (and an unknown one refused), a promotion and demotion applied at
 the next tick, every action and refusal audited with a busy database queue,
 authorization before the body, a flood of refused requests (rate limited,
 one collapsed row, the database queue never past half full and a recorder
-command not delayed), a table from before the `name` column upgraded, four
+command not delayed), a table from before the `name` column upgraded, a database refusing
+writes (the stored mute still loaded and enforced, an action applied in
+memory and reported not saved), four
 waiting connections per account, a
 failed first load of the stored state tried again, the default cap of 32,
 and a station restart (mute, deafen and the disable
