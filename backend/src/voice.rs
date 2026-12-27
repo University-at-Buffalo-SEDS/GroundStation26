@@ -295,8 +295,11 @@ struct VoiceState {
     /// admitted; a failed load is tried again on the next request).
     loaded: tokio::sync::OnceCell<()>,
     /// The station's accounts (`moderation::Accounts`), re-read when the
-    /// accounts file changes.
+    /// accounts file changes. Never locked across the file read.
     accounts: std::sync::Mutex<moderation::Accounts>,
+    /// The moderation endpoint's request budget, collapsed refusal audits
+    /// and audit buffer (`moderation::Guard`).
+    guard: moderation::Guard,
     /// Connections waiting in the lobby per account (`moderation::key`).
     lobby_accounts: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     /// Orders moderation writes (`moderation::persist`).
@@ -318,17 +321,19 @@ impl VoiceState {
             lobby_count: AtomicUsize::new(0),
             loaded: tokio::sync::OnceCell::new(),
             accounts: std::sync::Mutex::new(moderation::Accounts::default()),
+            guard: moderation::Guard::default(),
             lobby_accounts: std::sync::Mutex::new(std::collections::HashMap::new()),
             persist: Mutex::new(()),
         }
     }
 
-    /// Loads the stored moderation state the first time it is needed.
-    async fn ready(&self) {
-        let _ = self
-            .loaded
+    /// Loads the stored moderation state the first time it is needed;
+    /// `false` while it cannot be read (tried again on the next call).
+    async fn ready(&self) -> bool {
+        self.loaded
             .get_or_try_init(|| moderation_store::load(&self.app.auth_db, &self.moderation))
-            .await;
+            .await
+            .is_ok()
     }
 }
 
@@ -743,7 +748,16 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             return;
         }
     };
-    state.ready().await;
+    if !state.ready().await {
+        // Admitted without the stored mutes and disables: the auth database
+        // that holds them also holds the sessions this connection was just
+        // authorized from, so this window is a database fault in progress.
+        // Moderation requests are refused (503) until the state loads.
+        log::error!(
+            "voice: {} admitted while the stored voice moderation cannot be read; stored mutes and disables do not apply until it loads",
+            principal.username.as_deref().unwrap_or("participant")
+        );
+    }
     let limits = state.limits;
     let watch = crate::auth::is_watch_token(&token);
     let group = crate::auth::voice_device_group(&state.app.auth_db, &token).await;
@@ -795,7 +809,9 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         first = false;
         // Outside the call's locks: reads (rarely) the accounts file.
         account_admin = principal.is_admin()
-            || moderation::account_admin(&state, &account).unwrap_or(account_admin);
+            || moderation::account_admin(&state, &account)
+                .await
+                .unwrap_or(account_admin);
         let now = std::time::Instant::now();
         let refusal = {
             let mut peers = state.peers.lock().await;
@@ -1025,7 +1041,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 can_transmit=current.permissions.allows(Permission::VoiceTransmit);
                 let priority=current.is_admin();
                 // Promoted or demoted: the moderation state follows at once.
-                account_admin = priority || moderation::account_admin(&state, &account).unwrap_or(account_admin);
+                account_admin = priority || moderation::account_admin(&state, &account).await.unwrap_or(account_admin);
                 {
                     let mut peers = state.peers.lock().await;
                     if let Some(peer) = peers.get_mut(&id) {

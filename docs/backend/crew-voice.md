@@ -153,22 +153,32 @@ refusals (no "full" in the text); they still retry a full call.
 
 Every action is written to the station's messages and the log, like a
 confirmed setting change ("Voice moderation: ada muted bob in voice chat"),
-and so is every refused attempt ("Voice moderation refused: …"). The row
-waits for room when the database queue is busy instead of being dropped. A
-repeated request that changes nothing ("bob already muted") is logged but
-writes no second row.
+and refused attempts are too ("Voice moderation refused: …"): every one in
+the log, one row per caller per minute in the messages, the next row
+counting the ones in between. Rows never compete with the station's shared
+database queue (telemetry, flight state, the recorder commands Launch
+sends): they wait in a small buffer (32 rows; past that the oldest is
+dropped with a log line) and are written only while that queue is at most
+half full, as confirmed setting changes are. A repeated request that changes
+nothing ("bob already muted") is logged but writes no second row. Each
+caller has a budget of 10 requests at once, then one a second (429 past
+it).
 Moderation only decides which voice frames are relayed; it has no path to
 commands, ABORT or Launch.
 
-`POST /api/voice/moderation` (administrators; others 403, checked before
-the body is read):
+`POST /api/voice/moderation` (administrators; anonymous callers 401 before
+any work, others 403, both before the body is read; 429 past the request
+budget):
 `{"action":"kick|mute|unmute|deafen|undeafen|disable|enable","peer":ID}` or
 `"user":"name"` instead of `peer` (an account not in the call: unmute,
 undeafen, lift), and `"minutes"` for `disable` (default 10). 200
 `{"ok":true,"summary":…}`; 400 for your own account, a kick without a
 participant, minutes out of range or a body that is not this JSON; 404 when
 the participant left or there is no such account; 503 when the accounts
-file cannot be read.
+file or the stored moderation cannot be read. While the stored moderation
+cannot be read (a fault in the auth database, which also holds the
+sessions) participants are admitted without it, with an error in the log,
+and moderation is refused until it loads.
 `GET /api/voice/moderation` (administrators) returns the
 `moderation_list` body. `GET /api/voice/status` adds `can_moderate`.
 
@@ -417,12 +427,16 @@ or by account name) and an administrator's watch shown and refused as one,
 moderation refused when the accounts file is unreadable, an account named in
 any case (and an unknown one refused), a promotion and demotion applied at
 the next tick, every action and refusal audited with a busy database queue,
-authorization before the body, four waiting connections per account, a
+authorization before the body, a flood of refused requests (rate limited,
+one collapsed row, the database queue never past half full and a recorder
+command not delayed), a table from before the `name` column upgraded, four
+waiting connections per account, a
 failed first load of the stored state tried again, the default cap of 32,
 and a station restart (mute, deafen and the disable
 with its original end kept, a lift kept, a disable that ended during the
 downtime gone while the mute stays); `voice::moderation::unit` the state
-rules (a restored disable capped at 24 h). In the frontend,
+rules (a restored disable capped at 24 h, the request budget and the
+collapsed refusal rows). In the frontend,
 `tests/station-voice-rejoin_browser.mjs` checks the page's rejoin, full,
 kick, disable, mute and administrator controls against a fake socket.
 

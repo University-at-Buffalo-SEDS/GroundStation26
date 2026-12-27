@@ -14,7 +14,7 @@
 //! messages like a confirmed setting change. Nothing here touches commands,
 //! ABORT or Launch; it only decides which voice frames are relayed.
 use super::{Peer, VoiceState, rebalance, text};
-use crate::auth::Permission;
+use crate::{auth::Permission, state::AppState};
 use axum::{
     Json,
     extract::State,
@@ -317,8 +317,10 @@ fn refuse(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({"error":message}))).into_response()
 }
 
-/// `POST /api/voice/moderation`: application administrators only. The
-/// caller is authorized before the body is read.
+/// `POST /api/voice/moderation`: application administrators only. An
+/// anonymous caller is refused before any work, every caller is held to a
+/// request budget (`Guard::allow`), and the body is read only for an
+/// administrator.
 pub(crate) async fn post(
     State(state): State<Arc<VoiceState>>,
     headers: HeaderMap,
@@ -329,13 +331,19 @@ pub(crate) async fn post(
             Ok(p) => p,
             Err(response) => return response,
         };
-    let caller = principal
-        .username
-        .clone()
-        .unwrap_or_else(|| "an anonymous caller".into());
+    let Some(caller) = principal.username.clone().filter(|_| !principal.anonymous) else {
+        return refuse(StatusCode::UNAUTHORIZED, "Sign in to moderate voice chat");
+    };
+    if !state.guard.allow(&caller, Instant::now()) {
+        return refuse(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many moderation requests; wait a moment",
+        );
+    }
     if !principal.is_admin() {
-        audit(
+        refused(
             &state,
+            &caller,
             format!("Voice moderation refused: {caller} is not an administrator"),
         );
         return refuse(
@@ -361,7 +369,12 @@ pub(crate) async fn post(
             _ => String::new(),
         }
     );
-    state.ready().await;
+    if !state.ready().await {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The stored voice moderation cannot be read now; try again",
+        );
+    }
     match apply(&state, &caller, request, Instant::now()).await {
         Ok(done) => {
             persist(&state, &done.target).await;
@@ -374,8 +387,9 @@ pub(crate) async fn post(
         }
         Err((status, message)) => {
             if status == StatusCode::FORBIDDEN {
-                audit(
+                refused(
                     &state,
+                    &caller,
                     format!("Voice moderation refused: {caller} tried to {what}: {message}"),
                 );
             }
@@ -407,48 +421,72 @@ impl Action {
     }
 }
 
+/// By `key`: the accounts file's spelling and whether it is an enabled
+/// administrator.
+pub(crate) type Users = Arc<HashMap<String, (String, bool)>>;
+
 /// The station's accounts as the accounts file says, re-read only when the
-/// file changes (size or modification time).
+/// file changes (inode, size or modification time).
 #[derive(Debug, Default)]
 pub(crate) struct Accounts {
-    stamp: Option<(std::time::SystemTime, u64)>,
-    /// By `key`: the spelling and whether it is an enabled administrator.
-    /// `None`: the file could not be read.
-    users: Option<HashMap<String, (String, bool)>>,
+    stamp: Option<(std::time::SystemTime, u64, u64)>,
+    /// `None`: not read yet, or the file could not be read.
+    users: Option<Users>,
 }
 
-/// The account named `user` (any case): `Err` when the accounts file cannot
-/// be read now, `Ok(None)` when there is no such account.
-pub(crate) fn lookup(state: &VoiceState, user: &str) -> Result<Option<(String, bool)>, ()> {
-    let mut accounts = state.accounts.lock().unwrap_or_else(|e| e.into_inner());
-    let stamp = std::fs::metadata(state.app.auth.path())
+fn stamp_of(meta: &std::fs::Metadata) -> Option<(std::time::SystemTime, u64, u64)> {
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((meta.modified().ok()?, meta.len(), inode))
+}
+
+/// The station's accounts (`None` when the file cannot be read now). The
+/// file is read off the async threads and without holding a lock.
+pub(crate) async fn accounts(state: &VoiceState) -> Option<Users> {
+    let path = state.app.auth.path().to_path_buf();
+    let stamp = tokio::fs::metadata(&path)
+        .await
         .ok()
-        .and_then(|m| Some((m.modified().ok()?, m.len())));
-    if stamp.is_none() || stamp != accounts.stamp || accounts.users.is_none() {
-        accounts.stamp = stamp;
-        accounts.users = state.app.auth.load_users_file().ok().map(|file| {
-            file.users
-                .into_iter()
-                .map(|u| {
-                    let admin = !u.disabled && u.roles.contains(&crate::auth::StreamRole::Admin);
-                    (key(&u.username), (u.username, admin))
-                })
-                .collect()
-        });
-        if accounts.users.is_none() {
-            accounts.stamp = None;
+        .and_then(|m| stamp_of(&m));
+    {
+        let cached = state.accounts.lock().unwrap_or_else(|e| e.into_inner());
+        if stamp.is_some() && cached.stamp == stamp {
+            if let Some(users) = &cached.users {
+                return Some(users.clone());
+            }
         }
     }
-    let users = accounts.users.as_ref().ok_or(())?;
-    Ok(users.get(&key(user)).cloned())
+    let auth = state.app.auth.clone();
+    let users: Option<Users> = tokio::task::spawn_blocking(move || auth.load_users_file().ok())
+        .await
+        .ok()
+        .flatten()
+        .map(|file| {
+            Arc::new(
+                file.users
+                    .into_iter()
+                    .map(|u| {
+                        let admin =
+                            !u.disabled && u.roles.contains(&crate::auth::StreamRole::Admin);
+                        (key(&u.username), (u.username, admin))
+                    })
+                    .collect(),
+            )
+        });
+    let mut cached = state.accounts.lock().unwrap_or_else(|e| e.into_inner());
+    cached.stamp = users.as_ref().and(stamp);
+    cached.users = users.clone();
+    users
 }
 
 /// Whether `user` is an enabled administrator per the accounts file
 /// (`None`: the file cannot be read now).
-pub(crate) fn account_admin(state: &VoiceState, user: &str) -> Option<bool> {
-    lookup(state, user)
-        .ok()
-        .map(|found| found.is_some_and(|(_, admin)| admin))
+pub(crate) async fn account_admin(state: &VoiceState, user: &str) -> Option<bool> {
+    accounts(state)
+        .await
+        .map(|users| users.get(&key(user)).is_some_and(|(_, admin)| *admin))
 }
 
 fn accounts_unavailable() -> (StatusCode, String) {
@@ -501,6 +539,8 @@ pub(crate) async fn apply(
     now: Instant,
 ) -> Result<Done, (StatusCode, String)> {
     let bad = |m: &str| Err((StatusCode::BAD_REQUEST, m.to_owned()));
+    // Read before the call's lock (the file read never holds it).
+    let users = accounts(state).await;
     let mut peers = state.peers.lock().await;
     // A participant, or an account resolved to the accounts file's spelling.
     let (target, peer_admin) = match (request.peer, request.user.as_deref()) {
@@ -513,10 +553,12 @@ pub(crate) async fn apply(
                 ));
             }
         },
-        (None, Some(user)) if !user.trim().is_empty() => match lookup(state, user) {
-            Ok(Some((name, admin))) => (name, admin),
-            Ok(None) => return Err((StatusCode::NOT_FOUND, "No such account".into())),
-            Err(()) => return Err(accounts_unavailable()),
+        (None, Some(user)) if !user.trim().is_empty() => match &users {
+            Some(users) => match users.get(&key(user)) {
+                Some((name, admin)) => (name.clone(), *admin),
+                None => return Err((StatusCode::NOT_FOUND, "No such account".into())),
+            },
+            None => return Err(accounts_unavailable()),
         },
         _ => return bad("Name a participant (peer) or an account (user)"),
     };
@@ -536,8 +578,8 @@ pub(crate) async fn apply(
                 .values()
                 .any(|p| p.account_admin && p.account.eq_ignore_ascii_case(&target));
         let admin_target = in_call
-            || match account_admin(state, &target) {
-                Some(admin) => admin,
+            || match &users {
+                Some(users) => users.get(&key(&target)).is_some_and(|(_, admin)| *admin),
                 None => return Err(accounts_unavailable()),
             };
         if admin_target {
@@ -648,18 +690,185 @@ fn remove(peers: &mut BTreeMap<u32, Peer>, id: u32, notice: serde_json::Value) {
     }
 }
 
+/// Moderation rows waiting for room in the station's database queue, at
+/// most this many (the oldest is dropped, with a log line, past that).
+pub(crate) const AUDIT_BUFFER: usize = 32;
+/// Moderation requests per caller: a burst of this many, then one a second.
+pub(crate) const REQUEST_BURST: f64 = 10.0;
+/// Refused attempts by one caller write one row per this period.
+pub(crate) const REFUSAL_PERIOD: Duration = Duration::from_secs(60);
+
+/// Keeps the moderation endpoint from competing with the station's shared
+/// database queue (telemetry, flight state, recorder control): a request
+/// budget per caller, refusal rows collapsed per caller, and a small audit
+/// buffer written only while the queue is at most half full (the rule
+/// confirmed setting changes follow, `settings_access::audit_queue_has_room`).
+#[derive(Default)]
+pub(crate) struct Guard {
+    budget: std::sync::Mutex<HashMap<String, (f64, Instant)>>,
+    refusals: std::sync::Mutex<HashMap<String, (Instant, u32)>>,
+    rows: Arc<AuditRows>,
+}
+
+#[derive(Default)]
+struct AuditRows {
+    queue: std::sync::Mutex<VecDeque<String>>,
+    wake: tokio::sync::Notify,
+    started: std::sync::Once,
+}
+
+impl Guard {
+    /// Takes one request from `caller`'s budget; `false` when it is spent.
+    pub(crate) fn allow(&self, caller: &str, now: Instant) -> bool {
+        let mut budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
+        let refill = |(tokens, at): (f64, Instant)| {
+            (tokens + now.saturating_duration_since(at).as_secs_f64()).min(REQUEST_BURST)
+        };
+        if budget.len() > 256 {
+            budget.retain(|_, entry| refill(*entry) < REQUEST_BURST);
+        }
+        let entry = budget.entry(key(caller)).or_insert((REQUEST_BURST, now));
+        let tokens = refill(*entry);
+        if tokens < 1.0 {
+            return false;
+        }
+        *entry = (tokens - 1.0, now);
+        true
+    }
+
+    /// The row for a refused attempt by `caller`, or `None` when one was
+    /// written within `REFUSAL_PERIOD` (counted, and reported with the next).
+    fn refusal_row(&self, caller: &str, row: String, now: Instant) -> Option<String> {
+        let mut refusals = self.refusals.lock().unwrap_or_else(|e| e.into_inner());
+        if refusals.len() > 256 {
+            refusals.retain(|_, (since, _)| now.saturating_duration_since(*since) < REFUSAL_PERIOD);
+        }
+        let caller_key = key(caller);
+        if let Some((since, count)) = refusals.get_mut(&caller_key) {
+            if now.saturating_duration_since(*since) < REFUSAL_PERIOD {
+                *count += 1;
+                return None;
+            }
+        }
+        let before = refusals
+            .insert(caller_key, (now, 0))
+            .map(|(_, count)| count)
+            .unwrap_or(0);
+        Some(if before > 0 {
+            format!("{row} ({before} more refused attempts by {caller} in the minute before)")
+        } else {
+            row
+        })
+    }
+
+    fn push(&self, app: &Arc<AppState>, row: String) {
+        {
+            let mut queue = self.rows.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if queue.len() >= AUDIT_BUFFER {
+                if let Some(dropped) = queue.pop_front() {
+                    log::warn!("voice moderation audit buffer full; row not stored: {dropped}");
+                }
+            }
+            queue.push_back(row);
+        }
+        let rows = self.rows.clone();
+        let app = app.clone();
+        self.rows.started.call_once(move || {
+            tokio::spawn(write_rows(app, rows));
+        });
+        self.rows.wake.notify_one();
+    }
+}
+
+/// Writes buffered rows while the database queue is at most half full.
+async fn write_rows(app: Arc<AppState>, rows: Arc<AuditRows>) {
+    loop {
+        let next = rows
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
+        let Some(row) = next else {
+            rows.wake.notified().await;
+            continue;
+        };
+        if crate::settings_access::audit_queue_has_room(&app.db_queue_tx) {
+            crate::web::persist_message_db_only(&app, row);
+        } else {
+            {
+                let mut queue = rows.queue.lock().unwrap_or_else(|e| e.into_inner());
+                if queue.len() < AUDIT_BUFFER {
+                    queue.push_front(row);
+                } else {
+                    log::warn!("voice moderation audit buffer full; row not stored: {row}");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
 /// One line in the station's messages and the log, like a confirmed setting
-/// change. The row waits for room in the database queue rather than being
-/// dropped when it is busy.
+/// change (`Guard`: buffered, never competing with the database queue).
 fn audit(state: &VoiceState, summary: String) {
     log::info!("{summary}");
-    let app = state.app.clone();
-    tokio::spawn(async move { crate::web::persist_message_db_waiting(&app, summary).await });
+    state.guard.push(&state.app, summary);
+}
+
+/// A refused attempt: always logged; one row per caller per `REFUSAL_PERIOD`.
+fn refused(state: &VoiceState, caller: &str, summary: String) {
+    log::info!("{summary}");
+    if let Some(row) = state.guard.refusal_row(caller, summary, Instant::now()) {
+        state.guard.push(&state.app, row);
+    }
 }
 
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn each_caller_gets_a_burst_of_ten_then_one_request_a_second() {
+        let guard = Guard::default();
+        let now = Instant::now();
+        for _ in 0..10 {
+            assert!(guard.allow("bob", now));
+        }
+        assert!(!guard.allow("BOB", now), "the same account in any case");
+        assert!(
+            guard.allow("carl", now),
+            "another caller has its own budget"
+        );
+        assert!(!guard.allow("bob", now + Duration::from_millis(900)));
+        assert!(guard.allow("bob", now + Duration::from_millis(1100)));
+        assert!(!guard.allow("bob", now + Duration::from_millis(1200)));
+    }
+
+    #[test]
+    fn refusals_write_one_row_per_caller_per_minute_with_a_count() {
+        let guard = Guard::default();
+        let now = Instant::now();
+        assert_eq!(
+            guard.refusal_row("bob", "r".into(), now).as_deref(),
+            Some("r")
+        );
+        for i in 1..=5 {
+            assert_eq!(
+                guard.refusal_row("bob", "r".into(), now + Duration::from_secs(i)),
+                None
+            );
+        }
+        assert_eq!(
+            guard.refusal_row("carl", "c".into(), now).as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            guard
+                .refusal_row("bob", "r".into(), now + REFUSAL_PERIOD)
+                .as_deref(),
+            Some("r (5 more refused attempts by bob in the minute before)")
+        );
+    }
 
     #[test]
     fn a_restored_disable_never_lasts_longer_than_the_longest_disable() {

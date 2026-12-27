@@ -27,6 +27,16 @@ async fn ensure(db: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(db)
     .await?;
+    // A table from before the accounts file's spelling was kept.
+    let columns: Vec<(String,)> =
+        sqlx::query_as("SELECT name FROM pragma_table_info('voice_moderation')")
+            .fetch_all(db)
+            .await?;
+    if !columns.iter().any(|(name,)| name == "name") {
+        sqlx::query("ALTER TABLE voice_moderation ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+            .execute(db)
+            .await?;
+    }
     Ok(())
 }
 

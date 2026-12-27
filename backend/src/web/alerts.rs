@@ -264,27 +264,6 @@ pub(crate) fn persist_message_db_only(state: &AppState, message: String) {
         log::warn!("failed to queue notification DB write: {err}");
     }
 }
-/// Like `persist_message_db_only`, for audit rows that must not be lost:
-/// waits (up to 30 s) for room in the database queue instead of dropping
-/// the row when the queue is busy.
-pub(crate) async fn persist_message_db_waiting(state: &AppState, message: String) {
-    let timestamp_ms = now_ms_i64();
-    let id = state.next_message_id.fetch_add(1, Ordering::Relaxed) + 1;
-    let item = DbQueueItem::Write(DbWrite::Message {
-        id,
-        timestamp_ms,
-        message,
-        action_label: None,
-        action_cmd: None,
-    });
-    if let Err(err) = state
-        .db_queue_tx
-        .send_timeout(item, std::time::Duration::from_secs(30))
-        .await
-    {
-        log::error!("audit row not stored: the database queue stayed full or closed: {err}");
-    }
-}
 /// Sends a frontend notification while persisting the event in the DB without creating a warning alert.
 pub fn emit_notification_warning<S: Into<String>>(state: &AppState, message: S) {
     let msg_string = message.into();

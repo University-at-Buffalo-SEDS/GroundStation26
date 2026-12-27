@@ -762,7 +762,8 @@ async fn every_action_and_refusal_is_audited_even_with_a_busy_queue() {
     let m = moderated(3, 32).await;
     let (_admin, _) = joined(&m, 0).await;
     let (_b, bob_id) = joined(&m, 1).await;
-    // The queue is three-quarters full: the row waits for room, not dropped.
+    // The queue is three-quarters full: the row waits in the audit buffer
+    // until the queue is at most half full (here: drained by `audit_row`).
     for _ in 0..3 {
         m.app
             .db_queue_tx
@@ -781,6 +782,9 @@ async fn every_action_and_refusal_is_audited_even_with_a_busy_queue() {
         moderate(&m, 0, serde_json::json!({"action":"deafen","peer":bob_id})).await,
         reqwest::StatusCode::OK
     );
+    // Not added to the busy queue.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(m.app.db_queue_tx.capacity(), 1);
     assert_eq!(
         m.audit_row().await.as_deref(),
         Some("Voice moderation: bot0 deafened bot1 in voice chat")
@@ -871,5 +875,91 @@ async fn a_failed_first_load_is_tried_again() {
     )
     .await;
     let (mut bob, _) = joined(&m, 1).await;
+    assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
+}
+
+#[tokio::test]
+async fn a_flood_of_refused_requests_never_fills_the_database_queue_or_delays_launch() {
+    let m = moderated(3, 32).await;
+    let client = reqwest::Client::new();
+    let floods = (0..200).map(|_| {
+        client
+            .post(format!("http://{}/api/voice/moderation", m.address))
+            .bearer_auth("bot1-token")
+            .json(&serde_json::json!({"action":"mute","user":"bot2"}))
+            .send()
+    });
+    // The queue's free room, sampled throughout the flood.
+    let sampling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let sampler = {
+        let tx = m.app.db_queue_tx.clone();
+        let sampling = sampling.clone();
+        tokio::spawn(async move {
+            let mut least = tx.capacity();
+            while sampling.load(std::sync::atomic::Ordering::Relaxed) {
+                least = least.min(tx.capacity());
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            least
+        })
+    };
+    let statuses: Vec<_> = futures::future::join_all(floods)
+        .await
+        .into_iter()
+        .map(|r| r.unwrap().status())
+        .collect();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    sampling.store(false, std::sync::atomic::Ordering::Relaxed);
+    let least = sampler.await.unwrap();
+    let refused = statuses
+        .iter()
+        .filter(|s| **s == reqwest::StatusCode::FORBIDDEN)
+        .count();
+    let limited = statuses
+        .iter()
+        .filter(|s| **s == reqwest::StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    assert!(refused <= 11, "{refused} refused past the burst");
+    assert_eq!(refused + limited, 200);
+    // At most the one collapsed row reached the queue: it never got past
+    // half full, and Launch's recorder command goes in at once.
+    let max = m.app.db_queue_tx.max_capacity();
+    assert!(least * 2 >= max, "queue room fell to {least} of {max}");
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        Duration::from_millis(20),
+        m.app
+            .db_queue_tx
+            .send(crate::telemetry_db::DbQueueItem::Control(
+                crate::telemetry_db::RecordingCommand::StartNow,
+            )),
+    )
+    .await
+    .expect("StartNow waited for the queue")
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_millis(20));
+    assert_eq!(
+        m.audit_row().await.as_deref(),
+        Some("Voice moderation refused: bot1 is not an administrator")
+    );
+    assert_eq!(m.audit_row().await, None, "refusals collapse into one row");
+}
+
+#[tokio::test]
+async fn a_table_from_before_the_name_column_is_upgraded() {
+    let m = moderated(2, 32).await;
+    sqlx::query(
+        "CREATE TABLE voice_moderation (username TEXT PRIMARY KEY, muted INTEGER NOT NULL,
+         deafened INTEGER NOT NULL, disabled_until_ms INTEGER, disabled_by TEXT NOT NULL DEFAULT '')",
+    )
+    .execute(&m.app.auth_db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO voice_moderation VALUES ('bot1', 1, 0, NULL, '')")
+        .execute(&m.app.auth_db)
+        .await
+        .unwrap();
+    let (mut bob, _) = joined(&m, 1).await;
+    assert!(m.state.loaded.get().is_some());
     assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
 }
