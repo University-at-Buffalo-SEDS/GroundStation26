@@ -426,6 +426,38 @@ fn a_pb_copy_refused_for_30_s_is_given_up() {
     assert_eq!(resender.active_resends(), None, "given up, press ended");
 }
 
+/// Review LOW: PB's time away does not count toward its refusal bound. The
+/// 30 s start again with the first refusal after it is back.
+#[test]
+fn pb_away_restarts_its_refusal_bound() {
+    crate::telemetry_schema::initialize().unwrap();
+    super::super::PB_REFUSE_FOR_TEST.with(|refuse| refuse.set(true));
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    // Refused from 106.8 s; away 120-125 s; refused again from ~128 s.
+    for t in (100_000..165_000).step_by(100) {
+        let unheard = if (120_000..125_000).contains(&t) {
+            PB_MASK
+        } else {
+            0
+        };
+        resender.step(&gs, known(t, PB_MASK, unheard, true, true));
+        if t == 145_000 {
+            assert!(
+                resender.active_resends().is_some(),
+                "30 s from the first refusal before PB went away, not since its return"
+            );
+        }
+    }
+    super::super::PB_REFUSE_FOR_TEST.with(|refuse| refuse.set(false));
+    assert_eq!(
+        resender.active_resends(),
+        None,
+        "given up 30 s after its return"
+    );
+}
+
 /// Row 857: the step path with a FLIGHT_STATE row pending. PB's copy waits
 /// while it is pending, then goes exactly once when it clears (its retries
 /// ran out), and never again.

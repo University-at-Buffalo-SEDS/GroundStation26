@@ -117,6 +117,23 @@ impl Scene {
         }
         self.aborts.load(Ordering::SeqCst) > before
     }
+    /// As `aborts_within`, but returns how long the ABORT took and how many
+    /// watch checks ran meanwhile (None: no ABORT within `ms`).
+    async fn abort_latency(
+        &self,
+        ms: u64,
+        fresh: &[Board],
+        before: usize,
+    ) -> Option<(Duration, usize)> {
+        let start = std::time::Instant::now();
+        let cycles = self.state.gse.abort_watch_cycles_for_test();
+        self.aborts_within(ms, fresh, before).await.then(|| {
+            (
+                start.elapsed(),
+                self.state.gse.abort_watch_cycles_for_test() - cycles,
+            )
+        })
+    }
     /// Waits for the watch's next check while `fresh` is heard.
     async fn next_check(&self, fresh: &[Board]) {
         let before = self.state.gse.abort_watch_cycles_for_test();
@@ -286,16 +303,13 @@ async fn watch_restarts(lost: Board) {
     heard(&scene.state, lost, 0);
     assert!(!scene.aborts_within(1_500, &fresh, first).await);
     heard(&scene.state, lost, 13_000);
-    // Positive waits return as soon as the abort is seen; the margin is
-    // for a loaded host (row 861).
+    // Returns at the abort; latency is asserted below.
     let again = scene
-        .aborts_within(15_000, &others(&[lost, Board::GatewayBoard]), first)
+        .abort_latency(15_000, &others(&[lost, Board::GatewayBoard]), first)
         .await;
     scene.end().await;
-    assert!(
-        again,
-        "the watch must run again after the abort was cleared"
-    );
+    let (took, checks) = again.expect("the watch must run again after the abort was cleared");
+    assert_latency("restart", took, checks, RESTART_LATENCY);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -336,10 +350,11 @@ async fn a_board_dying_at_the_clear_aborts(lost: Board) {
     let fresh = others(&[lost, Board::GatewayBoard]);
     clear_gse_abort(&scene, &others(&[lost]), first).await;
     heard(&scene.state, Board::GatewayBoard, 2_000);
-    // Returns at the abort; the margin is for a loaded host (row 861).
-    let aborted = scene.aborts_within(30_000, &fresh, first).await;
+    // Returns at the abort; latency is asserted below.
+    let aborted = scene.abort_latency(30_000, &fresh, first).await;
     scene.end().await;
-    assert!(aborted, "a board heard at the restart and lost then aborts");
+    let (took, checks) = aborted.expect("a board heard at the restart and lost then aborts");
+    assert_latency("dying", took, checks, DYING_LATENCY);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -821,4 +836,22 @@ async fn a_wall_clock_step_does_not_abort_but_real_silence_does() {
     scene.end().await;
     assert_eq!(stepped, 0, "a wall-clock step is not a lost board");
     assert!(aborts > 0, "a board silent for 13 s still aborts");
+}
+
+/// How fast the restarted watch must abort: (wall time, watch checks run
+/// meanwhile). The waits above are longer so a slow abort is reported with
+/// its latency instead of as never. Measured on an idle host: the restart
+/// case aborts in ~0.1 s (0 checks), the dying case in ~10.2 s (19 checks,
+/// one per ~0.5 s: GW heard 2 s before the clear, 6 s trigger). The check
+/// count catches a watch that decides late while it keeps checking,
+/// whatever the host load; the wall bound (about twice nominal) catches a
+/// slow watch such as one taking ~28 s.
+const RESTART_LATENCY: (Duration, usize) = (Duration::from_secs(4), 4);
+const DYING_LATENCY: (Duration, usize) = (Duration::from_secs(20), 24);
+
+fn assert_latency(what: &str, took: Duration, checks: usize, bound: (Duration, usize)) {
+    assert!(
+        took <= bound.0 && checks <= bound.1,
+        "{what}: the abort took {took:?} and {checks} watch checks (bound {bound:?})"
+    );
 }

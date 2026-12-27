@@ -992,6 +992,10 @@ impl AbortResend {
                 armed.returned_ms[i] = None;
                 armed.nowhere[i] = 0;
                 armed.unaddressable_since[i] = None;
+                if bit == PB_MASK {
+                    // Time away does not count toward PB's refusal bound.
+                    armed.pb_refused_since = None;
+                }
             } else if armed.away & bit != 0 && armed.returned_ms[i].is_none() {
                 // Heard again: a fresh start for this board's bounds.
                 armed.returned_ms[i] = Some(seen.now_ms);
@@ -1120,6 +1124,7 @@ impl AbortResend {
                     PbSend::Nothing => {
                         // No Aborted value of this station's to send (none is
                         // pending): nothing can be PB's copy.
+                        armed.pb_refused_since = None;
                         armed.flight_state_owed = false;
                         if pb != 0 {
                             armed.given_up |= pb;
@@ -1128,7 +1133,11 @@ impl AbortResend {
                             );
                         }
                     }
-                    PbSend::Retry => armed.pb_refused_ms = Some(seen.now_ms),
+                    PbSend::Retry => {
+                        // Not refused: a later refusal starts its own 30 s.
+                        armed.pb_refused_since = None;
+                        armed.pb_refused_ms = Some(seen.now_ms);
+                    }
                     PbSend::Refused(error) => pb::refused(armed, pb, seen.now_ms, &error),
                 }
             }
