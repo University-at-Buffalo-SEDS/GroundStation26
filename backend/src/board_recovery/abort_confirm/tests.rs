@@ -319,6 +319,9 @@ async fn av_bay_boards_are_asked_together_with_the_umbilical_readback() {
             read_back_aborted(&state, board);
         }
         let _ = confirm.poll(&state);
+        // The AV-bay phase reads the mode's scope at its first ask
+        // (AV_BAY_FIRST_ASK after the press); until then it stays open.
+        confirm.backdate(AV_BAY_FIRST_ASK);
         assert_eq!(confirm.poll_av_bay(&state), 0);
         assert!(!confirm.av_bay_active());
         return;
