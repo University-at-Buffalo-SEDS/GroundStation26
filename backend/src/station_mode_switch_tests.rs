@@ -1146,6 +1146,35 @@ async fn a_switch_notes_the_new_layout_for_a_seeded_fc_hold_at_once() {
     assert!(!f.state.fc_phase.layout_lacks_fc_for_test());
 }
 
+/// A kept FC hold that counts again after a switch (test fire to normal)
+/// raises the persistent seeded-hold notice; a switch between modes in which
+/// it counts raises none.
+#[tokio::test]
+async fn a_switch_that_makes_a_kept_fc_hold_count_raises_its_notice() {
+    let _mode = thread_mode(Mode::TestFire);
+    let f = fixture().await;
+    f.state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&f.state));
+    let notices = |f: &Fixture| {
+        f.state
+            .notifications_snapshot()
+            .iter()
+            .filter(|n| n.persistent && n.message.contains("hold from the recording was kept"))
+            .count()
+    };
+    assert_eq!(notices(&f), 0);
+    switch_in_process(&f, "administrator", "normal").await;
+    assert!(
+        f.state
+            .fc_phase
+            .seeded_hold(crate::gse::automatic_generation(&f.state))
+    );
+    assert_eq!(notices(&f), 1, "counts again: the notice");
+    switch_in_process(&f, "administrator", "hitl").await;
+    assert_eq!(notices(&f), 1, "it counted already: none again");
+}
+
 async fn firmware_fixture(
     hardware: fn(&AppState) -> Option<String>,
     unavailable: Option<&str>,

@@ -347,6 +347,10 @@ impl Tracker {
             std::sync::atomic::Ordering::Release,
         );
     }
+    /// The phase a seeded hold was seeded with, if one is.
+    pub(crate) fn seeded_phase(&self) -> Option<u8> {
+        self.1.lock().unwrap().seeded
+    }
     /// A hold is seeded (active or not): the layout is worth watching.
     pub(crate) fn seeded(&self) -> bool {
         self.1.lock().unwrap().seeded.is_some()

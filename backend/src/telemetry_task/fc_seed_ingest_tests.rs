@@ -251,7 +251,13 @@ async fn a_new_segment_starts_with_the_fc_phase() {
     let (state, owner) = live(&root, true).await;
     let first = state.recording_status_snapshot().db_path.unwrap();
     fc_flight_state(&state, FlightState::InFlight).await;
-    wait_rows(&first, |rows| !rows.is_empty(), "the live FC row").await;
+    // The live row itself: the segment starts with an alive row.
+    wait_rows(
+        &first,
+        |rows| rows.contains(&(FlightState::InFlight as i64, 0)),
+        "the live FC row",
+    )
+    .await;
     state
         .db_queue_tx
         .send(DbQueueItem::Control(
@@ -292,7 +298,13 @@ async fn a_segment_whose_start_rows_failed_removes_the_pointer() {
     let (state, owner) = live(&root, true).await;
     let first = state.recording_status_snapshot().db_path.unwrap();
     fc_flight_state(&state, FlightState::InFlight).await;
-    wait_rows(&first, |rows| !rows.is_empty(), "the live FC row").await;
+    // The live row itself: the segment starts with an alive row.
+    wait_rows(
+        &first,
+        |rows| rows.contains(&(FlightState::InFlight as i64, 0)),
+        "the live FC row",
+    )
+    .await;
     recording_owner::test_hooks::fail_segment_start(&state);
     state
         .db_queue_tx
@@ -337,7 +349,13 @@ async fn a_seeded_hold_survives_a_second_restart() {
     let (state, owner) = live(&first_root, true).await;
     let db = state.recording_status_snapshot().db_path.unwrap();
     fc_flight_state(&state, FlightState::Descent).await;
-    wait_rows(&db, |rows| !rows.is_empty(), "the live FC row").await;
+    // The live row itself: the segment starts with an alive row.
+    wait_rows(
+        &db,
+        |rows| rows.contains(&(FlightState::Descent as i64, 0)),
+        "the live FC row",
+    )
+    .await;
     let crashed = crash_image(&db);
     drop(owner);
     let restarted = || StartClock {

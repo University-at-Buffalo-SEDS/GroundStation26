@@ -55,12 +55,14 @@
 //! seeded. Every segment this build opens starts with an FC row, in every
 //! mode: a pointer segment without one was written by an earlier build, and
 //! is checked against the older segments within the same budget, held
-//! fail-closed if one ended holding ([`ends_holding`]).
+//! fail-closed if the newest older one with FC rows ended holding
+//! ([`ends_holding`]).
 //!
 //! In a mode or layout without the FC (test fire) the ring is judged all the
 //! same: nothing holds, but a hold it carries is kept and carried in the new
 //! recording, so the next start with the FC holds again ([`Seed::NoFcInMode`];
-//! all modes share one ring). Both run before the safety and
+//! all modes share one ring). A runtime switch that makes it count raises the
+//! persistent notice ([`note_mode_switch`]). Both run before the safety and
 //! telemetry tasks start; read-only opens never checkpoint or remove a
 //! write-ahead log.
 use crate::state::AppState;
@@ -352,6 +354,27 @@ fn seed(state: &AppState, phase: u8, active: bool) {
     }
 }
 
+/// A runtime mode switch made a kept hold count (test fire to normal, say):
+/// the persistent notice a start in this mode would have raised. `counted`:
+/// whether it counted before the switch.
+pub(crate) fn note_mode_switch(state: &AppState, counted: bool) {
+    let generation = crate::gse::automatic_generation(state);
+    if counted || !state.fc_phase.seeded_hold(generation) {
+        return;
+    }
+    let what = match state.fc_phase.seeded_phase() {
+        Some(super::UNSURE_PHASE) | None => {
+            "Station mode switched to one with the Flight Computer while a hold held fail-closed from the recording (it could not tell how the recording ended) was kept".to_string()
+        }
+        Some(value) => format!(
+            "Station mode switched to one with the Flight Computer while a hold from the recording was kept (Flight Computer last on record: {})",
+            crate::types::u8_to_flight_state(value)
+                .map_or("unknown".into(), |phase| crate::mission_phase::detailed_label(phase).to_string())
+        ),
+    };
+    notify(state, what, true);
+}
+
 /// Holds fail-closed and says why.
 fn seed_unsure(state: &AppState, why: String, active: bool) -> Seed {
     log::warn!("FC post-launch seed: {why}; held fail-closed");
@@ -455,8 +478,8 @@ async fn last_segment(root: &Path) -> Found {
                 // Every segment this build opens starts with an FC row
                 // (`Tracker::segment_start_write`), and the pointer is
                 // removed when those rows fail: a pointer segment without
-                // one was written by an earlier build. If an older segment
-                // ended holding, a hold may have been lost with it.
+                // one was written by an earlier build. If the newest older
+                // segment with rows ended holding, a hold may have been lost.
                 let older = all
                     .into_iter()
                     .rev()
@@ -468,7 +491,7 @@ async fn last_segment(root: &Path) -> Found {
                 .await
                 {
                     Found::Unsure(
-                        "the segment written last has no FC rows while an older segment ended holding"
+                        "the segment written last has no FC rows while the one before it with rows ended holding"
                             .into(),
                     )
                 } else {
@@ -537,9 +560,11 @@ where
     }
 }
 
-/// Whether any of `paths` ended holding (`ends_holding`), stopping at the
-/// first that did: past `budget`, whether one with the FC table was seen. A
-/// segment that cannot be read is not evidence.
+/// Whether the newest of `paths` (given newest first) with rows ended
+/// holding (`ends_holding`): it supersedes every older one. Segments without
+/// rows (no FC table, an empty one) or that cannot be read are skipped. Past
+/// `budget` none with rows was reached yet: whether one with the FC table
+/// was seen.
 async fn older_hold<F, Fut>(paths: Vec<PathBuf>, budget: Duration, read: F) -> bool
 where
     F: Fn(PathBuf) -> Fut,
@@ -549,11 +574,9 @@ where
     let scan = async {
         for path in paths {
             match read(path).await {
-                Ok(read) if ends_holding(&read) => return true,
+                Ok(rows @ Read::Rows(..)) => return ends_holding(&rows),
+                Ok(Read::Empty) => seen.store(true, std::sync::atomic::Ordering::Relaxed),
                 Ok(Read::NoTable) | Err(_) => {}
-                Ok(Read::Empty | Read::Rows(..)) => {
-                    seen.store(true, std::sync::atomic::Ordering::Relaxed)
-                }
             }
         }
         false

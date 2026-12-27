@@ -1213,6 +1213,37 @@ async fn a_pointer_segment_without_fc_rows_holds_only_if_an_older_one_ended_hold
     }
 }
 
+/// Only the newest older segment with rows counts for a pointer segment
+/// without them: an Idle segment 10 days old supersedes one 20 days old
+/// that ended in Coast (nothing seeded), and a newer one that ended holding
+/// over an older Idle one holds fail-closed.
+#[tokio::test]
+async fn the_newest_older_segment_with_rows_decides() {
+    crate::mode_suite!(Normal, Testing);
+    let now = NOW_MS as i64;
+    let coast = FlightState::Coast as u8;
+    let idle = FlightState::Idle as u8;
+    for (oldest, newer, holds) in [(coast, idle, false), (idle, coast, true)] {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("superseded");
+        let at = |days: i64| now - days * DAY_MS as i64;
+        segment(&root, at(20), &[(at(20) + MIN, oldest)], &[], false).await;
+        segment(&root, at(10), &[(at(10) + MIN, newer)], &[], false).await;
+        // A legacy segment without FC rows, named by the pointer.
+        segment(&root, now - 2 * MIN, &[], &[], false).await;
+        let seeded = seed(&state, &root, RESTARTED).await;
+        if holds {
+            assert!(matches!(seeded, Seed::Unsure(_)), "{seeded:?}");
+        } else {
+            assert_eq!(seeded, Seed::NoRow);
+        }
+        assert_eq!(held(&state), holds);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Every new segment starts with an FC row, in every mode, FC rows on
 /// record or not: an alive row when nothing else is due.
 #[tokio::test]

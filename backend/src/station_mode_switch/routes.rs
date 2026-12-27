@@ -27,8 +27,14 @@ pub(super) fn apply_switch(
     hold: crate::gse::ModeSwitchHold,
 ) {
     // A seeded FC hold does not count in a layout without the FC: noted with
-    // the new mode's layout at once, not at the next carry tick.
+    // the new mode's layout at once, not at the next carry tick. A kept hold
+    // that counts now raises its notice (`fc_phase::seed::note_mode_switch`).
+    let counted = from != Mode::TestFire
+        && state
+            .fc_phase
+            .seeded_hold(crate::gse::automatic_generation(state));
     state.fc_phase.note_layout(&state.layout_expected_boards());
+    crate::fc_phase::seed::note_mode_switch(state, counted);
     // HITL operator interlocks start released, as at start.
     state
         .hitl_button_interlock_enabled

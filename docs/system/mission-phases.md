@@ -130,9 +130,10 @@ state alone (the HITL column above).
   further restart holds again). A pointer that cannot be replaced is removed, and so is
   the pointer when a new segment's start rows cannot be written: the next start then
   scans the ring and holds fail-closed. A pointer segment without FC rows was written by
-  an earlier build (before every segment started with one): it holds fail-closed if an
-  older segment ended holding (its last FC row post-launch or 255, within 65 s of its
-  end, not ended), else nothing is seeded. Without a pointer (the first start after the
+  an earlier build (before every segment started with one): it holds fail-closed if the
+  newest older segment with FC rows (by name; it supersedes the older ones) ended holding
+  (its last FC row post-launch or 255, within 65 s of its end, not ended), else nothing
+  is seeded. Without a pointer (the first start after the
   update that added it), or with a pointer segment without FC rows, the ring is scanned
   newest first within 15 s, stopping at the first evidence; past that it holds
   fail-closed only if a segment with the FC table was seen. This can delay station start
@@ -183,7 +184,8 @@ state alone (the HITL column above).
   recording is still judged at a start in such a mode and a hold it carries is kept
   (logged, no notice): carried in the new recording until the FC reports a pre-launch
   phase, Reset all or a Launch unlock, so the next start with the FC judges the ring as
-  this one would have (`Seed::NoFcInMode`). Reset all
+  this one would have (`Seed::NoFcInMode`). A switch at run time to a mode in which a
+  kept hold counts (test fire to normal) raises its persistent notification. Reset all
   is admitted and completes with the FC absent or still reporting a flight phase
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing ring, or one
   without FC rows, seeds nothing. The reads are bounded (1.5 s for the segment written
