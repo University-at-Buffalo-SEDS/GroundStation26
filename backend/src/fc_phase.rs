@@ -64,10 +64,24 @@ pub(crate) enum RowKind {
     /// No FC report: the phase of a seeded hold still active, carried forward
     /// so a further restart seeds again (`Tracker::carry_write`).
     Carried = 1,
-    /// The FC's last live report (within 5 s), restated as a new segment
-    /// opens (`Tracker::segment_start_write`).
+    /// The FC's phase restated as a new segment opens while a hold lasts
+    /// (`Tracker::segment_start_write`).
     Restated = 2,
+    /// Not an FC report: the recording still ran, every [`RECORD_EVERY`]
+    /// while nothing else was written (`Tracker::alive_write`), so the seed
+    /// judges how long the FC had been silent when recording stopped by the
+    /// same host clock as the FC rows.
+    Alive = 3,
+    /// Not an FC report: the hold was ended (Reset all or Launch unlocked),
+    /// so a restart does not seed it again (`Tracker::ended_write`). An FC
+    /// post-launch report after it seeds nothing until a pre-launch one.
+    Ended = 4,
 }
+
+/// The phase of a hold seeded because the station could not tell how the
+/// recording ended (unreadable, or the segment written last unknown): held
+/// fail-closed, and carried forward with this value.
+pub(crate) const UNSURE_PHASE: u8 = 0xFF;
 
 /// What was last written to `fc_phase_report`.
 #[derive(Default)]
@@ -207,14 +221,55 @@ impl Tracker {
         generation: u64,
     ) -> Option<crate::telemetry_db::DbWrite> {
         let mut last = self.2.lock().unwrap();
-        let row = match last.live {
-            Some((at, value)) if at.elapsed() < RECORD_EVERY => {
-                report_row(value, RowKind::Restated)
+        let seeded = self.1.lock().unwrap().seeded;
+        let row = if self.post_launch_hold(generation) {
+            // Whenever a hold lasts, whatever the age of the FC's last report.
+            match (last.live, seeded) {
+                (Some((_, value)), _) => report_row(value, RowKind::Restated),
+                (None, Some(phase)) => report_row(phase, RowKind::Carried),
+                (None, None) => return None,
             }
-            _ => report_row(self.held_phase(generation, &last)?, RowKind::Carried),
+        } else if self.released(generation) && last.written.is_some() {
+            report_row(0, RowKind::Ended)
+        } else {
+            match last.live {
+                Some((at, value)) if at.elapsed() < RECORD_EVERY => {
+                    report_row(value, RowKind::Restated)
+                }
+                _ => return None,
+            }
         };
         last.written = Some(std::time::Instant::now());
         Some(row)
+    }
+    /// An alive row, every [`RECORD_EVERY`] while nothing else was written,
+    /// once this run has written any FC row.
+    pub(crate) fn alive_write(&self) -> Option<crate::telemetry_db::DbWrite> {
+        let mut last = self.2.lock().unwrap();
+        if last.written.is_none_or(|at| at.elapsed() < RECORD_EVERY) {
+            return None;
+        }
+        last.written = Some(std::time::Instant::now());
+        Some(report_row(0, RowKind::Alive))
+    }
+    /// The ended marker as the hold is released (Reset all, Launch unlock),
+    /// once this run has written any FC row.
+    pub(crate) fn ended_write(&self) -> Option<crate::telemetry_db::DbWrite> {
+        let mut last = self.2.lock().unwrap();
+        last.written?;
+        last.written = Some(std::time::Instant::now());
+        Some(report_row(0, RowKind::Ended))
+    }
+    /// The hold was released (Launch unlock) or ended by Reset all (another
+    /// automatic generation) and the FC has not reported pre-launch since.
+    fn released(&self, generation: u64) -> bool {
+        let hold = self.1.lock().unwrap();
+        hold.blocked || hold.since.is_some_and(|(_, held)| held != generation)
+    }
+    /// A hold seeded fail-closed: the station could not tell how the
+    /// recording ended.
+    fn seed_unsure_hold(&self, generation: u64) {
+        self.seed_hold(generation, UNSURE_PHASE);
     }
     #[cfg(test)]
     pub(crate) fn seed_hold_for_test(&self, generation: u64) {
@@ -291,6 +346,10 @@ impl Tracker {
                     at.elapsed() <= POST_LAUNCH_HOLD
                 }
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn layout_lacks_fc_for_test(&self) -> bool {
+        self.3.load(std::sync::atomic::Ordering::Acquire)
     }
     #[cfg(test)]
     pub(crate) fn age_hold_for_test(&self, by: std::time::Duration) {

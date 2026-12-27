@@ -103,6 +103,38 @@ pub(crate) fn new_segment_path(dir: &Path, now_ms: i64) -> PathBuf {
         ms += 1;
     }
 }
+/// The ring's pointer to the segment being written (`note_current_segment`):
+/// which segment was written last, whatever the wall clock or the file times
+/// say (a Pi without a real-time clock may start behind yesterday).
+pub(crate) const CURRENT_SEGMENT_FILE: &str = "current-segment";
+/// Points the ring at `segment` (just opened): written to a temporary file,
+/// flushed, renamed over the pointer, and the folder flushed.
+pub(crate) fn note_current_segment(dir: &Path, segment: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = segment
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| segment_stamp_ms(name).is_some())
+        .ok_or_else(|| std::io::Error::other("not a ring segment"))?;
+    let temporary = dir.join(format!("{CURRENT_SEGMENT_FILE}.tmp"));
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(format!("{name}\n").as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, dir.join(CURRENT_SEGMENT_FILE))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+/// The segment the ring pointer names, if it names one that exists.
+pub(crate) fn current_segment(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join(CURRENT_SEGMENT_FILE)).ok()?;
+    let name = text.trim();
+    if segment_stamp_ms(name).is_none() || name.contains(['/', '\\']) {
+        return None;
+    }
+    let path = dir.join(name);
+    std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file())
+        .then_some(path)
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskState {

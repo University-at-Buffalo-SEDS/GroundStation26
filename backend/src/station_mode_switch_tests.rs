@@ -1130,6 +1130,22 @@ async fn layout_follows_the_mode_after_an_in_process_switch() {
     assert!(!crate::layout::load_layout().unwrap().test_fire_mode);
 }
 
+/// The switch notes the new layout for a seeded FC hold at once (a layout
+/// without the FC stops it counting), not at the next carry tick.
+#[tokio::test]
+async fn a_switch_notes_the_new_layout_for_a_seeded_fc_hold_at_once() {
+    let _mode = thread_mode(Mode::Normal);
+    let f = fixture().await;
+    f.state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&f.state));
+    assert!(!f.state.fc_phase.layout_lacks_fc_for_test());
+    switch_in_process(&f, "administrator", "test_fire").await;
+    assert!(f.state.fc_phase.layout_lacks_fc_for_test());
+    switch_in_process(&f, "administrator", "normal").await;
+    assert!(!f.state.fc_phase.layout_lacks_fc_for_test());
+}
+
 async fn firmware_fixture(
     hardware: fn(&AppState) -> Option<String>,
     unavailable: Option<&str>,

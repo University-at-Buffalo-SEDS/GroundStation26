@@ -50,6 +50,9 @@ fn invalidate_capture_epoch_under_dispatch(
             std::sync::atomic::Ordering::Acquire,
         )
         .map_err(|_| "Reset epoch changed during invalidation")?;
+    // The FC post-launch hold of the old generation ended: a restart does not
+    // seed it again (`fc_phase::seed`). One queued row, no wait.
+    crate::fc_phase::seed::note_hold_ended(state);
     Ok(next)
 }
 

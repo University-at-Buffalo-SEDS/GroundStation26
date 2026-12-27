@@ -5,21 +5,31 @@
 //!
 //! What is read: the `fc_phase_report` table of the rolling recording
 //! (`recording_store`), where every FC FLIGHT_STATE report is recorded as
-//! received (station wall clock, time since boot and boot id), accepted by
-//! the station or not, ahead of every acceptance gate, on each change and at
-//! least every 5 s. A seeded hold still active with the FC unheard is carried
-//! forward the same way (rows marked as carried, never taken for an FC
-//! report), and each new segment starts with the FC's phase. Only the segment
-//! that was being written when the station stopped counts: the newest segment
-//! that holds any row, newest by file modification time (filename stamp as
-//! the tie-break). Rows are taken in the order written, not by clock.
+//! received (host wall clock, time since boot and boot id), accepted by the
+//! station or not, ahead of every acceptance gate, on each change and at
+//! least every 5 s. Rows that are not FC reports are marked by kind: a seeded
+//! hold still active with the FC unheard is carried forward; each new segment
+//! restates the FC's phase while a hold lasts; an alive row every 5 s while
+//! nothing else is written says the recording still ran; an ended marker
+//! says Reset all or a Launch unlock ended the hold.
+//!
+//! Which segment counts: the one the ring pointer names
+//! (`recording_store::current_segment`, rewritten and flushed as each
+//! segment opens), never a clock or a file time (a Pi without a real-time
+//! clock can start behind yesterday). Older segments are never judged. If
+//! that segment cannot be read, or there is no pointer while segments hold FC
+//! rows, the station cannot tell how the recording ended and holds
+//! fail-closed, with a notice saying so (carried forward with
+//! [`super::UNSURE_PHASE`]).
 //!
 //! When it seeds, all of:
+//! - no ended marker without a pre-launch FC report after it;
 //! - that segment's last FC row is Launch, a flight phase, Landed or
 //!   Recovery;
 //! - it is no more than [`END_SLACK_MS`] older than the segment's last row of
-//!   any kind (the live hold plus one recording interval): the hold was
-//!   active when recording stopped. Both stamps come from the same clock run;
+//!   any kind (the live hold plus one recording interval), both by the host
+//!   clock that stamps these rows (time since boot within one boot): the hold
+//!   was active when recording stopped;
 //! - and the stop was recent, at most [`SEED_WINDOW_MS`]:
 //!   - started in the same boot as the row (same boot id): by time since boot,
 //!     whatever the wall clock did (unset on a Pi without a real-time clock,
@@ -30,19 +40,20 @@
 //!     not judged and it seeds whether the segment was left unfinished (a
 //!     crash or power loss) or closed cleanly (a clean stop or reboot
 //!     mid-flight): [`SEED_AFTER_CLEAN_STOP`]. The FC's post-launch row at
-//!     the end of the recording is the evidence.
+//!     the end of the recording is the evidence. A build without `/proc`
+//!     (no time since boot, no boot id) never judges the age.
 //!
 //! A seeded hold lasts until the FC reports a pre-launch phase or Reset all
 //! boards completes (or Launch is unlocked, when a Launch is on record), with
-//! no 60 s expiry; a persistent notice says so. A missing, empty or
-//! unreadable recording seeds nothing. The read is bounded by [`READ_LIMIT`]
-//! and runs before the safety and telemetry tasks start; read-only opens
-//! never checkpoint or remove a write-ahead log.
+//! no 60 s expiry; a persistent notice says so. A missing ring or one without
+//! FC rows seeds nothing. The read is bounded by [`READ_LIMIT`] (past it:
+//! held fail-closed) and runs before the safety and telemetry tasks start;
+//! read-only opens never checkpoint or remove a write-ahead log.
 use crate::state::AppState;
 use crate::types::FlightState;
 use sqlx::Row;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// How long ago recording may have stopped, by a clock that ran on, to
 /// still seed (30 min).
@@ -60,8 +71,6 @@ pub(crate) const END_SLACK_MS: i64 =
 const SEED_AFTER_CLEAN_STOP: bool = true;
 /// The whole read, all segments together.
 const READ_LIMIT: Duration = Duration::from_millis(1500);
-/// The newest segments looked at for the one written last.
-const SEGMENTS_READ: usize = 4;
 /// Before this (2020-01-01 UTC) a wall clock is taken as not set.
 const CLOCK_SET_MS: i64 = 1_577_836_800_000;
 
@@ -126,14 +135,13 @@ pub(crate) enum Seed {
     NoRow,
     /// The last FC report is not a post-launch phase.
     NotPostLaunch,
+    /// The hold was ended (Reset all or Launch unlocked) and the FC has not
+    /// reported a pre-launch phase since.
+    Released,
     /// The FC's last report is well before the end of the recording.
-    NotAtEnd {
-        before_end_ms: i64,
-    },
+    NotAtEnd { before_end_ms: i64 },
     /// Recording stopped too long ago by a clock that ran on.
-    TooOld {
-        age_ms: u64,
-    },
+    TooOld { age_ms: u64 },
     /// The clock cannot judge and the segment was closed cleanly.
     CleanStop,
     /// `age_ms` None: the clock could not judge it (unfinished segment).
@@ -141,7 +149,10 @@ pub(crate) enum Seed {
         phase: FlightState,
         age_ms: Option<u64>,
     },
-    Unreadable(String),
+    /// Held fail-closed: the station could not tell how the recording
+    /// ended (the segment written last unreadable or unknown, or the hold
+    /// before was itself held that way).
+    Unsure(String),
 }
 
 impl Seed {
@@ -151,6 +162,7 @@ impl Seed {
             Seed::NoFcInMode => "no Flight Computer in this station mode".into(),
             Seed::NoRow => "no FC report on record".into(),
             Seed::NotPostLaunch => "last FC report not post-launch".into(),
+            Seed::Released => "the hold was ended by Reset all or a Launch unlock".into(),
             Seed::NotAtEnd { before_end_ms } => format!(
                 "last FC post-launch report {} s before the recording ended",
                 before_end_ms / 1000
@@ -168,7 +180,7 @@ impl Seed {
                     format!("{} s old", age / 1000)
                 })
             ),
-            Seed::Unreadable(error) => format!("recording unreadable: {error}"),
+            Seed::Unsure(why) => format!("held fail-closed: {why}"),
         }
     }
 }
@@ -188,7 +200,7 @@ fn post_launch(phase: FlightState) -> bool {
     )
 }
 
-/// The last `fc_phase_report` row of a segment.
+/// One `fc_phase_report` row: host wall clock, time since boot and boot id.
 #[derive(Debug, Clone)]
 struct FcRow {
     /// Wall clock when written.
@@ -199,15 +211,38 @@ struct FcRow {
     boot_id: Option<String>,
 }
 
+impl FcRow {
+    /// How long after `self` `later` was written: by time since boot in the
+    /// same boot, else by the wall clock (one writer, one clock).
+    fn until(&self, later: &FcRow) -> i64 {
+        match (self.mono_ms, later.mono_ms, &self.boot_id, &later.boot_id) {
+            (Some(a), Some(b), Some(x), Some(y)) if x == y => b - a,
+            _ => later.at_ms - self.at_ms,
+        }
+    }
+}
+
 /// What the segment written last says.
 #[derive(Debug, Clone)]
 struct LastSegment {
     /// The FC's last row (live, carried or restated).
     fc: Option<FcRow>,
-    /// The segment's last row of any kind.
-    end_ms: i64,
+    /// The segment's last `fc_phase_report` row of any kind: when recording
+    /// stopped, by the same host clock as the FC row.
+    end: FcRow,
+    /// An ended marker with no pre-launch FC report after it.
+    released: bool,
     /// Its write-ahead log was still there: not closed cleanly.
     unfinished: bool,
+}
+
+/// What reading the ring found.
+enum Found {
+    /// No segment, or none with an FC row.
+    Nothing,
+    Last(LastSegment),
+    /// Held fail-closed, with the reason.
+    Unsure(String),
 }
 
 /// Seeds `state.fc_phase` from the recordings under `root` (the station's
@@ -220,32 +255,41 @@ pub(crate) async fn seed_post_launch_hold(
     if !fc_in_mode(state) {
         return Seed::NoFcInMode;
     }
-    let last = match tokio::time::timeout(READ_LIMIT, last_segment(root)).await {
-        Ok(Ok(last)) => last,
-        Ok(Err(error)) => {
-            log::warn!("FC post-launch seed: recording not readable ({error}); nothing seeded");
-            return Seed::Unreadable(error);
-        }
-        Err(_) => {
-            log::warn!("FC post-launch seed: recording read timed out; nothing seeded");
-            return Seed::Unreadable("timed out".into());
-        }
+    let found = match tokio::time::timeout(READ_LIMIT, last_segment(root)).await {
+        Ok(found) => found,
+        Err(_) => Found::Unsure("reading the recording timed out".into()),
     };
-    let Some(last) = last else {
-        return Seed::NoRow;
+    let last = match found {
+        Found::Nothing => return Seed::NoRow,
+        Found::Unsure(why) => return seed_unsure(state, why),
+        Found::Last(last) => last,
     };
+    if last.released {
+        return Seed::Released;
+    }
     let Some(fc) = &last.fc else {
         return Seed::NoRow;
     };
+    if fc.value == super::UNSURE_PHASE {
+        if fc.until(&last.end) > END_SLACK_MS {
+            return Seed::NotAtEnd {
+                before_end_ms: fc.until(&last.end),
+            };
+        }
+        return seed_unsure(
+            state,
+            "the hold before this start was itself held because the recording could not be judged"
+                .into(),
+        );
+    }
     let Some(phase) = crate::types::u8_to_flight_state(fc.value).filter(|p| post_launch(*p)) else {
         return Seed::NotPostLaunch;
     };
-    if fc.at_ms < last.end_ms - END_SLACK_MS {
-        return Seed::NotAtEnd {
-            before_end_ms: last.end_ms - fc.at_ms,
-        };
+    let before_end_ms = fc.until(&last.end);
+    if before_end_ms > END_SLACK_MS {
+        return Seed::NotAtEnd { before_end_ms };
     }
-    let age = age_ms(&clock, fc, last.end_ms);
+    let age = age_ms(&clock, fc, last.end.at_ms);
     match age {
         Some(age_ms) if age_ms > SEED_WINDOW_MS => return Seed::TooOld { age_ms },
         Some(_) => {}
@@ -260,6 +304,33 @@ pub(crate) async fn seed_post_launch_hold(
         Some(age) => format!("{} min ago", age / 60_000),
         None => "the station restarted since, so its age cannot be judged".into(),
     };
+    notify(
+        state,
+        format!(
+            "Station started after the recording ended with the Flight Computer reporting {label} ({when})"
+        ),
+    );
+    Seed::Seeded { phase, age_ms: age }
+}
+
+/// Holds fail-closed and says why.
+fn seed_unsure(state: &AppState, why: String) -> Seed {
+    log::warn!("FC post-launch seed: {why}; held fail-closed");
+    state
+        .fc_phase
+        .seed_unsure_hold(crate::gse::automatic_generation(state));
+    notify(
+        state,
+        format!(
+            "Station started and could not tell whether the Flight Computer was past Launch when recording stopped ({why}), so it holds as if it were"
+        ),
+    );
+    Seed::Unsure(why)
+}
+
+/// The persistent notice for a seeded hold: what started it, what is off,
+/// and what ends it.
+fn notify(state: &AppState, what: String) {
     let unlock = state
         .launch_history
         .try_lock()
@@ -270,17 +341,17 @@ pub(crate) async fn seed_post_launch_hold(
         "the FC reports a pre-launch state or Reset all boards completes"
     };
     let message = format!(
-        "Station started after the recording ended with the Flight Computer reporting {label} ({when}): automatic aborts, tank overpressure relief and the automatic supply closes stay off, and fills are refused, until {ends}. A manual Abort always goes through."
+        "{what}: automatic aborts, tank overpressure relief and the automatic supply closes stay off, and fills are refused, until {ends}. A manual Abort always goes through."
     );
     log::warn!("{message}");
     let _ = state.add_notification_with_persistence(message, true);
-    Seed::Seeded { phase, age_ms: age }
 }
 
 /// How long ago recording stopped; None when it cannot be judged. In the
 /// row's boot: by time since boot, from the FC row (at most [`END_SLACK_MS`]
 /// before the end, so never younger than the stop). In another boot: not
-/// judged. Without boot ids: by the wall clock, if it ran on.
+/// judged. Without boot ids: by the wall clock, if it ran on. Without
+/// `/proc` (no uptime, no boot id) it is never judged.
 fn age_ms(clock: &StartClock, fc: &FcRow, end_ms: i64) -> Option<u64> {
     match (&clock.boot_id, &fc.boot_id) {
         (Some(now), Some(then)) if now == then => {
@@ -302,69 +373,87 @@ fn continuous_age_ms(clock: &StartClock, end_ms: i64) -> Option<u64> {
         .then(|| (now - end_ms) as u64)
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    let wal = PathBuf::from(format!("{}-wal", path.display()));
-    [path.to_path_buf(), wal]
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
-        .max()
-}
-
 fn unfinished(path: &Path) -> bool {
     std::fs::metadata(format!("{}-wal", path.display())).is_ok_and(|meta| meta.len() > 0)
 }
 
-/// The newest segment that holds any row. Err only when segments exist and
-/// none could be read.
-async fn last_segment(root: &Path) -> Result<Option<LastSegment>, String> {
+/// The segment the ring pointer names (written as each segment opens), never
+/// chosen by a clock. Unreadable: held fail-closed, older segments are never
+/// judged instead. No pointer (or one naming a missing file) with segments
+/// that hold FC rows: the segment written last is unknown, held fail-closed.
+async fn last_segment(root: &Path) -> Found {
     let dir = crate::recording_store::rolling_dir(root);
-    let candidates: Vec<(PathBuf, bool)> = tokio::task::spawn_blocking(move || {
-        let mut segments: Vec<_> = crate::recording_store::scan_segments(&dir)
+    let listing = dir.clone();
+    let located = tokio::task::spawn_blocking(move || {
+        let current = crate::recording_store::current_segment(&listing);
+        let all: Vec<PathBuf> = crate::recording_store::scan_segments(&listing)
             .into_iter()
-            .map(|segment| (modified(&segment.path), segment.start_ms, segment.path))
+            .map(|segment| segment.path)
             .collect();
-        segments.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
-        segments
-            .into_iter()
-            .take(SEGMENTS_READ)
-            .map(|(_, _, path)| {
-                let unfinished = unfinished(&path);
-                (path, unfinished)
-            })
-            .collect()
+        (current, all)
     })
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut last_error = None;
-    for (path, unfinished) in &candidates {
-        match read_segment(path).await {
-            Ok(Some((end_ms, fc))) => {
-                return Ok(Some(LastSegment {
-                    fc,
-                    end_ms,
-                    unfinished: *unfinished,
-                }));
-            }
-            Ok(None) => {}
+    .await;
+    let Ok((current, all)) = located else {
+        return Found::Unsure("the recording folder could not be listed".into());
+    };
+    if let Some(path) = current {
+        let unfinished = unfinished(&path);
+        return match read_segment(&path).await {
+            Ok(Some((end, fc, released))) => Found::Last(LastSegment {
+                fc,
+                end,
+                released,
+                unfinished,
+            }),
+            Ok(None) => Found::Nothing,
             Err(error) => {
                 log::warn!("FC post-launch seed: {}: {error}", path.display());
-                last_error = Some(error);
+                Found::Unsure(format!(
+                    "the segment written last could not be read: {error}"
+                ))
+            }
+        };
+    }
+    for path in &all {
+        match read_segment(path).await {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Found::Unsure(
+                    "the ring does not say which segment was written last".into(),
+                );
+            }
+            Err(error) => {
+                log::warn!("FC post-launch seed: {}: {error}", path.display());
+                return Found::Unsure(format!(
+                    "the ring does not say which segment was written last, and one could not be read: {error}"
+                ));
             }
         }
     }
-    match last_error {
-        Some(error) => Err(error),
-        None => Ok(None),
-    }
+    Found::Nothing
 }
 
-type SegmentRows = Option<(i64, Option<FcRow>)>;
+type SegmentRows = Option<(FcRow, Option<FcRow>, bool)>;
 
-/// The segment's end (the later of its last telemetry row and its last FC
-/// row, both station wall clock, taken in the order written; the
-/// `flight_state` table can carry packet clocks) and its last FC row; None
-/// when it holds neither.
+const FC_ROW: &str = "SELECT timestamp_ms, f_state, mono_ms, boot_id FROM fc_phase_report";
+
+fn fc_row(row: sqlx::sqlite::SqliteRow) -> Result<FcRow, sqlx::Error> {
+    let value: i64 = row.try_get("f_state")?;
+    Ok(FcRow {
+        at_ms: row.try_get("timestamp_ms")?,
+        value: u8::try_from(value).unwrap_or(super::UNSURE_PHASE),
+        mono_ms: row.try_get("mono_ms")?,
+        boot_id: row.try_get("boot_id")?,
+    })
+}
+
+/// The segment's last `fc_phase_report` row of any kind (its end, by the
+/// host clock that stamps those rows; the telemetry tables can carry packet
+/// or network clocks and are not read), its last FC row (live, carried or
+/// restated), and whether an ended marker has no pre-launch FC report after
+/// it. Rows are taken in the order written. None when it holds none.
 async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
+    use super::RowKind as K;
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -376,65 +465,58 @@ async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
         .await
         .map_err(|error| error.to_string())?;
     let result = async {
-        let telemetry: Option<i64> =
-            sqlx::query_scalar("SELECT timestamp_ms FROM telemetry ORDER BY id DESC LIMIT 1")
-                .fetch_optional(&pool)
-                .await?;
-        // Created with the first FC row: absent, there is none.
+        // Created with the first row: absent, there is none.
         let reports: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'fc_phase_report'",
         )
         .fetch_one(&pool)
         .await?;
-        let fc = if reports > 0 {
-            sqlx::query(
-                "SELECT timestamp_ms, f_state, mono_ms, boot_id FROM fc_phase_report \
-                 ORDER BY id DESC LIMIT 1",
-            )
+        if reports == 0 {
+            return Ok(None);
+        }
+        let Some(end) = sqlx::query(sqlx::AssertSqlSafe(format!("{FC_ROW} ORDER BY id DESC LIMIT 1")))
             .fetch_optional(&pool)
             .await?
-            .map(|row| -> Result<Option<FcRow>, sqlx::Error> {
-                let value: i64 = row.try_get("f_state")?;
-                let Ok(value) = u8::try_from(value) else {
-                    return Ok(None);
-                };
-                Ok(Some(FcRow {
-                    at_ms: row.try_get("timestamp_ms")?,
-                    value,
-                    mono_ms: row.try_get("mono_ms")?,
-                    boot_id: row.try_get("boot_id")?,
-                }))
-            })
+            .map(fc_row)
             .transpose()?
-            .flatten()
-        } else {
-            None
+        else {
+            return Ok(None);
         };
-        let end = match (telemetry, &fc) {
-            (Some(t), Some(fc)) => t.max(fc.at_ms),
-            (Some(t), None) => t,
-            (None, Some(fc)) => fc.at_ms,
-            (None, None) => return Ok(None),
-        };
-        Ok::<_, sqlx::Error>(Some((end, fc)))
+        // Only constants are formatted in (here and below).
+        let fc = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{FC_ROW} WHERE kind IN ({}, {}, {}) ORDER BY id DESC LIMIT 1",
+            K::Live as i64,
+            K::Carried as i64,
+            K::Restated as i64
+        )))
+        .fetch_optional(&pool)
+        .await?
+        .map(fc_row)
+        .transpose()?;
+        // Pre-launch: Startup..Armed, the reports that end a release.
+        let released: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COALESCE((SELECT MAX(id) FROM fc_phase_report WHERE kind = {ended}), 0) > \
+             COALESCE((SELECT MAX(id) FROM fc_phase_report WHERE kind IN ({live}, {carried}, {restated}) \
+             AND f_state BETWEEN {first} AND {last}), 0)",
+            ended = K::Ended as i64,
+            live = K::Live as i64,
+            carried = K::Carried as i64,
+            restated = K::Restated as i64,
+            first = FlightState::Startup as i64,
+            last = FlightState::Armed as i64,
+        )))
+        .fetch_one(&pool)
+        .await?;
+        Ok::<_, sqlx::Error>(Some((end, fc, released)))
     }
     .await;
     pool.close().await;
     result.map_err(|error| error.to_string())
 }
 
-/// Writes a carried row (`Tracker::carry_write`) if one is due. Returns
-/// whether one was queued.
-pub(crate) fn carry_forward_once(state: &AppState) -> bool {
-    // A switch to a layout without the FC (a custom HITL layout, say) stops
-    // a seeded hold counting within a second; one with it back resumes it.
-    if state.fc_phase.seeded() {
-        state.fc_phase.note_layout(&state.layout_expected_boards());
-    }
-    let Some(write) = state
-        .fc_phase
-        .carry_write(crate::gse::automatic_generation(state))
-    else {
+/// Queues one `fc_phase_report` row, if any.
+pub(crate) fn queue(state: &AppState, write: Option<crate::telemetry_db::DbWrite>) -> bool {
+    let Some(write) = write else {
         return false;
     };
     match state
@@ -443,10 +525,33 @@ pub(crate) fn carry_forward_once(state: &AppState) -> bool {
     {
         Ok(()) => true,
         Err(error) => {
-            log::warn!("FC post-launch hold: carried row not queued: {error}");
+            log::warn!("FC phase row not queued: {error}");
             false
         }
     }
+}
+
+/// The hold was released (Launch unlock) or ended (Reset all): the ended
+/// marker, so a restart does not seed it again.
+pub(crate) fn note_hold_ended(state: &AppState) {
+    queue(state, state.fc_phase.ended_write());
+}
+
+/// Writes a carried row (`Tracker::carry_write`) if one is due, else an
+/// alive row (`Tracker::alive_write`). Returns whether one was queued.
+pub(crate) fn carry_forward_once(state: &AppState) -> bool {
+    // A switch to a layout without the FC (a custom HITL layout, say) stops
+    // a seeded hold counting; the mode switch notes it at once
+    // (`note_layout`), this tick is the backstop.
+    if state.fc_phase.seeded() {
+        state.fc_phase.note_layout(&state.layout_expected_boards());
+    }
+    let generation = crate::gse::automatic_generation(state);
+    let write = state
+        .fc_phase
+        .carry_write(generation)
+        .or_else(|| state.fc_phase.alive_write());
+    queue(state, write)
 }
 
 /// While a seeded hold is active and the FC is unheard, its phase is carried

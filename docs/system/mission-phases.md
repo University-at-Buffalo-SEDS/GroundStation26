@@ -113,13 +113,25 @@ state alone (the HITL column above).
   boot id. The table is created with the first row, so recordings without FC reports
   keep their schema. Rows that are not FC reports are marked (`kind`): a seeded hold
   still active with the FC unheard is carried forward every 5 s (`kind` 1), so a further
-  restart seeds again, and each new segment starts with the FC's phase at once (its live
-  report of the last 5 s restated, `kind` 2, or the carried phase). Only the segment
-  written last counts (newest file time; the name's stamp breaks ties), its rows taken in
-  the order written. It seeds when:
+  restart seeds again; each new segment starts with the FC's phase at once whenever a hold
+  lasts (its last report restated, `kind` 2, or the carried phase); once this run has
+  written an FC row, an alive row every 5 s while nothing else is written (`kind` 3) says
+  the recording still ran; Reset all and a Launch unlock write an ended marker (`kind` 4,
+  restated as a new segment opens until the FC reports a pre-launch phase), so a restart
+  does not seed the ended hold again. Only the segment written last counts: the one the
+  ring pointer `rolling/current-segment` names (rewritten and flushed as each segment
+  opens), never chosen by a clock or a file time (a Pi without a real-time clock can start
+  behind yesterday). Its rows are taken in the order written. Older segments are never
+  judged: if that segment cannot be read (or the read passes 1.5 s), or there is no
+  pointer while segments hold FC rows, the station cannot tell how the recording ended and
+  holds fail-closed, with the notice saying so (carried forward with the value 255, so a
+  further restart holds again). It seeds when:
+  - no ended marker is there without a pre-launch FC report after it;
   - the FC's last row there is Launch, a flight phase, Landed or Recovery;
   - it is within 65 s (the live hold plus one recording interval) of that segment's last
-    row: the hold was active when recording stopped, a radio dropout in descent included;
+    row of any kind, by the host clock that stamps these rows (time since boot within one
+    boot; the telemetry tables, which can carry packet or network clocks, are not read):
+    the hold was active when recording stopped, a radio dropout in descent included;
   - and the stop was at most 30 min ago. In the row's boot (same boot id: a service
     restart) by time since boot, whatever the wall clock does (unset on a Pi without a
     real-time clock, or stepped by NTP or GPS). Without boot ids, by the wall clock if the
@@ -127,8 +139,8 @@ state alone (the HITL column above).
     Otherwise (another boot, or a clock that cannot judge) the age is not judged and it
     seeds after a crash or power loss and after a clean stop or reboot mid-flight alike
     (`SEED_AFTER_CLEAN_STOP`, Rylan 2026-12-26): the FC's post-launch row at the end of
-    the recording is the evidence. A recording that ends with the FC pre-launch seeds
-    nothing.
+    the recording is the evidence. A build without `/proc` (no time since boot, no boot
+    id) never judges the age. A recording that ends with the FC pre-launch seeds nothing.
 
   A seeded hold has no 60 s expiry: automatic aborts, tank overpressure relief and the
   automatic supply closes stay off even with the FC silent until the FC reports a
@@ -138,14 +150,14 @@ state alone (the HITL column above).
   the commands that raise the tank pressure (Start fill, Fill with recording, Fill/dump
   test, Nitrogen test, Turbocharge, and starting or resuming Auto cold flow) are refused:
   "FC post-launch hold from the recording: Reset all boards first"
-  (`overpressure::seeded_hold_refusal`, `overpressure::cold_flow_refusal`). A persistent notification
-  says all of this. No hold is seeded, and a seeded hold does not count, in a station mode
-  without a Flight Computer (test fire, or a current layout without one: checked each
-  second while a hold is seeded, and the hold counts again once the FC is back). Reset all is
-  admitted and completes with the FC absent or still reporting a flight phase
-  (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing, empty or unreadable
-  recording seeds nothing. The read is bounded (1.5 s), read-only (no checkpoint), and
-  done before the safety and telemetry tasks start.
+  (`overpressure::seeded_hold_refusal`, `overpressure::cold_flow_refusal`). A persistent notification says all of this. No hold
+  is seeded, and a seeded hold does not count, in a station mode without a Flight Computer
+  (test fire, or a current layout without one: noted at the mode switch, checked again each
+  second while a hold is seeded, and the hold counts again once the FC is back). Reset all
+  is admitted and completes with the FC absent or still reporting a flight phase
+  (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing ring, or one
+  without FC rows, seeds nothing. The read is bounded (1.5 s), read-only (no checkpoint),
+  and done before the safety and telemetry tasks start.
   Tank overpressure protection follows the same hold for everything it would start: no
   relief, no main-valve window, no adoption of a Valve Board relief, no untrusted-reading
   closes and no relief reassert. Only a main-valve window the station already opened ends

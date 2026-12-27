@@ -26,6 +26,9 @@ pub(super) fn apply_switch(
     station_resets: bool,
     hold: crate::gse::ModeSwitchHold,
 ) {
+    // A seeded FC hold does not count in a layout without the FC: noted with
+    // the new mode's layout at once, not at the next carry tick.
+    state.fc_phase.note_layout(&state.layout_expected_boards());
     // HITL operator interlocks start released, as at start.
     state
         .hitl_button_interlock_enabled

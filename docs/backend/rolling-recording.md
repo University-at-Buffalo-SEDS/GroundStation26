@@ -12,6 +12,7 @@ data/
     settings.json                 ring size, pre/post-roll, auto-capture switches
     rolling/
       segment_<UTC stamp>.db      the rolling ring (oldest deleted first)
+      current-segment             the name of the segment being written
     events/
       pending-captures.json       captures still recording (survives restarts)
       launch/<stamp>_<label>/     recording.db + manifest.json (+ SD attachments)
@@ -48,6 +49,10 @@ On the Pi the `data/` directory is the Docker volume `./data:/app/data`.
   self-contained.
 * A restart resumes the ring: segments are rediscovered from their names
   (`segment_<UTC stamp>.db`), journals are recovered, and a new segment opens.
+* `current-segment` names the segment being written, rewritten (temporary
+  file, flush, rename, folder flush) as each segment opens. The FC
+  post-launch hold seed reads it to find the segment written last without a
+  clock ([../system/mission-phases.md](../system/mission-phases.md)).
 * "Reset" of the live history opens a fresh segment instead of deleting rows.
 
 ## Event captures

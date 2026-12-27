@@ -81,6 +81,18 @@ impl Rolling {
                 if let Err(err) = insert_db_batch_with_retry(&pool, &rows).await {
                     log::error!("failed to write segment start rows: {err}");
                 }
+                // The segment written last, for the FC hold seed at the next
+                // start, by no clock (`recording_store::current_segment`).
+                let (dir, segment) = (self.dir.clone(), PathBuf::from(&path));
+                match tokio::task::spawn_blocking(move || {
+                    recording_store::note_current_segment(&dir, &segment)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => log::warn!("rolling segment pointer not written: {error}"),
+                    Err(error) => log::warn!("rolling segment pointer not written: {error}"),
+                }
                 state.replace_telemetry_db(pool.clone(), path.clone());
                 state.set_recording_status(RecordingStatusMsg::new(
                     RecordingModeWire::Recording,

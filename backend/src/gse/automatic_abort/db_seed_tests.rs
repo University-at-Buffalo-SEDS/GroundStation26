@@ -25,25 +25,53 @@ fn temp(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("fc-seed-{tag}-{:032x}", rand::random::<u128>()))
 }
 
-/// One segment in `root`'s ring, named by `stamp_ms`: FC reports (receipt
-/// ms, value) and telemetry rows at the given times. `unfinished` leaves it
-/// as a crash would: rows still in the write-ahead log, not checkpointed.
+/// One segment in `root`'s ring, named by `stamp_ms`, that the ring pointer
+/// then names (as opening it does): FC reports (receipt ms, value) and alive
+/// rows at the given times. `unfinished` leaves it as a crash would: rows
+/// still in the write-ahead log, not checkpointed.
 async fn segment(
     root: &std::path::Path,
     stamp_ms: i64,
     fc: &[(i64, u8)],
-    telemetry: &[i64],
+    alive: &[i64],
     unfinished: bool,
 ) -> std::path::PathBuf {
-    segment_booted(root, stamp_ms, fc, telemetry, unfinished, None).await
+    segment_booted(root, stamp_ms, fc, alive, unfinished, None).await
 }
 
-/// [`segment`] with each FC row stamped with this time since boot (ms) and
-/// boot id.
+/// [`segment`] with each row stamped with this time since boot (ms) and boot
+/// id.
 async fn segment_booted(
     root: &std::path::Path,
     stamp_ms: i64,
     fc: &[(i64, u8)],
+    alive: &[i64],
+    unfinished: bool,
+    boot: Option<(i64, &str)>,
+) -> std::path::PathBuf {
+    let mut rows: Vec<Row> = fc
+        .iter()
+        .map(|(at, value)| (*at, *value, crate::fc_phase::RowKind::Live))
+        .collect();
+    rows.extend(
+        alive
+            .iter()
+            .map(|at| (*at, 0, crate::fc_phase::RowKind::Alive)),
+    );
+    // Written in time order, as the station writes them.
+    rows.sort_by_key(|row| row.0);
+    segment_rows(root, stamp_ms, &rows, &[], unfinished, boot).await
+}
+
+/// One `fc_phase_report` row: receipt ms, value, kind.
+type Row = (i64, u8, crate::fc_phase::RowKind);
+
+/// [`segment`] with rows of any kind, in this order, and telemetry rows at
+/// the given (packet or network clock) times.
+async fn segment_rows(
+    root: &std::path::Path,
+    stamp_ms: i64,
+    rows: &[Row],
     telemetry: &[i64],
     unfinished: bool,
     boot: Option<(i64, &str)>,
@@ -56,23 +84,24 @@ async fn segment_booted(
     let (pool, _) = crate::telemetry_db::open_telemetry_db(&work.join(&name))
         .await
         .unwrap();
-    if !fc.is_empty() {
+    if !rows.is_empty() {
         sqlx::query(crate::telemetry_db::FC_PHASE_REPORT_SCHEMA)
             .execute(&pool)
             .await
             .unwrap();
     }
-    for (at, value) in fc {
+    for (at, value, kind) in rows {
         sqlx::query(
-            "INSERT INTO fc_phase_report (timestamp_ms, f_state, mono_ms, boot_id) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO fc_phase_report (timestamp_ms, f_state, mono_ms, boot_id, kind) VALUES (?1, ?2, ?3, ?4, ?5)",
         )
         .bind(at)
         .bind(*value as i64)
         .bind(boot.map(|(mono, _)| mono))
         .bind(boot.map(|(_, id)| id))
+        .bind(*kind as i64)
         .execute(&pool)
-            .await
-            .unwrap();
+        .await
+        .unwrap();
     }
     for at in telemetry {
         sqlx::query(
@@ -100,6 +129,7 @@ async fn segment_booted(
         std::fs::copy(work.join(&name), &target).unwrap();
     }
     let _ = std::fs::remove_dir_all(work);
+    crate::recording_store::note_current_segment(&ring, &target).unwrap();
     target
 }
 
@@ -330,47 +360,304 @@ async fn rows_only_in_the_write_ahead_log_are_read_and_the_log_is_kept() {
     let _ = std::fs::remove_file(path);
 }
 
-/// The segment written last is chosen by modification time, not by the
-/// clock in its name (a clock that stepped back names a newer segment older).
+/// The segment written last is the one the ring pointer names, whatever the
+/// clock in the names or the file times say: a Pi without a real-time clock
+/// (fake-hwclock behind, or 1970) writes today's segment with an older name
+/// and older file times than yesterday's.
 #[tokio::test]
-async fn the_segment_written_last_wins_over_a_later_name() {
+async fn the_ring_pointer_picks_the_segment_not_the_clock() {
+    crate::mode_suite!(Normal, Testing);
+    let now = NOW_MS as i64;
+    let set = |path: &std::path::Path, ago_s: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(ago_s))
+            .unwrap();
+    };
+    // Yesterday ended in Recovery; today's restart (behind) ended Idle, and
+    // the other way round.
+    for (today, yesterday, expected) in [
+        (
+            FlightState::Idle,
+            FlightState::Recovery,
+            Seed::NotPostLaunch,
+        ),
+        (
+            FlightState::Coast,
+            FlightState::Idle,
+            Seed::Seeded {
+                phase: FlightState::Coast,
+                age_ms: None,
+            },
+        ),
+    ] {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("order");
+        let older = segment(
+            &root,
+            now - DAY_MS as i64,
+            &[(now - DAY_MS as i64 + MIN, yesterday as u8)],
+            &[],
+            false,
+        )
+        .await;
+        let newer = segment(
+            &root,
+            now - 3 * DAY_MS as i64,
+            &[(now - 3 * DAY_MS as i64 + MIN, today as u8)],
+            &[],
+            false,
+        )
+        .await;
+        set(&older, 60);
+        set(&newer, 86_400);
+        assert_eq!(seed(&state, &root, RESTARTED).await, expected, "{today:?}");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// No ring pointer while segments hold FC rows: the segment written last is
+/// unknown, so the station holds fail-closed and says so. Without FC rows
+/// anywhere (a ring from before FC rows were recorded) nothing is held.
+#[tokio::test]
+async fn no_ring_pointer_holds_fail_closed_only_with_fc_rows() {
+    crate::mode_suite!(Normal, Testing);
+    let now = NOW_MS as i64;
+    for (rows, holds) in [(true, true), (false, false)] {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("nopointer");
+        let fc: &[(i64, u8)] = if rows {
+            &[(now - 2 * MIN, FlightState::Idle as u8)]
+        } else {
+            &[]
+        };
+        segment(&root, now - 40 * MIN, fc, &[], false).await;
+        std::fs::remove_file(
+            crate::recording_store::rolling_dir(&root)
+                .join(crate::recording_store::CURRENT_SEGMENT_FILE),
+        )
+        .unwrap();
+        let seeded = seed(&state, &root, RESTARTED).await;
+        assert_eq!(matches!(seeded, Seed::Unsure(_)), holds, "{seeded:?}");
+        assert_eq!(held(&state), holds);
+        assert_eq!(
+            state.notifications_snapshot().iter().any(|n| n
+                .message
+                .contains("could not tell whether the Flight Computer")),
+            holds
+        );
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The segment written last is corrupt: held fail-closed, never judged by an
+/// older readable segment (which ended Idle here).
+#[tokio::test]
+async fn a_corrupt_last_segment_holds_and_older_data_is_not_judged() {
     crate::mode_suite!(Normal, Testing);
     let (state, _router, _seen, path) = fixture().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
     let now = NOW_MS as i64;
-    let root = temp("order");
-    let later_name = segment(
+    let root = temp("corrupt");
+    segment(
         &root,
-        now - 10 * MIN,
-        &[(now - 9 * MIN, FlightState::Idle as u8)],
+        now - 40 * MIN,
+        &[(now - 39 * MIN, FlightState::Idle as u8)],
         &[],
         false,
     )
     .await;
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
-    std::fs::File::options()
-        .write(true)
-        .open(&later_name)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    segment(
-        &root,
-        now - 300 * MIN,
-        &[(now - 299 * MIN, FlightState::Coast as u8)],
+    let ring = crate::recording_store::rolling_dir(&root);
+    let bad = ring.join(format!(
+        "segment_{}.db",
+        crate::recording_store::stamp(now - MIN)
+    ));
+    std::fs::write(&bad, b"not a database at all, just bytes").unwrap();
+    crate::recording_store::note_current_segment(&ring, &bad).unwrap();
+    let seeded = seed(&state, &root, RESTARTED).await;
+    assert!(matches!(seeded, Seed::Unsure(_)), "{seeded:?}");
+    assert!(held(&state));
+    // The fail-closed hold is carried forward, and seeds the same way again.
+    let carried = state
+        .fc_phase
+        .carry_write(crate::gse::automatic_generation(&state));
+    assert!(matches!(
+        carried,
+        Some(crate::telemetry_db::DbWrite::FcPhase { f_state, kind, .. })
+            if f_state == crate::fc_phase::UNSURE_PHASE as i64
+                && kind == crate::fc_phase::RowKind::Carried as i64
+    ));
+    let (again, _router2, _seen2, path2) = fixture().await;
+    again.set_preexisting_flight_state_for_test(FlightState::Idle);
+    let next = temp("corrupt-next");
+    segment_rows(
+        &next,
+        now,
+        &[(
+            now,
+            crate::fc_phase::UNSURE_PHASE,
+            crate::fc_phase::RowKind::Carried,
+        )],
         &[],
-        true,
+        false,
+        None,
     )
     .await;
-    let seeded = seed(&state, &root, RESTARTED).await;
-    assert_eq!(
-        seeded,
-        Seed::Seeded {
-            phase: FlightState::Coast,
-            age_ms: None
-        }
-    );
+    assert!(matches!(
+        seed(&again, &next, RESTARTED).await,
+        Seed::Unsure(_)
+    ));
     let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(next);
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path2);
+}
+
+/// Reset all or a Launch unlock writes an ended marker: a restart seeds
+/// nothing, even if the FC still reported a flight phase after it, until the
+/// FC reports a pre-launch phase (a new flight).
+#[tokio::test]
+async fn an_ended_marker_stops_a_restart_seeding_again() {
+    crate::mode_suite!(Normal, Testing);
+    use crate::fc_phase::RowKind as K;
+    let now = NOW_MS as i64;
+    let in_flight = FlightState::InFlight as u8;
+    let cases: [(&[Row], bool); 3] = [
+        (
+            &[
+                (now - 30_000, in_flight, K::Carried),
+                (now - 20_000, 0, K::Ended),
+            ],
+            false,
+        ),
+        (
+            &[
+                (now - 30_000, in_flight, K::Live),
+                (now - 20_000, 0, K::Ended),
+                (now - 10_000, in_flight, K::Live),
+            ],
+            false,
+        ),
+        (
+            &[
+                (now - 40_000, 0, K::Ended),
+                (now - 30_000, FlightState::Idle as u8, K::Live),
+                (now - 10_000, FlightState::Launch as u8, K::Live),
+            ],
+            true,
+        ),
+    ];
+    for (rows, seeds) in cases {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("ended");
+        segment_rows(&root, now - 40 * MIN, rows, &[], false, None).await;
+        let seeded = seed(&state, &root, RESTARTED).await;
+        assert_eq!(
+            matches!(seeded, Seed::Seeded { .. }),
+            seeds,
+            "{rows:?}: {seeded:?}"
+        );
+        if !seeds {
+            assert_eq!(seeded, Seed::Released);
+        }
+        assert_eq!(held(&state), seeds);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Reset all (a new automatic generation) and a Launch unlock queue the ended
+/// marker once this run has written FC rows; a new segment restates it.
+#[tokio::test]
+async fn reset_all_writes_the_ended_marker() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    assert!(state.fc_phase.ended_write().is_none(), "no FC row yet");
+    let generation = crate::gse::automatic_generation(&state);
+    state.fc_phase.seed_hold_for_test(generation);
+    assert!(state.fc_phase.carry_write(generation).is_some());
+    let kind = |w: Option<crate::telemetry_db::DbWrite>| match w {
+        Some(crate::telemetry_db::DbWrite::FcPhase { kind, .. }) => Some(kind),
+        _ => None,
+    };
+    assert_eq!(
+        kind(state.fc_phase.ended_write()),
+        Some(crate::fc_phase::RowKind::Ended as i64)
+    );
+    state
+        .automatic_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    assert_eq!(
+        kind(state.fc_phase.segment_start_write(generation + 1)),
+        Some(crate::fc_phase::RowKind::Ended as i64),
+        "a new segment says the hold was ended"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+/// The end of the recording is judged by the host clock of the FC and alive
+/// rows only: telemetry rows stamped by a network or packet clock far ahead
+/// do not make the FC row look stale, and alive rows 70 s after it do.
+#[tokio::test]
+async fn the_end_is_judged_by_the_host_clock_rows_only() {
+    crate::mode_suite!(Normal, Testing);
+    use crate::fc_phase::RowKind as K;
+    let now = NOW_MS as i64;
+    let descent = FlightState::Descent as u8;
+    for (rows, telemetry, seeds) in [
+        (
+            vec![(now - 2 * MIN, descent, K::Live)],
+            vec![now + DAY_MS as i64],
+            true,
+        ),
+        (
+            vec![
+                (now - 2 * MIN, descent, K::Live),
+                (now - 2 * MIN + 70_000, 0, K::Alive),
+            ],
+            vec![],
+            false,
+        ),
+    ] {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("clock-rows");
+        segment_rows(&root, now - 40 * MIN, &rows, &telemetry, false, None).await;
+        let seeded = seed(&state, &root, RESTARTED).await;
+        assert_eq!(matches!(seeded, Seed::Seeded { .. }), seeds, "{seeded:?}");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A new segment restates the FC's phase whenever a hold lasts, even when
+/// its last report is older than 5 s (a radio dropout in descent).
+#[tokio::test]
+async fn a_new_segment_restates_the_phase_while_a_live_hold_lasts() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    fc_reports(&state, FlightState::Descent as u8);
+    let generation = crate::gse::automatic_generation(&state);
+    let _ = state.fc_phase.live_report_write(FlightState::Descent as u8);
+    state
+        .fc_phase
+        .age_records_for_test(std::time::Duration::from_secs(30));
+    assert!(state.fc_phase.post_launch_hold(generation));
+    assert!(matches!(
+        state.fc_phase.segment_start_write(generation),
+        Some(crate::telemetry_db::DbWrite::FcPhase { f_state, kind, .. })
+            if f_state == FlightState::Descent as i64
+                && kind == crate::fc_phase::RowKind::Restated as i64
+    ));
     let _ = std::fs::remove_file(path);
 }
 
@@ -439,10 +726,10 @@ async fn a_seeded_hold_ends_with_a_launch_lock_release() {
     let _ = std::fs::remove_file(journal);
 }
 
-/// No ring, an empty segment, or a file that is not a database: nothing is
-/// seeded and nothing panics.
+/// No ring or an empty segment: nothing is seeded. A file that is not a
+/// database, with no pointer: held fail-closed. Nothing panics.
 #[tokio::test]
-async fn an_empty_or_unreadable_recording_seeds_nothing() {
+async fn an_empty_recording_seeds_nothing_and_an_unreadable_one_holds() {
     crate::mode_suite!(Normal, Testing);
     let (state, _router, _seen, path) = fixture().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
@@ -463,11 +750,12 @@ async fn an_empty_or_unreadable_recording_seeds_nothing() {
         b"not a database at all, just bytes",
     )
     .unwrap();
+    // No pointer, and a file that cannot be read: held fail-closed.
     assert!(matches!(
         seed(&state, &garbage, RESTARTED).await,
-        Seed::Unreadable(_)
+        Seed::Unsure(_)
     ));
-    assert!(free(&state));
+    assert!(held(&state));
     let _ = std::fs::remove_dir_all(empty);
     let _ = std::fs::remove_dir_all(garbage);
     let _ = std::fs::remove_file(path);

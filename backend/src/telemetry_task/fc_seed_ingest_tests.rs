@@ -86,6 +86,8 @@ async fn an_fc_report_ingested_and_recorded_seeds_the_next_start() {
                 std::fs::copy(&from, format!("{}{suffix}", ring.join(&name).display())).unwrap();
             }
         }
+        // The ring pointer names it, as it did on the station.
+        crate::recording_store::note_current_segment(&ring, &ring.join(&name)).unwrap();
         // A clean stop finalizes the live one.
         drop(owner);
         assert!(
@@ -211,6 +213,8 @@ fn crash_image(db: &str) -> std::path::PathBuf {
             std::fs::copy(&from, format!("{}{suffix}", ring.join(&name).display())).unwrap();
         }
     }
+    // The ring pointer names it, as it did on the station.
+    crate::recording_store::note_current_segment(&ring, &ring.join(&name)).unwrap();
     crashed
 }
 
@@ -240,7 +244,7 @@ async fn an_fc_report_feeds_the_hold_and_the_recording_with_a_board_missing() {
 }
 
 /// A rotation starts the new segment with the FC's phase at once (restated,
-/// not 5 s later).
+/// not 5 s later), and the ring pointer names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_segment_starts_with_the_fc_phase() {
     let root = temp("rotate");
@@ -267,6 +271,13 @@ async fn a_new_segment_starts_with_the_fc_phase() {
         "the restated FC row",
     )
     .await;
+    assert_eq!(
+        crate::recording_store::current_segment(&crate::recording_store::rolling_dir(&root))
+            .and_then(|path| path.file_name().map(|name| name.to_owned())),
+        std::path::Path::new(&second)
+            .file_name()
+            .map(|name| name.to_owned())
+    );
     drop(owner);
     let _ = std::fs::remove_dir_all(root);
 }
