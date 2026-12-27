@@ -119,6 +119,9 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
                 let recovery =
                     crate::board_recovery::coordinator::recovery_activity(state).flatten();
                 state.abort_resend.arm(claim.epoch(), wire, recovery, mark);
+                if state.manual_abort_intent.is_automatic(claim.epoch()) {
+                    state.abort_resend.mark_automatic(claim.epoch());
+                }
                 state
                     .abort_resend
                     .note_press_packet(claim.epoch(), router, sent);
@@ -127,10 +130,13 @@ fn publish(state: &Arc<AppState>, router: &Arc<Router>, claim: &mut Claim) -> Op
     )
     .ok()??;
     // An operator Abort's own Aborted FLIGHT_STATE write (PB's only path to
-    // it) is never completed when PILOT opens: only automatic writes are.
-    state
-        .abort_resend
-        .keep_flight_state(crate::manual_abort_resend::own_aborted_flight_state(router));
+    // it) is never completed when PILOT opens: only automatic writes are
+    // (a station-generated Stop's among them).
+    if !state.manual_abort_intent.is_automatic(claim.epoch()) {
+        state
+            .abort_resend
+            .keep_flight_state(crate::manual_abort_resend::own_aborted_flight_state(router));
+    }
     Some(Unrecorded {
         published,
         epoch: claim.epoch(),

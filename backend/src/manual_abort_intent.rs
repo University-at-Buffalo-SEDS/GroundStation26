@@ -25,6 +25,9 @@ struct Pending {
     recording: usize,
     wire: Option<WirePolicy>,
     attempted_known_highwater: crate::network_stamp::Stamp,
+    /// The epoch of the last station-generated Abort (`request_automatic`),
+    /// if no newer request came after it.
+    automatic_epoch: Option<u64>,
 }
 #[derive(Default)]
 pub(crate) struct ManualAbortIntent {
@@ -36,6 +39,17 @@ impl ManualAbortIntent {
     /// retain Stop; a supervisor must refuse reset when epoch == u64::MAX.
     pub(crate) fn request(&self) -> u64 {
         self.request_with_wire(None)
+    }
+    /// A Stop the station raises itself (the Launch only partly delivered):
+    /// sent exactly as `request`, but not an operator press, so once PILOT
+    /// is open it gets no further copy (crate::manual_abort_resend). A newer
+    /// request of any kind supersedes the tag.
+    pub(crate) fn request_automatic(&self) -> u64 {
+        self.request_tagged(None, true)
+    }
+    /// Whether `epoch` is a station-generated Stop (`request_automatic`).
+    pub(crate) fn is_automatic(&self, epoch: u64) -> bool {
+        self.state.lock().unwrap().automatic_epoch == Some(epoch)
     }
     /// Test-only: request Stop on another thread while the caller keeps some
     /// contender parked (a held SDK clock or Core). A Stop that waited behind
@@ -58,6 +72,10 @@ impl ManualAbortIntent {
         self.request_with_wire(Some(WirePolicy::Untimed))
     }
     fn request_with_wire(&self, wire: Option<WirePolicy>) -> u64 {
+        self.request_tagged(wire, false)
+    }
+    /// Tagged under the same lock as the epoch, before the publisher wakes.
+    fn request_tagged(&self, wire: Option<WirePolicy>, automatic: bool) -> u64 {
         // A radio test that rejects the direct AV-bay link decides first how
         // this Abort leaves (lifted now when silent; radio_reject_test).
         crate::radio_reject_test::note_operator_abort();
@@ -69,6 +87,7 @@ impl ManualAbortIntent {
             state.epoch = state.epoch.saturating_add(1);
             state.pending = true;
             state.wire = wire;
+            state.automatic_epoch = automatic.then_some(state.epoch);
             state.renewed_during_claim |= state.publishing.is_some();
             state.epoch
         };

@@ -632,6 +632,14 @@ async fn sdk_admission_failure_reports_actual_partial_ownership_without_retry_or
                     .contains("Launch only partly delivered (1/2): aborted so every board agrees"),
                 "{message}"
             );
+            // Rylan msg472: the station's own Stop, tagged so it gets no
+            // further copy once PILOT is open.
+            assert!(
+                state
+                    .manual_abort_intent
+                    .is_automatic(state.manual_abort_intent.epoch()),
+                "the partial-delivery Abort is station-generated"
+            );
             assert!(
                 router.has_pending_reliable_tx_type(crate::telemetry_schema::data_type(
                     "FLIGHT_COMMAND"

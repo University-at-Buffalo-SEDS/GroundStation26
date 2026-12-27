@@ -3,7 +3,7 @@
 use super::*;
 
 /// What `ground_board_run` saw.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct GbRun {
     /// ABORTs (distinct packet ids) GB got after it came back.
     pub(super) after: usize,
@@ -58,6 +58,8 @@ pub(super) struct GbCase {
     pub(super) away: Vec<(u64, u64)>,
     /// Frames to GB lost (from, to) after the press; GB still heard.
     pub(super) deaf: Option<(u64, u64)>,
+    /// The press is a station-generated Stop (`mark_automatic`).
+    pub(super) automatic: bool,
 }
 
 pub(super) fn gb_case(case: GbCase) -> GbRun {
@@ -71,6 +73,7 @@ pub(super) fn gb_case(case: GbCase) -> GbRun {
         link_presence,
         away,
         deaf,
+        automatic,
     } = case;
     let _serial = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
@@ -232,6 +235,9 @@ pub(super) fn gb_case(case: GbCase) -> GbRun {
     };
     let press_sent = sent(press);
     arm_now(&resender, mark);
+    if automatic {
+        resender.mark_automatic(1);
+    }
     resender.note_press_packet(1, &gs, &press_sent);
     let mut second = second;
     let mut most = 0;

@@ -166,6 +166,11 @@ FLIGHT_STATE, also when RF and FC already have the ABORT. Once PILOT is
 open every other Aborted FLIGHT_STATE re-send stays dropped; this operator
 follow-up is the one exception.
 
+The station's own "Launch only partly delivered" Abort goes through the
+same dispatch but is tagged automatic (Rylan, msg472): before PILOT it is
+sent and repeated exactly as an operator press; once PILOT is open it gets
+no further copy and no FLIGHT_STATE exemption.
+
 The press is bounded: a board owed its copy that no ABORT is addressed to
 for 30 s of continuous known presence (it lists no ABORT endpoint) is given
 up, and so is a board every further send to which went nowhere (three

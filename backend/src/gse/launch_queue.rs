@@ -372,7 +372,7 @@ pub(crate) fn queue_prepared_launch_packets_counted(
             "Launch only partly delivered ({accepted}/{total}): aborted so every board agrees"
         );
         if state.manual_abort_intent.epoch() == ticket.manual_epoch {
-            state.manual_abort_intent.request();
+            state.manual_abort_intent.request_automatic();
         }
         log::error!("{reason} (the rest was refused: {cause})");
         return Err(LaunchQueueError {

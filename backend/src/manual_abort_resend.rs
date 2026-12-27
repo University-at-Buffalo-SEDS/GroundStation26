@@ -40,7 +40,9 @@
 //! addressed to for 30 s of continuous known presence, or every send to
 //! which went nowhere, is given up; time away, a busy presence read and an
 //! RRLS (no local presence) never count, and a board heard again after
-//! being away starts fresh.
+//! being away starts fresh. The station's own "Launch only partly
+//! delivered" Abort is tagged automatic (`mark_automatic`, Rylan msg472):
+//! repeated as a press before PILOT, nothing after it.
 //!
 //! Once PILOT is open (crate::abort_after_pilot) nothing above repeats: an
 //! earlier press stops its repeats and keeps only that one further send per
@@ -269,6 +271,10 @@ struct Armed {
     /// When PB's Aborted FLIGHT_STATE copy was last refused (retried at
     /// most once a second).
     pb_refused_ms: Option<u64>,
+    /// A station-generated Stop (the Launch only partly delivered), not an
+    /// operator press: repeated as one before PILOT, dropped when PILOT
+    /// opens (no further copy, no FLIGHT_STATE exemption).
+    automatic: bool,
 }
 
 /// AB, VB, GW and DAQ in `board_abort::BOARDS` order.
@@ -564,6 +570,7 @@ impl AbortResend {
             ran_out: 0,
             redelivered: 0,
             pb_refused_ms: None,
+            automatic: false,
         });
     }
     /// A recovery is being prepared: stop re-sending at once, before the
@@ -607,11 +614,31 @@ impl AbortResend {
                 );
             }
         };
-        if let Some(press) = self.suspended.lock().unwrap().as_mut() {
-            to_post_pilot(press);
+        // A station-generated Stop gets nothing after PILOT: dropped.
+        for slot in [&self.suspended, &self.armed] {
+            let mut slot = slot.lock().unwrap();
+            if slot.as_ref().is_some_and(|press| press.automatic) {
+                log::warn!("station Abort repeats stopped: PILOT is open, no further copy");
+                *slot = None;
+            }
+            if let Some(press) = slot.as_mut() {
+                to_post_pilot(press);
+            }
         }
-        if let Some(press) = self.armed.lock().unwrap().as_mut() {
-            to_post_pilot(press);
+    }
+    /// The Abort `epoch` was raised by the station itself (the Launch only
+    /// partly delivered, Rylan msg472): before PILOT it is repeated as an
+    /// operator press is; once PILOT is open it gets nothing more.
+    pub(crate) fn mark_automatic(&self, epoch: u64) {
+        let mut guard = self.armed.lock().unwrap();
+        if let Some(armed) = guard.as_mut()
+            && armed.epoch == epoch
+        {
+            armed.automatic = true;
+            if armed.post_pilot {
+                log::info!("station Abort sent: PILOT is open, so it gets no further copy");
+                *guard = None;
+            }
         }
     }
     /// Keep `id` (the Aborted FLIGHT_STATE write of an operator press) from

@@ -316,3 +316,60 @@ fn pb_gets_its_copy_only_from_a_flight_state_actually_sent() {
     }
     assert_eq!(ids.len(), 2, "PB's one copy once there is one to send");
 }
+
+/// Rylan msg472 (row 842): the station's own "Launch only partly delivered"
+/// Abort is tagged automatic. Before PILOT it is delivered and repeated
+/// exactly as an operator press; once PILOT is open it gets no further copy,
+/// while an operator press still reaches each board once. GB away at the
+/// press, back at +10 s.
+#[test]
+fn a_station_abort_gets_no_further_copy_after_pilot() {
+    let case = |pilot, automatic| GbCase {
+        silent_before_ms: 28_500,
+        back_ms: 10_000,
+        pilot_due_ms: pilot,
+        automatic,
+        ..GbCase::default()
+    };
+    assert_eq!(
+        gb_case(case(None, true)),
+        gb_case(case(None, false)),
+        "before PILOT: unchanged"
+    );
+    let operator = gb_case(case(Some(0), false));
+    assert_eq!(
+        operator.after, 1,
+        "an operator press reaches GB once: {operator:?}"
+    );
+    let station = gb_case(case(Some(0), true));
+    assert_eq!(station.after, 0, "no further copy: {station:?}");
+    assert_eq!(station.most, 0, "{station:?}");
+    assert!(!station.armed, "{station:?}");
+}
+
+/// Rylan msg472: a station-generated Stop armed or paused when PILOT opens
+/// is dropped (no post-PILOT press); an operator press is kept.
+#[test]
+fn pilot_drops_a_station_abort_and_keeps_an_operator_press() {
+    for paused in [false, true] {
+        for automatic in [false, true] {
+            let resender = AbortResend::default();
+            arm_now(&resender, routed_mark());
+            if automatic {
+                resender.mark_automatic(1);
+            }
+            if paused {
+                resender.disarm("recovery prepared");
+            }
+            resender.end_after_pilot();
+            if paused {
+                resender.resume();
+            }
+            assert_eq!(
+                resender.active_resends().is_some(),
+                !automatic,
+                "paused {paused} automatic {automatic}"
+            );
+        }
+    }
+}
