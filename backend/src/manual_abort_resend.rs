@@ -279,54 +279,11 @@ struct Armed {
     automatic: bool,
 }
 
-/// What became of PB's Aborted FLIGHT_STATE copy.
-#[derive(Debug, PartialEq, Eq)]
-enum PbSend {
-    Sent,
-    /// A FLIGHT_STATE row is pending (queued after this pass looked): tried
-    /// again, at most once a second, once it clears.
-    Retry,
-    /// The send was refused: tried again at most once a second, for at most
-    /// `PB_REFUSED_GIVE_UP_MS`.
-    Refused(String),
-    /// No Aborted value of the station's to send.
-    Nothing,
-}
-
-/// PB's Aborted FLIGHT_STATE copy refused this long since the first refusal
-/// is given up: the same bound as a board no ABORT is addressed to. About
-/// 30 tries at once a second outlast a briefly busy SDK core or a full
-/// queue; a refusal that lasts this long is not transient, and the press
-/// must end.
-const PB_REFUSED_GIVE_UP_MS: u64 = 30_000;
-
+#[path = "manual_abort_resend_pb.rs"]
+mod pb;
 #[cfg(test)]
-thread_local! {
-    /// Tests: refuse PB's FLIGHT_STATE send as the SDK would.
-    pub(crate) static PB_REFUSE_FOR_TEST: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
-/// `result` of `resend_operator_aborted_flight_state`: its Ok(false) also
-/// means a FLIGHT_STATE row is pending, read again here.
-fn pb_send_outcome(router: &Router, result: anyhow::Result<bool>) -> PbSend {
-    match result {
-        Ok(true) => PbSend::Sent,
-        Ok(false) => {
-            let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
-            if router
-                .export_reliable_pending_stats()
-                .iter()
-                .any(|row| row.data_type == ty)
-            {
-                PbSend::Retry
-            } else {
-                PbSend::Nothing
-            }
-        }
-        Err(error) => PbSend::Refused(error.to_string()),
-    }
-}
+use pb::{PB_REFUSE_FOR_TEST, pb_send_outcome};
+use pb::{PbSend, send_pb_copy};
 
 /// AB, VB, GW and DAQ in `board_abort::BOARDS` order.
 const GROUND_MASK: u8 = 0b111_1000;
@@ -1149,16 +1106,7 @@ impl AbortResend {
                 seen.owed & mask & PB_MASK & !armed.acked & !armed.extra_sent & !armed.given_up,
             );
             if armed.flight_state_owed || pb != 0 {
-                #[cfg(test)]
-                let refuse = PB_REFUSE_FOR_TEST.with(|refuse| refuse.get());
-                #[cfg(not(test))]
-                let refuse = false;
-                let result = if refuse {
-                    Err(anyhow::anyhow!("refused (test)"))
-                } else {
-                    crate::network_variables::resend_operator_aborted_flight_state(router)
-                };
-                match pb_send_outcome(router, result) {
+                match send_pb_copy(router) {
                     PbSend::Sent => {
                         armed.pb_refused_since = None;
                         armed.flight_state_owed = false;
@@ -1181,22 +1129,7 @@ impl AbortResend {
                         }
                     }
                     PbSend::Retry => armed.pb_refused_ms = Some(seen.now_ms),
-                    PbSend::Refused(error) => {
-                        armed.pb_refused_ms = Some(seen.now_ms);
-                        let since = *armed.pb_refused_since.get_or_insert_with(|| {
-                            log::warn!("Aborted FLIGHT_STATE send refused: {error}; retrying");
-                            seen.now_ms
-                        });
-                        if seen.now_ms.saturating_sub(since) >= PB_REFUSED_GIVE_UP_MS {
-                            armed.flight_state_owed = false;
-                            armed.given_up |= pb;
-                            log::error!(
-                                "Aborted FLIGHT_STATE refused for 30 s ({error}): PB's copy given up"
-                            );
-                        } else {
-                            log::debug!("Aborted FLIGHT_STATE send refused again: {error}");
-                        }
-                    }
+                    PbSend::Refused(error) => pb::refused(armed, pb, seen.now_ms, &error),
                 }
             }
         }
