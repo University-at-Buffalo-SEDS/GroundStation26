@@ -8,6 +8,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 struct Moderated {
     _root: crate::recording_export::tests::TestDirectory,
     app: Arc<AppState>,
+    /// The station's database queue: audit rows arrive here.
+    queue: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<crate::telemetry_db::DbQueueItem>>,
     address: std::net::SocketAddr,
     state: Arc<VoiceState>,
 }
@@ -22,7 +24,9 @@ async fn moderated(bots: usize, max_participants: usize) -> Moderated {
 async fn moderated_with(bots: usize, max_participants: usize, admins: usize) -> Moderated {
     use crate::recording_export::tests::{TestDirectory, export_state};
     let root = TestDirectory::new();
-    let app = export_state(&root.0, true).await;
+    let mut app = export_state(&root.0, true).await;
+    let (queue_tx, queue) = tokio::sync::mpsc::channel(4);
+    Arc::get_mut(&mut app).unwrap().db_queue_tx = queue_tx;
     let users: Vec<_> = (0..bots)
         .map(|i| {
             serde_json::json!({"username":format!("bot{i}"),
@@ -46,8 +50,41 @@ async fn moderated_with(bots: usize, max_participants: usize, admins: usize) -> 
     Moderated {
         _root: root,
         app,
+        queue: tokio::sync::Mutex::new(queue),
         address,
         state,
+    }
+}
+
+impl Moderated {
+    /// The next audit row (station message) within two seconds.
+    async fn audit_row(&self) -> Option<String> {
+        let mut queue = self.queue.lock().await;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), queue.recv()).await {
+                Ok(Some(crate::telemetry_db::DbQueueItem::Write(
+                    crate::telemetry_db::DbWrite::Message { message, .. },
+                ))) => return Some(message),
+                Ok(Some(_)) => {}
+                _ => return None,
+            }
+        }
+    }
+    /// Rewrites the accounts file with these administrators.
+    fn set_admins(&self, bots: usize, admins: &[usize]) {
+        let users: Vec<_> = (0..bots)
+            .map(|i| {
+                serde_json::json!({"username":format!("bot{i}"),
+                    "roles": if admins.contains(&i) { vec!["admin"] } else { vec![] },
+                    "password":{"salt_b64":"","hash_b64":""},
+                    "permissions":{"view_data":true,"voice_transmit":true}})
+            })
+            .collect();
+        std::fs::write(
+            self.app.auth.path(),
+            serde_json::json!({ "users": users }).to_string(),
+        )
+        .unwrap();
     }
 }
 
@@ -147,7 +184,9 @@ async fn closes_within(ws: &mut Ws, window: Duration) -> bool {
 
 #[test]
 fn the_default_voice_call_holds_at_least_twenty_four() {
-    assert!(floor::Limits::default().max_participants >= 24);
+    // Rylan, 2026-12: the default cap stays 32.
+    assert_eq!(floor::DEFAULT_MAX_PARTICIPANTS, 32);
+    assert_eq!(floor::Limits::default().max_participants, 32);
     assert!(floor::MAX_PARTICIPANTS_RANGE.0 <= 24 && 24 <= floor::MAX_PARTICIPANTS_RANGE.1);
 }
 
@@ -594,4 +633,243 @@ async fn a_disable_that_ends_while_the_station_is_down_does_not_come_back() {
     .await
     .unwrap();
     assert_eq!(row, (true, None));
+}
+
+#[tokio::test]
+async fn an_account_named_in_any_case_is_the_same_account_and_an_unknown_one_is_refused() {
+    let m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"mute","user":"BOT1"})).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        m.audit_row().await.as_deref(),
+        Some("Voice moderation: bot0 muted bot1 in voice chat")
+    );
+    // bot1 joins: muted, whatever case the administrator typed.
+    let (mut bob, _) = joined(&m, 1).await;
+    assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
+    // Listed with the accounts file's spelling.
+    let list = m.state.moderation.lock().unwrap().restricted_list();
+    assert_eq!(list[0]["user"], "bot1");
+    // Undone by another spelling too.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"unmute","user":"Bot1"})).await,
+        reqwest::StatusCode::OK
+    );
+    assert!(!m.state.moderation.lock().unwrap().flags("bot1").muted);
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"mute","user":"nobody"})).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn an_administrators_watch_is_an_administrator_and_moderation_fails_closed() {
+    let m = moderated_with(3, 32, 2).await;
+    let watch = watch_of(&m, "bot1-token").await;
+    let (mut admin, _) = joined(&m, 0).await;
+    let (mut wrist, joined_watch) = auth(&m, &watch, serde_json::json!({"codec":"opus"})).await;
+    let watch_id = joined_watch["id"].as_u64().unwrap();
+    // The watch of administrator bot1 is marked so in the roster and refused.
+    let row = loop {
+        let roster = first_of(&mut admin, &["roster"]).await;
+        if let Some(row) = roster["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == watch_id)
+        {
+            break row.clone();
+        }
+    };
+    assert_eq!(row["admin"], true);
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"kick","peer":watch_id})).await,
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert!(!closes_within(&mut wrist, Duration::from_millis(300)).await);
+    // The accounts file cannot be read: no moderation at all, not even of
+    // a non-administrator (fail closed).
+    let (_c, carl_id) = joined(&m, 2).await;
+    std::fs::write(m.app.auth.path(), "{not json").unwrap();
+    for request in [
+        moderation::Request {
+            action: moderation::Action::Mute,
+            peer: Some(carl_id),
+            user: None,
+            minutes: None,
+        },
+        moderation::Request {
+            action: moderation::Action::Mute,
+            peer: None,
+            user: Some("bot2".into()),
+            minutes: None,
+        },
+    ] {
+        let refused = moderation::apply(&m.state, "bot0", request, std::time::Instant::now())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.0, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+#[tokio::test]
+async fn a_promoted_account_loses_its_mute_and_a_kick_fence_at_once() {
+    let m = moderated(3, 32).await;
+    let watch = watch_of(&m, "bot1-token").await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (mut bob, bob_id) = joined(&m, 1).await;
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"mute","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    loop {
+        if first_of(&mut bob, &["moderation"]).await["muted"] == true {
+            break;
+        }
+    }
+    // Promoted while in the call: unmuted within the 1 s tick.
+    m.set_admins(3, &[0, 1]);
+    loop {
+        if first_of(&mut bob, &["moderation"]).await["muted"] == false {
+            break;
+        }
+    }
+    // Demoted again: the account's mute applies again.
+    m.set_admins(3, &[0]);
+    loop {
+        if first_of(&mut bob, &["moderation"]).await["muted"] == true {
+            break;
+        }
+    }
+    // Kicked (with its watch fence), then promoted: the watch is let in.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"kick","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    let (_, refused) = auth(&m, &watch, serde_json::json!({"codec":"opus"})).await;
+    assert_eq!(refused["code"], "kicked");
+    m.set_admins(3, &[0, 1]);
+    let (_w, admitted) = auth(&m, &watch, serde_json::json!({"codec":"opus"})).await;
+    assert_eq!(admitted["type"], "joined", "{admitted}");
+}
+
+#[tokio::test]
+async fn every_action_and_refusal_is_audited_even_with_a_busy_queue() {
+    let m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (_b, bob_id) = joined(&m, 1).await;
+    // The queue is three-quarters full: the row waits for room, not dropped.
+    for _ in 0..3 {
+        m.app
+            .db_queue_tx
+            .try_send(crate::telemetry_db::DbQueueItem::Write(
+                crate::telemetry_db::DbWrite::FlightState {
+                    timestamp_ms: 0,
+                    state_code: 0,
+                },
+            ))
+            .unwrap();
+    }
+    assert!(!crate::settings_access::audit_queue_has_room(
+        &m.app.db_queue_tx
+    ));
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"deafen","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        m.audit_row().await.as_deref(),
+        Some("Voice moderation: bot0 deafened bot1 in voice chat")
+    );
+    // A repeat changes nothing and writes no second row.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"deafen","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    // A refused attempt by a non-administrator is audited.
+    assert_eq!(
+        moderate(&m, 1, serde_json::json!({"action":"mute","user":"bot0"})).await,
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        m.audit_row().await.as_deref(),
+        Some("Voice moderation refused: bot1 is not an administrator")
+    );
+    assert_eq!(m.audit_row().await, None);
+}
+
+#[tokio::test]
+async fn the_caller_is_authorized_before_the_body_is_read() {
+    let m = moderated(2, 32).await;
+    let anonymous = reqwest::Client::new()
+        .post(format!("http://{}/api/voice/moderation", m.address))
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(anonymous, reqwest::StatusCode::UNAUTHORIZED);
+    let admin = reqwest::Client::new()
+        .post(format!("http://{}/api/voice/moderation", m.address))
+        .bearer_auth("bot0-token")
+        .body("{not json")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(admin, reqwest::StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn one_account_keeps_at_most_four_connections_waiting() {
+    // A call of five, full; the lobby holds five overall.
+    let m = moderated(9, 5).await;
+    let mut full = Vec::new();
+    for i in 4..9 {
+        full.push(joined(&m, i).await);
+    }
+    let mut waiting = Vec::new();
+    for _ in 0..LOBBY_PER_ACCOUNT {
+        let (ws, reply) = auth(&m, "bot1-token", serde_json::json!({"wait":true})).await;
+        assert_eq!(reply["type"], "waiting");
+        waiting.push(ws);
+    }
+    let (_, refused) = auth(&m, "bot1-token", serde_json::json!({"wait":true})).await;
+    assert_eq!(refused["code"], "full");
+    // Another account still waits.
+    let (_carl, carl) = auth(&m, "bot2-token", serde_json::json!({"wait":true})).await;
+    assert_eq!(carl["type"], "waiting");
+}
+
+#[tokio::test]
+async fn a_failed_first_load_is_tried_again() {
+    let m = moderated(2, 32).await;
+    // The first load fails (the name is taken by a view).
+    sqlx::query("CREATE VIEW voice_moderation AS SELECT 1 AS x")
+        .execute(&m.app.auth_db)
+        .await
+        .unwrap();
+    let (_admin, _) = joined(&m, 0).await;
+    assert!(m.state.loaded.get().is_none(), "a failed load is not kept");
+    sqlx::query("DROP VIEW voice_moderation")
+        .execute(&m.app.auth_db)
+        .await
+        .unwrap();
+    moderation_store::save(
+        &m.app.auth_db,
+        "bot1",
+        Some(moderation::Stored {
+            name: "bot1".into(),
+            muted: true,
+            ..Default::default()
+        }),
+    )
+    .await;
+    let (mut bob, _) = joined(&m, 1).await;
+    assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
 }

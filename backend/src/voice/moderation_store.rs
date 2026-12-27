@@ -21,7 +21,8 @@ pub(crate) fn now_ms() -> i64 {
 async fn ensure(db: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS voice_moderation (
-            username TEXT PRIMARY KEY, muted INTEGER NOT NULL, deafened INTEGER NOT NULL,
+            username TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+            muted INTEGER NOT NULL, deafened INTEGER NOT NULL,
             disabled_until_ms INTEGER, disabled_by TEXT NOT NULL DEFAULT '')",
     )
     .execute(db)
@@ -30,11 +31,17 @@ async fn ensure(db: &SqlitePool) -> Result<(), sqlx::Error> {
 }
 
 /// Reads the stored state into `moderation`, pruning disables that ended
-/// (at `now_ms`) and rows left with nothing.
-pub(crate) async fn load(db: &SqlitePool, moderation: &std::sync::Mutex<Moderation>) {
-    if let Err(error) = try_load(db, moderation).await {
-        log::warn!("voice moderation state not loaded: {error}");
+/// (at `now_ms`) and rows left with nothing. An error is logged and
+/// returned: the next request tries again (`VoiceState::ready`).
+pub(crate) async fn load(
+    db: &SqlitePool,
+    moderation: &std::sync::Mutex<Moderation>,
+) -> Result<(), sqlx::Error> {
+    let result = try_load(db, moderation).await;
+    if let Err(error) = &result {
+        log::warn!("voice moderation state not loaded (tried again on the next request): {error}");
     }
+    result
 }
 
 async fn try_load(
@@ -55,17 +62,18 @@ async fn try_load(
     )
     .execute(db)
     .await?;
-    let rows: Vec<(String, bool, bool, Option<i64>, String)> = sqlx::query_as(
-        "SELECT username, muted, deafened, disabled_until_ms, disabled_by FROM voice_moderation",
+    let rows: Vec<(String, String, bool, bool, Option<i64>, String)> = sqlx::query_as(
+        "SELECT username, name, muted, deafened, disabled_until_ms, disabled_by FROM voice_moderation",
     )
     .fetch_all(db)
     .await?;
     let now = Instant::now();
     let mut moderation = moderation.lock().unwrap_or_else(|e| e.into_inner());
-    for (user, muted, deafened, until_ms, by) in rows {
+    for (user, name, muted, deafened, until_ms, by) in rows {
         moderation.restore(
             &user,
             Stored {
+                name,
                 muted,
                 deafened,
                 disabled_until_ms: until_ms,
@@ -78,18 +86,21 @@ async fn try_load(
     Ok(())
 }
 
-/// Writes one account's state (`None`: nothing left, the row goes).
+/// Writes one account's state (`None`: nothing left, the row goes), under
+/// its `moderation::key`.
 pub(crate) async fn save(db: &SqlitePool, user: &str, stored: Option<Stored>) {
+    let user = &super::moderation::key(user);
     let result = async {
         ensure(db).await?;
         match stored {
             Some(s) => sqlx::query(
-                "INSERT INTO voice_moderation(username,muted,deafened,disabled_until_ms,disabled_by)
-                 VALUES(?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET muted=excluded.muted,
+                "INSERT INTO voice_moderation(username,name,muted,deafened,disabled_until_ms,disabled_by)
+                 VALUES(?,?,?,?,?,?) ON CONFLICT(username) DO UPDATE SET name=excluded.name, muted=excluded.muted,
                  deafened=excluded.deafened, disabled_until_ms=excluded.disabled_until_ms,
                  disabled_by=excluded.disabled_by",
             )
             .bind(user)
+            .bind(s.name)
             .bind(s.muted)
             .bind(s.deafened)
             .bind(s.disabled_until_ms)

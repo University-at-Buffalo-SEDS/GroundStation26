@@ -36,15 +36,24 @@ const FENCE_TTL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Default)]
 struct Account {
+    /// The account as the accounts file spells it (lists, audit).
+    name: String,
     muted: bool,
     deafened: bool,
     disabled_until: Option<Instant>,
     disabled_by: String,
 }
 
+/// The key an account is kept under: usernames compare without case, as
+/// the accounts file and sign-in do.
+pub(crate) fn key(user: &str) -> String {
+    user.trim().to_ascii_lowercase()
+}
+
 /// The station's moderation state.
 #[derive(Debug, Default)]
 pub(crate) struct Moderation {
+    /// By `key`.
     accounts: HashMap<String, Account>,
     /// Device groups whose automatic rejoin is refused after a kick.
     fences: VecDeque<(String, Instant)>,
@@ -54,6 +63,7 @@ pub(crate) struct Moderation {
 /// absolute wall-clock time, so a restart keeps the remaining time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stored {
+    pub name: String,
     pub muted: bool,
     pub deafened: bool,
     pub disabled_until_ms: Option<i64>,
@@ -70,7 +80,7 @@ pub(crate) struct Flags {
 impl Moderation {
     pub(crate) fn flags(&self, user: &str) -> Flags {
         self.accounts
-            .get(user)
+            .get(&key(user))
             .map(|a| Flags {
                 muted: a.muted,
                 deafened: a.deafened,
@@ -79,6 +89,7 @@ impl Moderation {
     }
     /// Remaining disable for `user` at `now`; an expired one is cleared.
     pub(crate) fn disabled_for(&mut self, user: &str, now: Instant) -> Option<Duration> {
+        let user = &key(user);
         let account = self.accounts.get_mut(user)?;
         let until = account.disabled_until?;
         if until <= now {
@@ -89,24 +100,29 @@ impl Moderation {
         Some(until - now)
     }
     pub(crate) fn disabled_until(&self, user: &str) -> Option<Instant> {
-        self.accounts.get(user).and_then(|a| a.disabled_until)
+        self.accounts.get(&key(user)).and_then(|a| a.disabled_until)
+    }
+    fn entry(&mut self, user: &str) -> &mut Account {
+        let account = self.accounts.entry(key(user)).or_default();
+        account.name = user.trim().to_owned();
+        account
     }
     pub(crate) fn set_muted(&mut self, user: &str, muted: bool) -> bool {
-        let account = self.accounts.entry(user.to_owned()).or_default();
+        let account = self.entry(user);
         let changed = account.muted != muted;
         account.muted = muted;
         self.forget_if_clear(user);
         changed
     }
     pub(crate) fn set_deafened(&mut self, user: &str, deafened: bool) -> bool {
-        let account = self.accounts.entry(user.to_owned()).or_default();
+        let account = self.entry(user);
         let changed = account.deafened != deafened;
         account.deafened = deafened;
         self.forget_if_clear(user);
         changed
     }
     pub(crate) fn disable(&mut self, user: &str, until: Instant, by: &str) {
-        let account = self.accounts.entry(user.to_owned()).or_default();
+        let account = self.entry(user);
         account.disabled_until = Some(until);
         account.disabled_by = by.to_owned();
     }
@@ -114,13 +130,14 @@ impl Moderation {
     pub(crate) fn enable(&mut self, user: &str) -> bool {
         let lifted = self
             .accounts
-            .get_mut(user)
+            .get_mut(&key(user))
             .and_then(|a| a.disabled_until.take())
             .is_some();
         self.forget_if_clear(user);
         lifted
     }
     fn forget_if_clear(&mut self, user: &str) {
+        let user = &key(user);
         if self
             .accounts
             .get(user)
@@ -132,11 +149,12 @@ impl Moderation {
     /// `user`'s state to store (`None` when nothing is left), with the
     /// disable's end as wall-clock ms (`wall` is the wall clock at `now`).
     pub(crate) fn stored(&self, user: &str, wall: i64, now: Instant) -> Option<Stored> {
-        let a = self.accounts.get(user)?;
+        let a = self.accounts.get(&key(user))?;
         let until = a.disabled_until.filter(|until| *until > now).map(|until| {
             wall.saturating_add(i64::try_from(millis(until - now)).unwrap_or(i64::MAX))
         });
         (a.muted || a.deafened || until.is_some()).then(|| Stored {
+            name: a.name.clone(),
             muted: a.muted,
             deafened: a.deafened,
             disabled_until_ms: until,
@@ -148,15 +166,30 @@ impl Moderation {
         })
     }
     /// Restores a stored account at start-up; a disable that has ended by
-    /// `wall` is dropped.
+    /// `wall` is dropped, and one that seems to last longer than the longest
+    /// disable (a clock behind at boot) is cut to that. An account already
+    /// changed in this run keeps its current state.
     pub(crate) fn restore(&mut self, user: &str, stored: Stored, wall: i64, now: Instant) {
+        if self.accounts.contains_key(&key(user)) {
+            return;
+        }
+        let longest = DISABLE_MINUTES.1 * 60_000;
         let disabled_until = stored
             .disabled_until_ms
             .filter(|until| *until > wall)
-            .map(|until| now + Duration::from_millis(u64::try_from(until - wall).unwrap_or(0)));
+            .map(|until| {
+                let left = u64::try_from(until - wall).unwrap_or(0).min(longest);
+                now + Duration::from_millis(left)
+            });
+        let name = if stored.name.is_empty() {
+            user.to_owned()
+        } else {
+            stored.name.clone()
+        };
         self.accounts.insert(
-            user.to_owned(),
+            key(user),
             Account {
+                name,
                 muted: stored.muted,
                 deafened: stored.deafened,
                 disabled_until,
@@ -192,12 +225,12 @@ impl Moderation {
         let mut out = Vec::new();
         for user in users {
             if let Some(left) = self.disabled_for(&user, now) {
-                let by = self
+                let (name, by) = self
                     .accounts
                     .get(&user)
-                    .map(|a| a.disabled_by.clone())
+                    .map(|a| (a.name.clone(), a.disabled_by.clone()))
                     .unwrap_or_default();
-                out.push(serde_json::json!({"user":user,"remaining_ms":millis(left),"by":by}));
+                out.push(serde_json::json!({"user":name,"remaining_ms":millis(left),"by":by}));
             }
         }
         out.sort_by(|a, b| a["user"].as_str().cmp(&b["user"].as_str()));
@@ -209,7 +242,7 @@ impl Moderation {
             .accounts
             .iter()
             .filter(|(_, a)| a.muted || a.deafened)
-            .map(|(u, a)| serde_json::json!({"user":u,"muted":a.muted,"deafened":a.deafened}))
+            .map(|(_, a)| serde_json::json!({"user":a.name,"muted":a.muted,"deafened":a.deafened}))
             .collect();
         out.sort_by(|a, b| a["user"].as_str().cmp(&b["user"].as_str()));
         out
@@ -284,33 +317,145 @@ fn refuse(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({"error":message}))).into_response()
 }
 
-/// `POST /api/voice/moderation`: application administrators only.
+/// `POST /api/voice/moderation`: application administrators only. The
+/// caller is authorized before the body is read.
 pub(crate) async fn post(
     State(state): State<Arc<VoiceState>>,
     headers: HeaderMap,
-    Json(request): Json<Request>,
+    body: axum::body::Bytes,
 ) -> Response {
     let principal =
         match crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await {
             Ok(p) => p,
             Err(response) => return response,
         };
+    let caller = principal
+        .username
+        .clone()
+        .unwrap_or_else(|| "an anonymous caller".into());
     if !principal.is_admin() {
+        audit(
+            &state,
+            format!("Voice moderation refused: {caller} is not an administrator"),
+        );
         return refuse(
             StatusCode::FORBIDDEN,
             "Only an administrator can moderate voice chat",
         );
     }
-    let admin = principal.username.clone().unwrap_or_default();
-    state.ready().await;
-    match apply(&state, &admin, request, Instant::now()).await {
-        Ok((summary, target)) => {
-            persist(&state, &target).await;
-            audit(&state, &summary);
-            Json(serde_json::json!({"ok":true,"summary":summary})).into_response()
+    let request: Request = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "Send {action, peer | user, minutes?}",
+            );
         }
-        Err((status, message)) => refuse(status, &message),
+    };
+    let what = format!(
+        "{} {}",
+        request.action.verb(),
+        match (&request.peer, &request.user) {
+            (Some(id), _) => format!("participant {id}"),
+            (None, Some(user)) => user.trim().to_owned(),
+            _ => String::new(),
+        }
+    );
+    state.ready().await;
+    match apply(&state, &caller, request, Instant::now()).await {
+        Ok(done) => {
+            persist(&state, &done.target).await;
+            if done.changed {
+                audit(&state, done.summary.clone());
+            } else {
+                log::info!("{}", done.summary);
+            }
+            Json(serde_json::json!({"ok":true,"summary":done.summary})).into_response()
+        }
+        Err((status, message)) => {
+            if status == StatusCode::FORBIDDEN {
+                audit(
+                    &state,
+                    format!("Voice moderation refused: {caller} tried to {what}: {message}"),
+                );
+            }
+            refuse(status, &message)
+        }
     }
+}
+
+/// What `apply` did.
+pub(crate) struct Done {
+    pub summary: String,
+    /// The account, as the accounts file spells it.
+    pub target: String,
+    /// `false` for a repeated request that changed nothing (not audited).
+    pub changed: bool,
+}
+
+impl Action {
+    fn verb(&self) -> &'static str {
+        match self {
+            Action::Kick => "kick",
+            Action::Mute => "mute",
+            Action::Unmute => "unmute",
+            Action::Deafen => "deafen",
+            Action::Undeafen => "undeafen",
+            Action::Disable => "disable",
+            Action::Enable => "lift the disable of",
+        }
+    }
+}
+
+/// The station's accounts as the accounts file says, re-read only when the
+/// file changes (size or modification time).
+#[derive(Debug, Default)]
+pub(crate) struct Accounts {
+    stamp: Option<(std::time::SystemTime, u64)>,
+    /// By `key`: the spelling and whether it is an enabled administrator.
+    /// `None`: the file could not be read.
+    users: Option<HashMap<String, (String, bool)>>,
+}
+
+/// The account named `user` (any case): `Err` when the accounts file cannot
+/// be read now, `Ok(None)` when there is no such account.
+pub(crate) fn lookup(state: &VoiceState, user: &str) -> Result<Option<(String, bool)>, ()> {
+    let mut accounts = state.accounts.lock().unwrap_or_else(|e| e.into_inner());
+    let stamp = std::fs::metadata(state.app.auth.path())
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if stamp.is_none() || stamp != accounts.stamp || accounts.users.is_none() {
+        accounts.stamp = stamp;
+        accounts.users = state.app.auth.load_users_file().ok().map(|file| {
+            file.users
+                .into_iter()
+                .map(|u| {
+                    let admin = !u.disabled && u.roles.contains(&crate::auth::StreamRole::Admin);
+                    (key(&u.username), (u.username, admin))
+                })
+                .collect()
+        });
+        if accounts.users.is_none() {
+            accounts.stamp = None;
+        }
+    }
+    let users = accounts.users.as_ref().ok_or(())?;
+    Ok(users.get(&key(user)).cloned())
+}
+
+/// Whether `user` is an enabled administrator per the accounts file
+/// (`None`: the file cannot be read now).
+pub(crate) fn account_admin(state: &VoiceState, user: &str) -> Option<bool> {
+    lookup(state, user)
+        .ok()
+        .map(|found| found.is_some_and(|(_, admin)| admin))
+}
+
+fn accounts_unavailable() -> (StatusCode, String) {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The station's accounts cannot be read now; try again".into(),
+    )
 }
 
 /// `GET /api/voice/moderation`: the disabled, muted and deafened accounts.
@@ -348,18 +493,19 @@ pub(crate) fn send_lists(peers: &BTreeMap<u32, Peer>, moderation: &mut Moderatio
     }
 }
 
-/// Applies one action and returns the audit text and the account to store.
+/// Applies one action.
 pub(crate) async fn apply(
     state: &VoiceState,
     admin: &str,
     request: Request,
     now: Instant,
-) -> Result<(String, String), (StatusCode, String)> {
+) -> Result<Done, (StatusCode, String)> {
     let bad = |m: &str| Err((StatusCode::BAD_REQUEST, m.to_owned()));
     let mut peers = state.peers.lock().await;
-    let target = match (request.peer, request.user.as_deref()) {
+    // A participant, or an account resolved to the accounts file's spelling.
+    let (target, peer_admin) = match (request.peer, request.user.as_deref()) {
         (Some(id), _) => match peers.get(&id) {
-            Some(p) => p.account.clone(),
+            Some(p) => (p.account.clone(), p.account_admin),
             None => {
                 return Err((
                     StatusCode::NOT_FOUND,
@@ -367,7 +513,11 @@ pub(crate) async fn apply(
                 ));
             }
         },
-        (None, Some(user)) if !user.trim().is_empty() => user.trim().to_owned(),
+        (None, Some(user)) if !user.trim().is_empty() => match lookup(state, user) {
+            Ok(Some((name, admin))) => (name, admin),
+            Ok(None) => return Err((StatusCode::NOT_FOUND, "No such account".into())),
+            Err(()) => return Err(accounts_unavailable()),
+        },
         _ => return bad("Name a participant (peer) or an account (user)"),
     };
     if target.eq_ignore_ascii_case(admin) {
@@ -375,15 +525,27 @@ pub(crate) async fn apply(
     }
     // Administrators are not moderated by each other: no kick, mute, deafen
     // or disable. Lifting what an older station left on one stays possible.
+    // Without the accounts file this fails closed.
     let restricts = matches!(
         request.action,
         Action::Kick | Action::Mute | Action::Deafen | Action::Disable
     );
-    if restricts && is_admin_account(state, &peers, request.peer, &target) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Administrators cannot be moderated".into(),
-        ));
+    if restricts {
+        let in_call = peer_admin
+            || peers
+                .values()
+                .any(|p| p.account_admin && p.account.eq_ignore_ascii_case(&target));
+        let admin_target = in_call
+            || match account_admin(state, &target) {
+                Some(admin) => admin,
+                None => return Err(accounts_unavailable()),
+            };
+        if admin_target {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Administrators cannot be moderated".into(),
+            ));
+        }
     }
     let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
     let summary = match request.action {
@@ -412,7 +574,7 @@ pub(crate) async fn apply(
             moderation.disable(&target, now + left, admin);
             let ids: Vec<u32> = peers
                 .iter()
-                .filter(|(_, p)| p.account == target)
+                .filter(|(_, p)| p.account.eq_ignore_ascii_case(&target))
                 .map(|(id, _)| *id)
                 .collect();
             for id in ids {
@@ -436,15 +598,18 @@ pub(crate) async fn apply(
             let flags = moderation.flags(&target);
             for (id, peer) in peers
                 .iter_mut()
-                .filter(|(_, p)| p.account == target && !p.priority)
+                .filter(|(_, p)| p.account.eq_ignore_ascii_case(&target) && !p.account_admin)
             {
                 apply_flags(*id, peer, flags);
                 let _ = peer.ctl.try_send(state_message(flags));
             }
             if !changed {
                 // Repeated request: state confirmed, nothing to audit twice.
-                let summary = format!("Voice moderation: {target} already {verb}");
-                return Ok((summary, target));
+                return Ok(Done {
+                    summary: format!("Voice moderation: {target} already {verb}"),
+                    target,
+                    changed: false,
+                });
             }
             format!("Voice moderation: {admin} {verb} {target} in voice chat")
         }
@@ -456,7 +621,11 @@ pub(crate) async fn apply(
     drop(peers);
     // A freed place or a lifted disable admits those waiting.
     state.lobby.notify_waiters();
-    Ok((summary, target))
+    Ok(Done {
+        summary,
+        target,
+        changed: true,
+    })
 }
 
 /// Stores `user`'s state now. Writes are serialized and each stores the
@@ -470,31 +639,6 @@ pub(crate) async fn persist(state: &VoiceState, user: &str) {
     super::moderation_store::save(&state.app.auth_db, user, stored).await;
 }
 
-/// Whether `account` is an application administrator: the participant
-/// joined as one, or the station's accounts file says so.
-fn is_admin_account(
-    state: &VoiceState,
-    peers: &BTreeMap<u32, Peer>,
-    peer: Option<u32>,
-    account: &str,
-) -> bool {
-    if peer
-        .and_then(|id| peers.get(&id))
-        .is_some_and(|p| p.priority)
-        || peers
-            .values()
-            .any(|p| p.priority && p.account.eq_ignore_ascii_case(account))
-    {
-        return true;
-    }
-    state.app.auth.load_users_file().is_ok_and(|file| {
-        file.users.iter().any(|u| {
-            u.username.eq_ignore_ascii_case(account)
-                && u.roles.contains(&crate::auth::StreamRole::Admin)
-        })
-    })
-}
-
 /// Removes a participant at once (its audio stops with this call); the
 /// notice is the last message its connection sends before it closes.
 fn remove(peers: &mut BTreeMap<u32, Peer>, id: u32, notice: serde_json::Value) {
@@ -505,22 +649,39 @@ fn remove(peers: &mut BTreeMap<u32, Peer>, id: u32, notice: serde_json::Value) {
 }
 
 /// One line in the station's messages and the log, like a confirmed setting
-/// change; it gives way when the database queue is busy.
-fn audit(state: &VoiceState, summary: &str) {
+/// change. The row waits for room in the database queue rather than being
+/// dropped when it is busy.
+fn audit(state: &VoiceState, summary: String) {
     log::info!("{summary}");
-    if summary.contains(" already ") {
-        return;
-    }
-    if crate::settings_access::audit_queue_has_room(&state.app.db_queue_tx) {
-        crate::web::persist_message_db_only(&state.app, summary.to_owned());
-    } else {
-        log::warn!("voice moderation audit row not stored: the database queue is busy");
-    }
+    let app = state.app.clone();
+    tokio::spawn(async move { crate::web::persist_message_db_waiting(&app, summary).await });
 }
 
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn a_restored_disable_never_lasts_longer_than_the_longest_disable() {
+        let now = Instant::now();
+        let wall = 1_000_000;
+        let mut m = Moderation::default();
+        // The station's clock was three days behind when it stored it.
+        m.restore(
+            "Bob",
+            Stored {
+                name: "Bob".into(),
+                disabled_until_ms: Some(wall + 3 * 24 * 3_600_000),
+                disabled_by: "ada".into(),
+                ..Default::default()
+            },
+            wall,
+            now,
+        );
+        let left = m.disabled_for("bob", now).unwrap();
+        assert_eq!(left, Duration::from_secs(DISABLE_MINUTES.1 * 60));
+        assert_eq!(m.disabled_list(now)[0]["user"], "Bob");
+    }
 
     #[test]
     fn stored_state_keeps_the_absolute_end_and_drops_an_ended_disable() {

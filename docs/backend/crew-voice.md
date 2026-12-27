@@ -97,7 +97,8 @@ the page shows it and keeps its intent. Nothing more is sent either way
 while the call stays full. When anyone leaves (or is removed) the station
 wakes the waiting connections and admits one on the same socket with the
 usual `joined`: no polling and no second connection. At most
-`max_participants` connections wait; past that, and for clients without
+`max_participants` connections wait, and at most four of one account (a
+phone, a watch, a browser and one spare); past that, and for clients without
 `wait` (watches, older pages), the refusal is unchanged:
 `{"type":"error","code":"full","message":"Voice channel is full (N participants)","participants":N,"max_participants":N}`.
 Waiting connections ping every ten seconds like joined ones.
@@ -126,8 +127,17 @@ come back. Kick fences are kept in memory only. Administrators are not
 moderated: an administrator cannot kick, mute, deafen or disable another
 administrator (403 "Administrators cannot be moderated") or their own
 account (400), and the page shows no controls on administrators' rows
-(the roster's `admin`). Lifting a disable, unmuting or undeafening stays
-possible on any account.
+(the roster's `admin`). Whether an account is an administrator comes from
+the accounts file at join, so a watch linked to an administrator counts as
+one too; a promotion or demotion applies within a second (an administrator's
+mute, deafen or kick fence stops applying, and comes back on demotion). If
+the accounts file cannot be read, moderation is refused (503) rather than
+allowed. Lifting a disable, unmuting or undeafening stays possible on any
+account. Accounts are matched without case, as at sign-in: `"user":"BOB"`
+acts on `bob`, and lists show the accounts file's spelling. A stored disable
+never lasts longer than the longest disable (24 h) when restored, so a
+station clock behind at boot cannot stretch it. A server-muted participant
+cannot switch the radio on either.
 
 **Kick against rejoin.** A kicked page receives the `kicked` error before
 its socket closes; the station sends that notice even when the connection
@@ -142,17 +152,23 @@ fence for its watches too. Watches do not retry `kicked` or `disabled`
 refusals (no "full" in the text); they still retry a full call.
 
 Every action is written to the station's messages and the log, like a
-confirmed setting change ("Voice moderation: ada muted bob in voice chat");
-the row gives way when the database queue is busy, the log line stays.
+confirmed setting change ("Voice moderation: ada muted bob in voice chat"),
+and so is every refused attempt ("Voice moderation refused: …"). The row
+waits for room when the database queue is busy instead of being dropped. A
+repeated request that changes nothing ("bob already muted") is logged but
+writes no second row.
 Moderation only decides which voice frames are relayed; it has no path to
 commands, ABORT or Launch.
 
-`POST /api/voice/moderation` (administrators; others 403):
+`POST /api/voice/moderation` (administrators; others 403, checked before
+the body is read):
 `{"action":"kick|mute|unmute|deafen|undeafen|disable|enable","peer":ID}` or
 `"user":"name"` instead of `peer` (an account not in the call: unmute,
 undeafen, lift), and `"minutes"` for `disable` (default 10). 200
 `{"ok":true,"summary":…}`; 400 for your own account, a kick without a
-participant or minutes out of range; 404 when the participant left.
+participant, minutes out of range or a body that is not this JSON; 404 when
+the participant left or there is no such account; 503 when the accounts
+file cannot be read.
 `GET /api/voice/moderation` (administrators) returns the
 `moderation_list` body. `GET /api/voice/status` adds `can_moderate`.
 
@@ -397,10 +413,16 @@ refused, a join by hand is not), the linked watch held off after a kick
 hand; a full call still refuses it with "full"), a disable (removal, the administrator's
 remaining time, lifting it admits the waiter) and its expiry without
 polling, administrators refused when they moderate each other (in the call
-or by account name), and a station restart (mute, deafen and the disable
+or by account name) and an administrator's watch shown and refused as one,
+moderation refused when the accounts file is unreadable, an account named in
+any case (and an unknown one refused), a promotion and demotion applied at
+the next tick, every action and refusal audited with a busy database queue,
+authorization before the body, four waiting connections per account, a
+failed first load of the stored state tried again, the default cap of 32,
+and a station restart (mute, deafen and the disable
 with its original end kept, a lift kept, a disable that ended during the
 downtime gone while the mute stays); `voice::moderation::unit` the state
-rules. In the frontend,
+rules (a restored disable capped at 24 h). In the frontend,
 `tests/station-voice-rejoin_browser.mjs` checks the page's rejoin, full,
 kick, disable, mute and administrator controls against a fake socket.
 

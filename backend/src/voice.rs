@@ -221,6 +221,9 @@ struct Peer {
     on_air_since: Option<u64>,
     /// Application administrator: may override the floor (`floor` rule 4).
     priority: bool,
+    /// The account is an administrator (also on its watch, which has no
+    /// roles of its own): never moderated, no controls on its row.
+    account_admin: bool,
     /// Last voiced frame, or the floor grant (the quiet-yield clock).
     last_voiced: std::time::Instant,
     /// Floor state last sent to this participant.
@@ -288,8 +291,14 @@ struct VoiceState {
     lobby: tokio::sync::Notify,
     /// Connections waiting in the lobby (at most `max_participants`).
     lobby_count: AtomicUsize,
-    /// Stored moderation loaded (once, before anything is admitted).
+    /// Stored moderation loaded (once it succeeds, before anything is
+    /// admitted; a failed load is tried again on the next request).
     loaded: tokio::sync::OnceCell<()>,
+    /// The station's accounts (`moderation::Accounts`), re-read when the
+    /// accounts file changes.
+    accounts: std::sync::Mutex<moderation::Accounts>,
+    /// Connections waiting in the lobby per account (`moderation::key`).
+    lobby_accounts: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     /// Orders moderation writes (`moderation::persist`).
     persist: Mutex<()>,
 }
@@ -308,23 +317,68 @@ impl VoiceState {
             lobby: tokio::sync::Notify::new(),
             lobby_count: AtomicUsize::new(0),
             loaded: tokio::sync::OnceCell::new(),
+            accounts: std::sync::Mutex::new(moderation::Accounts::default()),
+            lobby_accounts: std::sync::Mutex::new(std::collections::HashMap::new()),
             persist: Mutex::new(()),
         }
     }
 
     /// Loads the stored moderation state the first time it is needed.
     async fn ready(&self) {
-        self.loaded
-            .get_or_init(|| moderation_store::load(&self.app.auth_db, &self.moderation))
+        let _ = self
+            .loaded
+            .get_or_try_init(|| moderation_store::load(&self.app.auth_db, &self.moderation))
             .await;
     }
 }
 
-/// Holds a lobby place; released however the connection ends.
-struct LobbySeat<'a>(&'a AtomicUsize);
+/// Connections one account may keep waiting in the lobby at once (a phone,
+/// a watch, a browser and one spare).
+const LOBBY_PER_ACCOUNT: usize = 4;
+
+/// Holds a lobby place, counted overall and for its account; released
+/// however the connection ends.
+struct LobbySeat<'a> {
+    state: &'a VoiceState,
+    account: String,
+}
+impl<'a> LobbySeat<'a> {
+    /// A place for `account`, or `None` when the lobby or the account's
+    /// share of it is full.
+    fn take(state: &'a VoiceState, account: &str) -> Option<Self> {
+        let key = moderation::key(account);
+        let mut per = state
+            .lobby_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if per.get(&key).copied().unwrap_or(0) >= LOBBY_PER_ACCOUNT {
+            return None;
+        }
+        if state.lobby_count.fetch_add(1, Ordering::Relaxed) >= state.limits.max_participants {
+            state.lobby_count.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        *per.entry(key.clone()).or_insert(0) += 1;
+        Some(Self {
+            state,
+            account: key,
+        })
+    }
+}
 impl Drop for LobbySeat<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.state.lobby_count.fetch_sub(1, Ordering::Relaxed);
+        let mut per = self
+            .state
+            .lobby_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = per.get_mut(&self.account) {
+            *n -= 1;
+            if *n == 0 {
+                per.remove(&self.account);
+            }
+        }
     }
 }
 
@@ -629,7 +683,7 @@ fn roster_message(peers: &BTreeMap<u32, Peer>) -> Message {
     text(
         serde_json::json!({"type":"roster", "peers":peers.iter().map(|(id,p)| {
         let state = p.floor_state();
-        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"},"admin_muted":p.server_muted,"deafened":p.deafened,"admin":p.priority})}).collect::<Vec<_>>() }),
+        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"},"admin_muted":p.server_muted,"deafened":p.deafened,"admin":p.account_admin})}).collect::<Vec<_>>() }),
     )
 }
 fn roster(peers: &BTreeMap<u32, Peer>) {
@@ -697,6 +751,8 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         .username
         .clone()
         .unwrap_or_else(|| "Participant".into());
+    // Resolved per account, so the watch of an administrator counts too.
+    let mut account_admin = principal.is_admin();
     let mut decoder = match codec {
         Codec::Opus => match opus::Decoder::new(16_000, opus::Channels::Mono) {
             Ok(decoder) => Some(decoder),
@@ -737,20 +793,23 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             };
         }
         first = false;
+        // Outside the call's locks: reads (rarely) the accounts file.
+        account_admin = principal.is_admin()
+            || moderation::account_admin(&state, &account).unwrap_or(account_admin);
         let now = std::time::Instant::now();
         let refusal = {
             let mut peers = state.peers.lock().await;
             let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
             // Administrators are never moderated (`moderation::apply`); a
             // state left on an account before it became one does not apply.
-            let exempt = principal.is_admin();
+            let exempt = account_admin;
             if let Some(left) = moderation.disabled_for(&account, now).filter(|_| !exempt) {
                 Some((
                     moderation::disabled_refusal(left),
                     serde_json::json!({"type":"waiting","reason":"disabled","remaining_ms":moderation::millis(left),"message":moderation::disabled_text(left)}),
                     moderation.disabled_until(&account),
                 ))
-            } else if (rejoin || watch) && moderation.fenced(&group, now) {
+            } else if (rejoin || watch) && !exempt && moderation.fenced(&group, now) {
                 // A kick wins over an automatic rejoin that raced it, even
                 // one that asks to wait. A watch is held off whatever it
                 // sends: it may have missed the notice and has no way to say
@@ -793,6 +852,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     wants_since: None,
                     on_air_since: None,
                     priority: principal.is_admin(),
+                    account_admin,
                     last_voiced: std::time::Instant::now(),
                     floor_sent: FloorState::Idle,
                     radio_enabled: false,
@@ -822,13 +882,15 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             return;
         }
         if seat.is_none() {
-            if state.lobby_count.fetch_add(1, Ordering::Relaxed) >= limits.max_participants {
-                state.lobby_count.fetch_sub(1, Ordering::Relaxed);
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(2), socket.send(text(refused))).await;
-                return;
+            match LobbySeat::take(&state, &account) {
+                Some(taken) => seat = Some(taken),
+                None => {
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), socket.send(text(refused)))
+                            .await;
+                    return;
+                }
             }
-            seat = Some(LobbySeat(&state.lobby_count));
         }
         // Told once per change of reason (the full count only changes when
         // someone leaves, which wakes this connection anyway).
@@ -936,7 +998,8 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                             }
                             Ok(Control::Radio{enabled})=>{
                                 let mut peers=state.peers.lock().await;
-                                let allowed=enabled && can_transmit && crate::rrls::voice_status().1 && !peers.get(&id).is_some_and(|p|p.held);
+                                // A server-muted participant cannot reach the radio either.
+                                let allowed=enabled && can_transmit && crate::rrls::voice_status().1 && !peers.get(&id).is_some_and(|p|p.held || p.server_muted);
                                 if let Some(peer)=peers.get_mut(&id) {
                                     peer.radio_enabled=allowed;
                                     let _=peer.ctl.try_send(text(serde_json::json!({"type":"radio_state","enabled":allowed})));
@@ -961,10 +1024,22 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 let current=match state.app.auth.authorize_token(&state.app.auth_db,Some(&token),Permission::ViewData).await {Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit)=>p,_=>break};
                 can_transmit=current.permissions.allows(Permission::VoiceTransmit);
                 let priority=current.is_admin();
+                // Promoted or demoted: the moderation state follows at once.
+                account_admin = priority || moderation::account_admin(&state, &account).unwrap_or(account_admin);
                 {
                     let mut peers = state.peers.lock().await;
                     if let Some(peer) = peers.get_mut(&id) {
                         peer.priority = priority;
+                        if peer.account_admin != account_admin {
+                            peer.account_admin = account_admin;
+                            let flags = if account_admin {
+                                moderation::Flags::default()
+                            } else {
+                                state.moderation.lock().unwrap_or_else(|e| e.into_inner()).flags(&account)
+                            };
+                            moderation::apply_flags(id, peer, flags);
+                            let _ = peer.ctl.try_send(moderation::state_message(flags));
+                        }
                         if !can_transmit {peer.wants_since=None;peer.radio_enabled=false;}
                     }
                     // Frees the slots of quiet talkers for waiters; sends
