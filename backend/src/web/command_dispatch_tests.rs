@@ -913,8 +913,11 @@ async fn the_supply_open_gate_follows_the_dispatch_direction() {
     }
     assert!(gated(&fresh, &TelemetryCommand::Nitrogen));
     assert!(gated(&fresh, &TelemetryCommand::Nitrous));
-    // Dispatch: no open without an admitted confirmation, one per confirmation.
-    assert!(supply_open_dispatch_refusal(&fresh, 0).is_some());
+    // Dispatch: no open without an admitted confirmation, one per confirmation,
+    // taken as the press leaves the queue.
+    let dequeued =
+        |cmd: TelemetryCommand| crate::gse::overpressure::take_dequeued_supply_permit(&fresh, &cmd);
+    assert!(supply_open_dispatch_refusal(&fresh, dequeued(TelemetryCommand::Nitrogen)).is_some());
     assert_eq!(
         crate::gse::overpressure::supply_open_refusal(
             &fresh,
@@ -924,24 +927,24 @@ async fn the_supply_open_gate_follows_the_dispatch_direction() {
         None
     );
     // Admission alone grants nothing: the permit comes after the last gate.
-    assert!(supply_open_dispatch_refusal(&fresh, 0).is_some());
+    assert!(!dequeued(TelemetryCommand::Nitrogen));
     crate::gse::overpressure::permit_confirmed_supply_open(
         &fresh,
         &TelemetryCommand::Nitrogen,
         Some(SUPPLY_OPEN_CONFIRM_ID),
     );
     assert!(
-        supply_open_dispatch_refusal(&fresh, 1).is_some(),
+        !dequeued(TelemetryCommand::Nitrous),
         "Nitrous not confirmed"
     );
-    assert_eq!(supply_open_dispatch_refusal(&fresh, 0), None);
-    assert!(
-        supply_open_dispatch_refusal(&fresh, 0).is_some(),
-        "used once"
+    assert_eq!(
+        supply_open_dispatch_refusal(&fresh, dequeued(TelemetryCommand::Nitrogen)),
+        None
     );
+    assert!(!dequeued(TelemetryCommand::Nitrogen), "used once");
     // Without a seeded hold, dispatch never refuses.
     let free = crate::state::tests::test_app_state().await;
-    assert_eq!(supply_open_dispatch_refusal(&free, 0), None);
+    assert_eq!(supply_open_dispatch_refusal(&free, false), None);
 }
 
 /// A supply open proxied from an RRLS carries no confirmation: the primary

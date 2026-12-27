@@ -51,14 +51,18 @@ On the Pi the `data/` directory is the Docker volume `./data:/app/data`.
   (`segment_<UTC stamp>.db`), journals are recovered, and a new segment opens.
 * `current-segment` names the segment being written, rewritten (temporary
   file, flush, rename, folder flush) as each segment opens; if it cannot be
-  replaced it is removed, so it never names an older segment, and it is not
-  moved to a segment whose start rows could not be written. The FC
-  post-launch hold seed reads it to find the segment written last without a
-  clock ([../system/mission-phases.md](../system/mission-phases.md)).
-* Station start can take up to 15 s longer when the seed scans the ring:
-  only with no pointer (the first start after the update that added it) or
-  when the segment it names has no FC rows (a ring the Flight Computer has
-  never reported into). Otherwise the seed reads one segment, at most 1.5 s.
+  replaced it is removed, so it never names an older segment; it is removed
+  too when a new segment's start rows cannot be written. The FC post-launch
+  hold seed reads it to find the segment written last without a clock
+  ([../system/mission-phases.md](../system/mission-phases.md)).
+* Every segment starts with an `fc_phase_report` row, in every station mode
+  (the FC's phase, a hold carried, or an alive row), with an alive row every
+  5 s after it while nothing else is written.
+* Station start can take up to 15 s longer when the seed scans the ring
+  (newest first, stopping at the first evidence): only with no pointer (the
+  first start after the update that added it, or after a segment's start
+  rows failed) or when the segment it names has no FC rows (written by an
+  earlier build). Otherwise the seed reads one segment, at most 1.5 s.
 * "Reset" of the live history opens a fresh segment instead of deleting rows.
 
 ## Event captures

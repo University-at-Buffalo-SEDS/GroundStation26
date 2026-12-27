@@ -41,7 +41,7 @@ fn invalidate_capture_epoch_under_dispatch(
     // The same zero mutex excludes file save/apply. Never take DISPATCH/GSE
     // underneath zeroRuntime in the commit path; lateStartFill takes it later.
     zero.invalidate_captures_for_verified_reset();
-    let held = state.fc_phase.post_launch_hold(current);
+    let held = state.fc_phase.hold_on_record(current);
     state
         .automatic_generation
         .compare_exchange(

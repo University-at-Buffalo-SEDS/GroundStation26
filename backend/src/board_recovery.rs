@@ -619,7 +619,7 @@ pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
         // not reset from, or a misreport) no longer holds automatic aborts.
         let held = state
             .fc_phase
-            .post_launch_hold(crate::gse::automatic_generation(state));
+            .hold_on_record(crate::gse::automatic_generation(state));
         state.fc_phase.release_hold();
         // A restart does not seed the released hold again (`fc_phase::seed`).
         crate::fc_phase::seed::note_hold_ended(state, held);

@@ -90,11 +90,16 @@ impl Rolling {
                 }
                 // The segment written last, for the FC hold seed at the next
                 // start, by no clock (`recording_store::current_segment`).
-                // Not when its start rows (the FC's phase among them) were
-                // lost: the pointer keeps naming the segment before, whose
-                // rows still hold that phase.
-                if started.is_ok() {
-                    let (dir, segment) = (self.dir.clone(), PathBuf::from(&path));
+                // When its start rows (the FC's phase among them) were lost,
+                // the pointer is removed instead: the next start scans the
+                // ring and holds fail-closed if any segment has FC rows.
+                let (dir, segment) = (self.dir.clone(), PathBuf::from(&path));
+                if started.is_err() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        recording_store::forget_current_segment(&dir)
+                    })
+                    .await;
+                } else {
                     match tokio::task::spawn_blocking(move || {
                         recording_store::note_current_segment(&dir, &segment)
                     })

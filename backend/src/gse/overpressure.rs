@@ -667,15 +667,30 @@ pub(crate) fn permit_confirmed_supply_open(
         state.fc_phase.permit_supply_open(supply);
     }
 }
-/// At dispatch, as the press is about to send `supply`'s open (0 Nitrogen,
-/// 1 Nitrous): refused unless a confirmed open was admitted for it, while a
-/// seeded FC hold lasts. Closes a race: a toggle admitted as a close that
-/// became an open meanwhile is not sent.
-pub(crate) fn supply_open_dispatch_refusal(state: &AppState, supply: usize) -> Option<String> {
-    // Taken whether or not a hold lasts: no permit outlives a dispatch.
-    let permitted = state
+/// As a press leaves the command queue, before anything can drop it (a lost
+/// manual claim, a refusal): takes its supply's open permit, for a Nitrogen
+/// or Nitrous press (a toggle or a close, queued plain or as an operator
+/// press). Whether one was admitted within [`SUPPLY_OPEN_PERMIT`]; no permit
+/// outlives the press it was admitted for.
+pub(crate) fn take_dequeued_supply_permit(state: &AppState, cmd: &TelemetryCommand) -> bool {
+    let cmd = match cmd {
+        TelemetryCommand::QueuedOperator { command, .. } => command.as_ref(),
+        other => other,
+    };
+    let supply = match cmd {
+        TelemetryCommand::Nitrogen | TelemetryCommand::NitrogenClose => 0,
+        TelemetryCommand::Nitrous | TelemetryCommand::NitrousClose => 1,
+        _ => return false,
+    };
+    state
         .fc_phase
-        .take_supply_open_permit(supply, SUPPLY_OPEN_PERMIT);
+        .take_supply_open_permit(supply, SUPPLY_OPEN_PERMIT)
+}
+/// At dispatch, as the press is about to send its supply's open: refused
+/// unless a confirmed open was admitted for it (`permitted`, taken as it
+/// left the queue), while a seeded FC hold lasts. Closes a race: a toggle
+/// admitted as a close that became an open meanwhile is not sent.
+pub(crate) fn supply_open_dispatch_refusal(state: &AppState, permitted: bool) -> Option<String> {
     seeded_hold_refuses(state)?;
     (!permitted).then(|| SUPPLY_OPEN_REFUSAL.into())
 }

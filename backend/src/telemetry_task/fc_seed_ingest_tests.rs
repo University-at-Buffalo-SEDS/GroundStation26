@@ -283,10 +283,10 @@ async fn a_new_segment_starts_with_the_fc_phase() {
 }
 
 /// A new segment whose start rows (the FC's phase among them) could not be
-/// written is not named by the ring pointer: it keeps naming the segment
-/// before, whose rows hold the phase, so a crash now still seeds the hold.
+/// written removes the ring pointer: a crash now leaves the segment written
+/// last unknown, and the next start holds fail-closed (FC rows in the ring).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_segment_whose_start_rows_failed_is_not_named_by_the_pointer() {
+async fn a_segment_whose_start_rows_failed_removes_the_pointer() {
     crate::mode_suite!(Normal, Testing, Hitl);
     let root = temp("start-fails");
     let (state, owner) = live(&root, true).await;
@@ -306,12 +306,9 @@ async fn a_segment_whose_start_rows_failed_is_not_named_by_the_pointer() {
         "rotation",
     )
     .await;
-    let name = |path: &std::path::Path| path.file_name().map(|name| name.to_owned());
     assert_eq!(
-        crate::recording_store::current_segment(&crate::recording_store::rolling_dir(&root))
-            .as_deref()
-            .and_then(name),
-        name(std::path::Path::new(&first))
+        crate::recording_store::current_segment(&crate::recording_store::rolling_dir(&root)),
+        None
     );
     let next = crate::state::tests::test_app_state().await;
     let seeded = crate::fc_phase::seed::seed_post_launch_hold(
@@ -324,7 +321,7 @@ async fn a_segment_whose_start_rows_failed_is_not_named_by_the_pointer() {
         },
     )
     .await;
-    assert!(matches!(seeded, Seed::Seeded { .. }), "{seeded:?}");
+    assert!(matches!(seeded, Seed::Unsure(_)), "{seeded:?}");
     drop(owner);
     let _ = std::fs::remove_dir_all(root);
 }

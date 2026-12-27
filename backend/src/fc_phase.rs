@@ -125,8 +125,6 @@ pub struct Tracker(
     /// Nitrogen and Nitrous opens the operator confirmed during a seeded
     /// hold, admitted and not yet dispatched (`gse::overpressure`).
     Mutex<[Option<std::time::Instant>; 2]>,
-    /// The ring held FC rows at station start (`seed`).
-    std::sync::atomic::AtomicBool,
 );
 
 impl Tracker {
@@ -209,12 +207,27 @@ impl Tracker {
     fn held_phase(&self, generation: u64, last: &Recorder) -> Option<u8> {
         let seeded = self.1.lock().unwrap().seeded;
         let phase = seeded?;
-        self.post_launch_hold(generation)
+        self.kept_hold(generation)
             .then(|| last.live.map_or(phase, |(_, value)| value))
     }
-    /// A carried row, every [`RECORD_EVERY`] while a seeded hold is active
-    /// and no FC report was recorded in that time, so a further restart
-    /// seeds again. Never written once the hold has ended.
+    /// A seeded hold not ended (no pre-launch FC report, Launch unlock or
+    /// Reset all since), whether or not it counts in this mode and layout
+    /// (`post_launch_hold`): it is carried in the recording all the same, so
+    /// a later start in a mode with the Flight Computer holds again.
+    fn kept_hold(&self, generation: u64) -> bool {
+        let hold = self.1.lock().unwrap();
+        hold.seeded.is_some() && hold.since.is_some_and(|(_, held)| held == generation)
+    }
+    /// A hold the recording carries: one that counts (`post_launch_hold`),
+    /// or a seeded one kept where it does not count (`kept_hold`). Ending
+    /// it writes the ended marker (`seed::note_hold_ended`).
+    pub(crate) fn hold_on_record(&self, generation: u64) -> bool {
+        self.post_launch_hold(generation) || self.kept_hold(generation)
+    }
+    /// A carried row, every [`RECORD_EVERY`] while a seeded hold is kept
+    /// (`kept_hold`: active, or kept in a mode or layout without the FC) and
+    /// no FC report was recorded in that time, so a further restart seeds
+    /// again. Never written once the hold has ended.
     pub(crate) fn carry_write(&self, generation: u64) -> Option<crate::telemetry_db::DbWrite> {
         let mut last = self.2.lock().unwrap();
         if last.written.is_some_and(|at| at.elapsed() < RECORD_EVERY) {
@@ -224,22 +237,25 @@ impl Tracker {
         last.written = Some(std::time::Instant::now());
         Some(report_row(phase, RowKind::Carried))
     }
-    /// The first row of a new segment. While a hold lasts: the FC's last
-    /// report restated whatever its age, or else the seeded phase carried.
-    /// After a hold was ended: the ended marker again. Otherwise the FC's
-    /// live report of the last [`RECORD_EVERY`] restated.
+    /// The first row of a new segment, always one, in every mode. While a
+    /// hold is on record (`hold_on_record`): the FC's last report restated
+    /// whatever its age, or else the seeded phase carried. After a hold was
+    /// ended: the ended marker again. Otherwise the FC's live report of the
+    /// last [`RECORD_EVERY`] restated, else an alive row. A segment the ring
+    /// pointer names without the FC table was then not written by this
+    /// build, or lost its start rows (`seed`).
     pub(crate) fn segment_start_write(
         &self,
         generation: u64,
     ) -> Option<crate::telemetry_db::DbWrite> {
         let mut last = self.2.lock().unwrap();
         let seeded = self.1.lock().unwrap().seeded;
-        let row = if self.post_launch_hold(generation) {
+        let row = if self.hold_on_record(generation) {
             // Whenever a hold lasts, whatever the age of the FC's last report.
             match (last.live, seeded) {
                 (Some((_, value)), _) => report_row(value, RowKind::Restated),
                 (None, Some(phase)) => report_row(phase, RowKind::Carried),
-                (None, None) => return None,
+                (None, None) => report_row(0, RowKind::Alive),
             }
         } else if last.ended && self.released(generation) {
             report_row(0, RowKind::Ended)
@@ -248,16 +264,7 @@ impl Tracker {
                 Some((at, value)) if at.elapsed() < RECORD_EVERY => {
                     report_row(value, RowKind::Restated)
                 }
-                // Once FC rows exist (this run, or in the ring at start),
-                // every segment starts with one: a segment the ring pointer
-                // names without the FC table then means its start rows were
-                // lost (`seed`).
-                _ if last.written.is_some()
-                    || self.5.load(std::sync::atomic::Ordering::Acquire) =>
-                {
-                    report_row(0, RowKind::Alive)
-                }
-                _ => return None,
+                _ => report_row(0, RowKind::Alive),
             }
         };
         last.written = Some(std::time::Instant::now());
@@ -289,11 +296,6 @@ impl Tracker {
     fn released(&self, generation: u64) -> bool {
         let hold = self.1.lock().unwrap();
         hold.blocked || hold.since.is_some_and(|(_, held)| held != generation)
-    }
-    /// A hold seeded fail-closed: the station could not tell how the
-    /// recording ended.
-    fn seed_unsure_hold(&self, generation: u64) {
-        self.seed_hold(generation, UNSURE_PHASE);
     }
     #[cfg(test)]
     pub(crate) fn seed_hold_for_test(&self, generation: u64) {
@@ -375,18 +377,6 @@ impl Tracker {
     pub(crate) fn permit_supply_open(&self, supply: usize) {
         if let Some(slot) = self.4.lock().unwrap().get_mut(supply) {
             *slot = Some(std::time::Instant::now());
-        }
-    }
-    /// The ring held FC rows at station start: every new segment starts
-    /// with an FC row (`segment_start_write`).
-    pub(crate) fn note_ring_has_fc(&self) {
-        self.5.store(true, std::sync::atomic::Ordering::Release);
-    }
-    /// Drops a supply's open permit: a dispatch of that supply that does not
-    /// open it (a close, a toggle that closes) leaves none behind.
-    pub(crate) fn clear_supply_open_permit(&self, supply: usize) {
-        if let Some(slot) = self.4.lock().unwrap().get_mut(supply) {
-            *slot = None;
         }
     }
     /// Takes a supply open's permit if one was admitted within `within`.

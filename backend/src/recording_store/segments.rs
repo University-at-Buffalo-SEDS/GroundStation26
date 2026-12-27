@@ -128,11 +128,18 @@ pub(crate) fn note_current_segment(dir: &Path, segment: &Path) -> std::io::Resul
         });
     if let Err(error) = replaced {
         let _ = std::fs::remove_file(&temporary);
-        let _ = std::fs::remove_file(&pointer);
-        let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
+        forget_current_segment(dir);
         return Err(error);
     }
     std::fs::File::open(dir)?.sync_all()
+}
+/// Removes the ring pointer (and flushes the folder): the segment written
+/// last is then unknown, and the seed scans the ring, held fail-closed if
+/// any segment holds FC rows. For a pointer that cannot be replaced, and for
+/// a segment whose start rows could not be written.
+pub(crate) fn forget_current_segment(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(CURRENT_SEGMENT_FILE));
+    let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
 }
 /// The segment the ring pointer names, if it names one that exists.
 pub(crate) fn current_segment(dir: &Path) -> Option<PathBuf> {

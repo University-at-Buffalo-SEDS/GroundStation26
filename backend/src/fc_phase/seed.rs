@@ -48,13 +48,19 @@
 //! no 60 s expiry; a persistent notice says so. A missing ring or one without
 //! FC rows seeds nothing. Reading the segment the pointer names is bounded by
 //! [`READ_LIMIT`] (past it: held fail-closed). Without a pointer (the first
-//! start after the update that added it, or a pointer that could not be
-//! written) the ring is scanned within its own one-time [`SCAN_LIMIT`]; past
-//! it, held fail-closed only if a segment with FC rows was seen (the FC table
-//! anywhere), else nothing is seeded. A pointer segment without FC rows is
-//! checked against the older segments within the same budget: FC rows there
-//! mean its start rows were lost (every segment starts with an FC row once
-//! the ring has them), held fail-closed. Both run before the safety and
+//! start after the update that added it, a pointer that could not be
+//! written, or a segment whose start rows failed) the ring is scanned newest
+//! first within its own [`SCAN_LIMIT`]; past it, held fail-closed only if a
+//! segment with FC rows was seen (the FC table anywhere), else nothing is
+//! seeded. Every segment this build opens starts with an FC row, in every
+//! mode: a pointer segment without one was written by an earlier build, and
+//! is checked against the older segments within the same budget, held
+//! fail-closed if one ended holding ([`ends_holding`]).
+//!
+//! In a mode or layout without the FC (test fire) the ring is judged all the
+//! same: nothing holds, but a hold it carries is kept and carried in the new
+//! recording, so the next start with the FC holds again ([`Seed::NoFcInMode`];
+//! all modes share one ring). Both run before the safety and
 //! telemetry tasks start; read-only opens never checkpoint or remove a
 //! write-ahead log.
 use crate::state::AppState;
@@ -141,8 +147,11 @@ fn fc_in_mode(state: &AppState) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seed {
-    /// This station mode has no Flight Computer.
-    NoFcInMode,
+    /// This station mode (or layout) has no Flight Computer: nothing holds
+    /// here, but what the recording says is judged all the same and a hold
+    /// it carries is kept in the new recording (`Tracker::kept_hold`), so the
+    /// next start with the FC judges it as this one would have.
+    NoFcInMode(Box<Seed>),
     /// No segment with rows, or no FC report in it.
     NoRow,
     /// The last FC report is not a post-launch phase.
@@ -171,7 +180,10 @@ impl Seed {
     /// One line for the start-up log.
     pub(crate) fn describe(&self) -> String {
         match self {
-            Seed::NoFcInMode => "no Flight Computer in this station mode".into(),
+            Seed::NoFcInMode(kept) => format!(
+                "no Flight Computer in this station mode, nothing held here; kept in the recording: {}",
+                kept.describe()
+            ),
             Seed::NoRow => "no FC report on record".into(),
             Seed::NotPostLaunch => "last FC report not post-launch".into(),
             Seed::Released => "the hold was ended by Reset all or a Launch unlock".into(),
@@ -264,17 +276,20 @@ pub(crate) async fn seed_post_launch_hold(
     root: &Path,
     clock: StartClock,
 ) -> Seed {
-    if !fc_in_mode(state) {
-        return Seed::NoFcInMode;
+    // Judged in every mode: in one without the FC a hold is kept, not held.
+    let active = fc_in_mode(state);
+    let seed = judge(state, root, clock, active).await;
+    if active {
+        seed
+    } else {
+        Seed::NoFcInMode(Box::new(seed))
     }
-    let found = last_segment(root).await;
-    if !matches!(found, Found::Nothing) {
-        // FC rows on record: every new segment starts with one.
-        state.fc_phase.note_ring_has_fc();
-    }
-    let last = match found {
+}
+
+async fn judge(state: &AppState, root: &Path, clock: StartClock, active: bool) -> Seed {
+    let last = match last_segment(root).await {
         Found::Nothing => return Seed::NoRow,
-        Found::Unsure(why) => return seed_unsure(state, why),
+        Found::Unsure(why) => return seed_unsure(state, why, active),
         Found::Last(last) => last,
     };
     if last.released {
@@ -293,6 +308,7 @@ pub(crate) async fn seed_post_launch_hold(
             state,
             "the hold before this start was itself held because the recording could not be judged"
                 .into(),
+            active,
         );
     }
     let Some(phase) = crate::types::u8_to_flight_state(fc.value).filter(|p| post_launch(*p)) else {
@@ -309,9 +325,7 @@ pub(crate) async fn seed_post_launch_hold(
         None if !last.unfinished && !SEED_AFTER_CLEAN_STOP => return Seed::CleanStop,
         None => {}
     }
-    state
-        .fc_phase
-        .seed_hold(crate::gse::automatic_generation(state), fc.value);
+    seed(state, fc.value, active);
     let label = crate::mission_phase::detailed_label(phase);
     let when = match age {
         Some(age) => format!("{} min ago", age / 60_000),
@@ -322,28 +336,46 @@ pub(crate) async fn seed_post_launch_hold(
         format!(
             "Station started after the recording ended with the Flight Computer reporting {label} ({when})"
         ),
+        active,
     );
     Seed::Seeded { phase, age_ms: age }
 }
 
-/// Holds fail-closed and says why.
-fn seed_unsure(state: &AppState, why: String) -> Seed {
-    log::warn!("FC post-launch seed: {why}; held fail-closed");
+/// Seeds the hold with `phase`. Without the FC in this mode or layout it is
+/// kept, not held: it does not count, and is carried in the recording.
+fn seed(state: &AppState, phase: u8, active: bool) {
     state
         .fc_phase
-        .seed_unsure_hold(crate::gse::automatic_generation(state));
+        .seed_hold(crate::gse::automatic_generation(state), phase);
+    if !active {
+        state.fc_phase.note_layout(&state.layout_expected_boards());
+    }
+}
+
+/// Holds fail-closed and says why.
+fn seed_unsure(state: &AppState, why: String, active: bool) -> Seed {
+    log::warn!("FC post-launch seed: {why}; held fail-closed");
+    seed(state, super::UNSURE_PHASE, active);
     notify(
         state,
         format!(
             "Station started and could not tell whether the Flight Computer was past Launch when recording stopped ({why}), so it holds as if it were"
         ),
+        active,
     );
     Seed::Unsure(why)
 }
 
 /// The persistent notice for a seeded hold: what started it, what is off,
 /// and what ends it.
-fn notify(state: &AppState, what: String) {
+/// Without the FC in this mode nothing holds: logged only.
+fn notify(state: &AppState, what: String, active: bool) {
+    if !active {
+        log::info!(
+            "{what}: no Flight Computer in this station mode, so nothing is held here; the hold is kept in the recording for the next start with one"
+        );
+        return;
+    }
     let unlock = state
         .launch_history
         .try_lock()
@@ -420,17 +452,23 @@ async fn last_segment(root: &Path) -> Found {
                 unfinished,
             }),
             Ok(Ok(Read::NoTable | Read::Empty)) => {
-                // Once the ring holds FC rows every segment starts with one
-                // (`Tracker::segment_start_write`): none here while an older
-                // segment has them means this segment's start rows were lost.
-                let older = all.into_iter().filter(|other| *other != path).collect();
-                if older_fc_rows(older, SCAN_LIMIT, |path| async move {
+                // Every segment this build opens starts with an FC row
+                // (`Tracker::segment_start_write`), and the pointer is
+                // removed when those rows fail: a pointer segment without
+                // one was written by an earlier build. If an older segment
+                // ended holding, a hold may have been lost with it.
+                let older = all
+                    .into_iter()
+                    .rev()
+                    .filter(|other| *other != path)
+                    .collect();
+                if older_hold(older, SCAN_LIMIT, |path| async move {
                     read_segment(&path).await
                 })
                 .await
                 {
                     Found::Unsure(
-                        "the segment written last has no FC rows while an older segment has them"
+                        "the segment written last has no FC rows while an older segment ended holding"
                             .into(),
                     )
                 } else {
@@ -445,8 +483,9 @@ async fn last_segment(root: &Path) -> Found {
             }
         };
     }
+    // Newest first (by name: only the order of the reads, never the verdict).
     scan_without_pointer(
-        all,
+        all.into_iter().rev().collect(),
         SCAN_LIMIT,
         |path| async move { read_segment(&path).await },
     )
@@ -498,9 +537,10 @@ where
     }
 }
 
-/// Whether any of `paths` holds FC rows: past `budget`, whether one with
-/// the FC table was seen. A segment that cannot be read is not evidence.
-async fn older_fc_rows<F, Fut>(paths: Vec<PathBuf>, budget: Duration, read: F) -> bool
+/// Whether any of `paths` ended holding (`ends_holding`), stopping at the
+/// first that did: past `budget`, whether one with the FC table was seen. A
+/// segment that cannot be read is not evidence.
+async fn older_hold<F, Fut>(paths: Vec<PathBuf>, budget: Duration, read: F) -> bool
 where
     F: Fn(PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<Read, String>>,
@@ -509,9 +549,11 @@ where
     let scan = async {
         for path in paths {
             match read(path).await {
-                Ok(Read::Rows(..)) => return true,
-                Ok(Read::Empty) => seen.store(true, std::sync::atomic::Ordering::Relaxed),
+                Ok(read) if ends_holding(&read) => return true,
                 Ok(Read::NoTable) | Err(_) => {}
+                Ok(Read::Empty | Read::Rows(..)) => {
+                    seen.store(true, std::sync::atomic::Ordering::Relaxed)
+                }
             }
         }
         false
@@ -519,6 +561,18 @@ where
     tokio::time::timeout(budget, scan)
         .await
         .unwrap_or_else(|_| seen.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A segment that ended with a hold on record: its last FC row post-launch
+/// (or held fail-closed) within [`END_SLACK_MS`] of its end, not released.
+fn ends_holding(read: &Read) -> bool {
+    let Read::Rows(end, Some(fc), released) = read else {
+        return false;
+    };
+    !released
+        && fc.until(end) <= END_SLACK_MS
+        && (fc.value == super::UNSURE_PHASE
+            || crate::types::u8_to_flight_state(fc.value).is_some_and(post_launch))
 }
 
 /// What one segment holds.
@@ -716,7 +770,7 @@ mod scan_tests {
         ));
     }
 
-    /// The one-time scan has its own budget, well past the pointer read's.
+    /// The scan has its own budget, well past the pointer read's.
     #[test]
     fn the_scan_budget_is_its_own_and_longer() {
         assert!(SCAN_LIMIT >= READ_LIMIT * 10);

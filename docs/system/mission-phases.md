@@ -110,14 +110,15 @@ state alone (the HITL column above).
   `fc_phase_report` table, ahead of the required-boards gate and every acceptance gate
   (accepted by the station or not; an Aborted station accepts none), on each change and
   at least every 5 s. Each row carries the station wall clock, the time since boot and the
-  boot id. The table is created with the first row, so recordings without FC reports
-  keep their schema. Rows that are not FC reports are marked (`kind`): a seeded hold
-  still active with the FC unheard is carried forward every 5 s (`kind` 1), so a further
-  restart seeds again; each new segment starts with the FC's phase at once whenever a hold
-  lasts (its last report restated, `kind` 2, or the carried phase); once this run has
-  written an FC row, an alive row every 5 s while nothing else is written (`kind` 3) says
-  the recording still ran, and each new segment then starts with one; Reset all and a
-  Launch unlock that end an active hold write an ended marker (`kind` 4, restated as a new
+  boot id. Every segment starts with a row of this table, in every station mode (all
+  modes share one ring). Rows that are not FC reports are marked (`kind`): a seeded hold
+  not ended, with the FC unheard, is carried forward every 5 s (`kind` 1), so a further
+  restart seeds again, also in a mode or layout without the FC where it does not count;
+  each new segment starts with the FC's phase at once whenever a hold lasts or is kept
+  (its last report restated, `kind` 2, or the carried phase), else with the FC's report
+  of the last 5 s restated, else with an alive row (`kind` 3), and an alive row follows
+  every 5 s while nothing else is written, so the recording still ran; Reset all and a
+  Launch unlock that end a hold write an ended marker (`kind` 4, restated as a new
   segment opens until the FC reports a pre-launch phase), so a restart does not seed the
   ended hold again. Only the segment written last counts: the one the
   ring pointer `rolling/current-segment` names (rewritten and flushed as each segment
@@ -126,15 +127,17 @@ state alone (the HITL column above).
   judged: if that segment cannot be read (or the read passes 1.5 s), or there is no
   pointer while segments hold FC rows, the station cannot tell how the recording ended and
   holds fail-closed, with the notice saying so (carried forward with the value 255, so a
-  further restart holds again). A pointer that cannot be replaced is removed, and it is
-  not moved to a segment whose start rows could not be written. Once the ring holds FC
-  rows every segment starts with one, so a pointer segment without FC rows while an older
-  segment has them (its start rows lost) holds fail-closed too. Without a pointer (the
-  first start after the update that added it), or when the pointer segment has no FC
-  rows, the ring is scanned within 15 s; past that it holds fail-closed only if a segment
-  with the FC table was seen, else nothing is seeded. This can delay station start by up
-  to 15 s only in those cases (a ring the FC has never reported into is scanned at each
-  start); a pointer segment with FC rows is read in at most 1.5 s. It seeds when:
+  further restart holds again). A pointer that cannot be replaced is removed, and so is
+  the pointer when a new segment's start rows cannot be written: the next start then
+  scans the ring and holds fail-closed. A pointer segment without FC rows was written by
+  an earlier build (before every segment started with one): it holds fail-closed if an
+  older segment ended holding (its last FC row post-launch or 255, within 65 s of its
+  end, not ended), else nothing is seeded. Without a pointer (the first start after the
+  update that added it), or with a pointer segment without FC rows, the ring is scanned
+  newest first within 15 s, stopping at the first evidence; past that it holds
+  fail-closed only if a segment with the FC table was seen. This can delay station start
+  by up to 15 s only in those cases, which a ring written by this build no longer has;
+  otherwise the pointer segment is read in at most 1.5 s. It seeds when:
   - no ended marker is there without a pre-launch FC report after it;
   - the FC's last row there is Launch, a flight phase, Landed or Recovery;
   - it is within 65 s (the live hold plus one recording interval) of that segment's last
@@ -170,10 +173,17 @@ state alone (the HITL column above).
   decides it (an open pending, else the confirmed state, else closed), and dispatch sends
   an open during the hold only with a confirmation admitted for it in the last 10 s, so a
   toggle admitted as a close that became an open is not sent. Closes are never gated
-  (`overpressure::supply_open_refusal`, `supply_open_dispatch_refusal`). A persistent notification says all of this. No hold
-  is seeded, and a seeded hold does not count, in a station mode without a Flight Computer
-  (test fire, or a current layout without one: noted at the mode switch, checked again each
-  second while a hold is seeded, and the hold counts again once the FC is back). Reset all
+  (`overpressure::supply_open_refusal`, `supply_open_dispatch_refusal`). The confirmation
+  is admitted only after the press passed every admission gate, and the press takes it as
+  it leaves the command queue, so a press dropped before dispatch, or a close of that
+  supply, leaves none behind. A persistent notification says all of this. Nothing holds,
+  and a seeded hold does not count, in a station mode without a Flight Computer (test
+  fire, or a current layout without one: noted at the mode switch, checked again each
+  second while a hold is seeded, and the hold counts again once the FC is back). The
+  recording is still judged at a start in such a mode and a hold it carries is kept
+  (logged, no notice): carried in the new recording until the FC reports a pre-launch
+  phase, Reset all or a Launch unlock, so the next start with the FC judges the ring as
+  this one would have (`Seed::NoFcInMode`). Reset all
   is admitted and completes with the FC absent or still reporting a flight phase
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing ring, or one
   without FC rows, seeds nothing. The reads are bounded (1.5 s for the segment written

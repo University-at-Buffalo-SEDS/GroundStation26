@@ -778,13 +778,32 @@ async fn the_command_loop_sends_a_supply_open_only_with_its_permit() {
     let after_close = state
         .fc_phase
         .take_supply_open_permit(0, crate::gse::overpressure::SUPPLY_OPEN_PERMIT);
+    // A press dropped before its arm (its manual claim refused: another
+    // generation) takes its permit with it.
+    state.fc_phase.permit_supply_open(0);
+    commands
+        .try_send(TelemetryCommand::QueuedOperator {
+            launch_hold: None,
+            recovery_origin: None,
+            launch_revision: None,
+            generation: generation + 1,
+            command: Box::new(TelemetryCommand::Nitrogen),
+            plumbing_origin: None,
+        })
+        .unwrap();
+    queue(TelemetryCommand::Postinit);
+    let fourth = processed(state.clone()).await;
+    let after_drop = state
+        .fc_phase
+        .take_supply_open_permit(0, crate::gse::overpressure::SUPPLY_OPEN_PERMIT);
     state.request_shutdown();
     worker.await.unwrap();
     assert!(
-        warm && first && second && third,
+        warm && first && second && third && fourth,
         "the loop handled every press"
     );
     assert!(!after_close, "a close drops the permit");
+    assert!(!after_drop, "a dropped press drops the permit");
     let notes: Vec<_> = state
         .notifications_snapshot()
         .into_iter()
@@ -821,8 +840,12 @@ async fn a_supply_open_permit_expires_and_a_close_drops_it() {
             .fc_phase
             .take_supply_open_permit(1, crate::gse::overpressure::SUPPLY_OPEN_PERMIT)
     );
+    // Any press of that supply leaving the queue takes it: a close too.
     state.fc_phase.permit_supply_open(1);
-    state.fc_phase.clear_supply_open_permit(1);
+    assert!(crate::gse::overpressure::take_dequeued_supply_permit(
+        &state,
+        &TelemetryCommand::NitrousClose
+    ));
     assert!(
         !state
             .fc_phase

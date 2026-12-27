@@ -145,6 +145,8 @@ pub async fn telemetry_task(
                     crate::operator_queue::serve(&state, &mut rx, request);
                 }
                 Some(cmd) = rx.recv() => {
+                    // Before any drop below: a dropped press takes its permit with it.
+                    let supply_permit = crate::gse::overpressure::take_dequeued_supply_permit(&state, &cmd);
                     if crate::fill_recording::dispatch_queued(&state, &cmd) { continue; }
                     if let TelemetryCommand::ColdFlowPanelRelease{key,generation,awaiting_at_edge}=cmd {
                         crate::gse::cold_flow::dispatch_panel(&state,crate::gse::cold_flow::PanelIntent{key,generation,awaiting_at_edge}).await;
@@ -471,14 +473,10 @@ pub async fn telemetry_task(
                                 // the operator's confirmation admitted for it.
                                 if !is_on
                                     && let Some(reason) =
-                                        crate::gse::overpressure::supply_open_dispatch_refusal(&state, 0)
+                                        crate::gse::overpressure::supply_open_dispatch_refusal(&state, supply_permit)
                                 {
                                     emit_notification_warning(&state, format!("Nitrogen not sent: {reason}"));
                                     continue;
-                                }
-                                if is_on {
-                                    // A close leaves no open permit behind.
-                                    state.fc_phase.clear_supply_open_permit(0);
                                 }
                                 queue_guarded_fill_command(
                                     &state,
@@ -492,7 +490,6 @@ pub async fn telemetry_task(
                                 gs_debug_println!("Nitrogen command sent {:?}", cmd);
                             }
                         TelemetryCommand::NitrogenClose => {
-                                state.fc_phase.clear_supply_open_permit(0);
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,
@@ -519,14 +516,10 @@ pub async fn telemetry_task(
                                 // the operator's confirmation admitted for it.
                                 if !is_on
                                     && let Some(reason) =
-                                        crate::gse::overpressure::supply_open_dispatch_refusal(&state, 1)
+                                        crate::gse::overpressure::supply_open_dispatch_refusal(&state, supply_permit)
                                 {
                                     emit_notification_warning(&state, format!("Nitrous not sent: {reason}"));
                                     continue;
-                                }
-                                if is_on {
-                                    // A close leaves no open permit behind.
-                                    state.fc_phase.clear_supply_open_permit(1);
                                 }
                                 queue_guarded_fill_command(
                                     &state,
@@ -540,7 +533,6 @@ pub async fn telemetry_task(
                                 gs_debug_println!("Nitrous command sent: {:?}", cmd);
                             }
                         TelemetryCommand::NitrousClose => {
-                                state.fc_phase.clear_supply_open_permit(1);
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,

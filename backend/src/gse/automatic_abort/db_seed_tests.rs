@@ -1044,8 +1044,9 @@ async fn a_seeded_hold_refuses_fills_until_reset_all() {
     let _ = std::fs::remove_file(path);
 }
 
-/// Test fire has no Flight Computer: nothing is seeded, and a seeded hold
-/// does not count there.
+/// Test fire has no Flight Computer: nothing holds there (the recording is
+/// still judged, and a hold it carries kept), and a seeded hold does not
+/// count there.
 #[tokio::test]
 async fn test_fire_seeds_nothing() {
     crate::mode_suite!(TestFire);
@@ -1061,8 +1062,19 @@ async fn test_fire_seeds_nothing() {
         true,
     )
     .await;
-    assert_eq!(seed(&state, &root, RAN_ON).await, Seed::NoFcInMode);
-    assert!(free(&state));
+    let seeded = seed(&state, &root, RAN_ON).await;
+    assert!(
+        matches!(&seeded, Seed::NoFcInMode(kept) if matches!(**kept, Seed::Seeded { .. })),
+        "{seeded:?}"
+    );
+    assert!(free(&state), "kept, not held");
+    assert!(
+        state
+            .fc_phase
+            .carry_write(crate::gse::automatic_generation(&state))
+            .is_some(),
+        "kept: carried in the recording"
+    );
     state
         .fc_phase
         .seed_hold_for_test(crate::gse::automatic_generation(&state));
@@ -1076,9 +1088,9 @@ async fn test_fire_seeds_nothing() {
 }
 
 /// A runtime switch to a layout without the Flight Computer (a custom HITL
-/// layout, say): a seeded hold stops counting, nothing is refused or carried
-/// for it, and it counts again once the layout names the FC (the carry tick
-/// reads the current layout each second).
+/// layout, say): a seeded hold stops counting and nothing is refused for it,
+/// but it is still carried in the recording, and it counts again once the
+/// layout names the FC (the carry tick reads the current layout each second).
 #[tokio::test]
 async fn a_layout_without_the_fc_ignores_a_seeded_hold() {
     crate::mode_suite!(Normal, Testing, Hitl);
@@ -1103,7 +1115,10 @@ async fn a_layout_without_the_fc_ignores_a_seeded_hold() {
     );
     assert!(!refused());
     assert!(!state.fc_phase.seeded_hold(generation));
-    assert!(state.fc_phase.carry_write(generation).is_none());
+    assert!(
+        state.fc_phase.carry_write(generation).is_some(),
+        "kept: still carried, so a restart with the FC holds again"
+    );
     // This mode's layout names the FC: the tick restores the hold.
     crate::fc_phase::seed::carry_forward_once(&state);
     assert!(!free(&state) && refused(), "the FC back in the layout");
@@ -1159,52 +1174,133 @@ async fn the_fc_report_after_an_ended_marker_is_recorded_at_once() {
     let _ = std::fs::remove_file(path);
 }
 
-/// The segment the pointer names has no FC rows while an older one has them:
-/// its start rows were lost, held fail-closed. A ring with no FC rows
-/// anywhere (the first starts after the update) seeds nothing.
+/// The segment the pointer names has no FC rows (an earlier build wrote it:
+/// this one starts every segment with one): held fail-closed only if an
+/// older segment ended holding. Older segments with FC rows that did not
+/// (a test fire session after Idle days) seed nothing, nor does a ring with
+/// no FC rows anywhere (the first starts after the update).
 #[tokio::test]
-async fn a_pointer_segment_without_fc_rows_holds_only_if_an_older_one_has_them() {
+async fn a_pointer_segment_without_fc_rows_holds_only_if_an_older_one_ended_holding() {
     crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
-    for older_rows in [true, false] {
+    let recovery = FlightState::Recovery as u8;
+    let idle = FlightState::Idle as u8;
+    for (older, holds) in [
+        (vec![(now - 39 * MIN, recovery)], true),
+        (vec![(now - 39 * MIN, idle)], false),
+        // Recovery, then Idle: it did not end holding.
+        (
+            vec![(now - 39 * MIN, recovery), (now - 38 * MIN, idle)],
+            false,
+        ),
+        (vec![], false),
+    ] {
         let (state, _router, _seen, path) = fixture().await;
         state.set_preexisting_flight_state_for_test(FlightState::Idle);
         let root = temp("pointer-empty");
-        let fc: &[(i64, u8)] = if older_rows {
-            &[(now - 39 * MIN, FlightState::Idle as u8)]
-        } else {
-            &[]
-        };
-        segment(&root, now - 40 * MIN, fc, &[], false).await;
+        segment(&root, now - 40 * MIN, &older, &[], false).await;
         // Written after it, named by the pointer, without FC rows.
         segment(&root, now - 2 * MIN, &[], &[], false).await;
         let seeded = seed(&state, &root, RESTARTED).await;
-        if older_rows {
+        if holds {
             assert!(matches!(seeded, Seed::Unsure(_)), "{seeded:?}");
         } else {
-            assert_eq!(seeded, Seed::NoRow);
+            assert_eq!(seeded, Seed::NoRow, "{older:?}");
         }
-        assert_eq!(held(&state), older_rows);
+        assert_eq!(held(&state), holds);
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// Once FC rows exist (this run, or in the ring at start) every new segment
-/// starts with an FC row, so a pointer segment without one means lost rows.
+/// Every new segment starts with an FC row, in every mode, FC rows on
+/// record or not: an alive row when nothing else is due.
 #[tokio::test]
-async fn every_segment_starts_with_an_fc_row_once_the_ring_has_them() {
-    crate::mode_suite!(Normal, Testing);
+async fn every_segment_starts_with_an_fc_row() {
+    crate::mode_suite!(Normal, Testing, TestFire);
     let (state, _router, _seen, path) = fixture().await;
     let generation = crate::gse::automatic_generation(&state);
-    assert!(state.fc_phase.segment_start_write(generation).is_none());
-    state.fc_phase.note_ring_has_fc();
     assert!(matches!(
         state.fc_phase.segment_start_write(generation),
         Some(crate::telemetry_db::DbWrite::FcPhase { kind, .. })
             if kind == crate::fc_phase::RowKind::Alive as i64
     ));
     let _ = std::fs::remove_file(path);
+}
+
+/// The rows a station writes for a segment: its start row, and the row due
+/// 5 s later (carried or alive), as (value, kind).
+fn segment_writes(state: &AppState) -> Vec<(u8, crate::fc_phase::RowKind)> {
+    use crate::fc_phase::RowKind as K;
+    let generation = crate::gse::automatic_generation(state);
+    let start = state.fc_phase.segment_start_write(generation);
+    state
+        .fc_phase
+        .age_records_for_test(std::time::Duration::from_secs(6));
+    let next = state
+        .fc_phase
+        .carry_write(generation)
+        .or_else(|| state.fc_phase.alive_write());
+    [start, next]
+        .into_iter()
+        .map(|write| match write {
+            Some(crate::telemetry_db::DbWrite::FcPhase { f_state, kind, .. }) => {
+                let kind = [K::Live, K::Carried, K::Restated, K::Alive, K::Ended]
+                    .into_iter()
+                    .find(|k| *k as i64 == kind)
+                    .unwrap();
+                (f_state as u8, kind)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// All modes share one ring. A hold on record from a normal session, then a
+/// test fire session (nothing held there, the hold kept and carried), then a
+/// normal start: it still holds. Idle days, then test fire, then a normal
+/// start with the FC off: nothing held.
+#[tokio::test]
+async fn a_test_fire_session_keeps_what_the_ring_says() {
+    crate::mode_suite!(Normal);
+    let now = NOW_MS as i64;
+    for (phase, holds) in [(FlightState::Coast, true), (FlightState::Idle, false)] {
+        let root = temp("modes");
+        segment(
+            &root,
+            now - 40 * MIN,
+            &[(now - 3 * MIN, phase as u8)],
+            &[],
+            false,
+        )
+        .await;
+        // A test fire session.
+        let writes = {
+            let _mode =
+                crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::TestFire);
+            let (state, _router, _seen, path) = fixture().await;
+            state.set_preexisting_flight_state_for_test(FlightState::Idle);
+            let seeded = seed(&state, &root, RAN_ON).await;
+            assert!(matches!(seeded, Seed::NoFcInMode(_)), "{seeded:?}");
+            assert!(free(&state), "nothing held in test fire");
+            let writes = segment_writes(&state);
+            let _ = std::fs::remove_file(path);
+            writes
+        };
+        let rows: Vec<Row> = writes
+            .iter()
+            .zip([now - 2 * MIN, now - 10_000])
+            .map(|((value, kind), at)| (at, *value, *kind))
+            .collect();
+        segment_rows(&root, now - 2 * MIN, &rows, &[], false, None).await;
+        // The next normal start, the FC off.
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let seeded = seed(&state, &root, RAN_ON).await;
+        assert_eq!(held(&state), holds, "{phase:?}: {writes:?} {seeded:?}");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The ended marker is written only when a hold was active: a Launch unlock
