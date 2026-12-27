@@ -731,9 +731,12 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     serde_json::json!({"type":"waiting","reason":"disabled","remaining_ms":moderation::millis(left),"message":moderation::disabled_text(left)}),
                     moderation.disabled_until(&account),
                 ))
-            } else if rejoin && moderation.fenced(&group, now) {
+            } else if (rejoin || watch) && moderation.fenced(&group, now) {
                 // A kick wins over an automatic rejoin that raced it, even
-                // one that asks to wait.
+                // one that asks to wait. A watch is held off whatever it
+                // sends: it may have missed the notice and has no way to say
+                // it is rejoining, so only a join by hand from the phone (or
+                // browser) of its group lifts the fence.
                 Some((moderation::kicked_refusal(), serde_json::Value::Null, None))
             } else if peers.len() >= limits.max_participants {
                 let n = peers.len();
@@ -744,7 +747,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     None,
                 ))
             } else {
-                if !rejoin {
+                if !rejoin && !watch {
                     // A join by hand after a kick is allowed.
                     moderation.unfence(&group);
                 }

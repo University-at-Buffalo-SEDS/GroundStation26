@@ -112,7 +112,7 @@ sees them). The station enforces each action; none is a client flag.
 | --- | --- | --- |
 | **Mute** / Unmute | Drops the account's audio and refuses its floor requests (it never goes on air), on every session of that account, including a later rejoin. | "Muted by an admin"; Mute and push to talk are unavailable until an administrator unmutes. |
 | **Deafen** / Undeafen | Sends the account no voice or radio audio. | "Deafened by an admin · you hear nothing". |
-| **Remove from call** (kick) | Removes that session (and the watch it linked) at once, and refuses that session's *automatic* rejoins until it joins again by hand (at most an hour). A kick is not a ban. | "Removed from the call by an admin"; the page does not rejoin. |
+| **Remove from call** (kick) | Removes that session (and the watch it linked) at once, and refuses that session's *automatic* rejoins, and every join from its watch, until the session joins again by hand (at most an hour). A kick is not a ban. | "Removed from the call by an admin"; the page does not rejoin. |
 | **Disable voice** for 5, 10, 30 or 60 min (1–1440 over the API) | Removes every session of the account and refuses it until the time ends or an administrator lifts it. A page waiting at the station is admitted the moment it ends (a timer at the station, not polling). | "Voice disabled for 10 min by an admin"; the page keeps its intent and rejoins when it ends. |
 
 Administrators in the call see the disabled accounts with their remaining
@@ -126,8 +126,13 @@ their own account; administrators can moderate each other.
 its socket closes; the station sends that notice even when the connection
 was busy sending audio. If the notice is lost anyway, the page's automatic
 rejoin carries `"rejoin": true`, and the station answers it with the same
-`kicked` error, so the page stops. Watches do not retry `kicked` or
-`disabled` refusals (no "full" in the text).
+`kicked` error, so the page stops. A watch cannot say whether it is
+rejoining, so for the same hour every join from a watch linked to the
+kicked session (the station groups a phone session with its watches) is
+refused with `kicked`, flag or not, even if the watch missed the notice.
+Only a join by hand from the phone or browser of that session ends the
+fence for its watches too. Watches do not retry `kicked` or `disabled`
+refusals (no "full" in the text); they still retry a full call.
 
 Every action is written to the station's messages and the log, like a
 confirmed setting change ("Voice moderation: ada muted bob in voice chat");
@@ -380,7 +385,9 @@ waiting client admitted when a place frees, no traffic while it waits),
 server mute (frames dropped, no floor, survives a rejoin, only an
 administrator unmutes), deafen, the kick against an automatic rejoin (the
 notice arrives while the kicked client streams audio, a raced rejoin is
-refused, a join by hand is not), a disable (removal, the administrator's
+refused, a join by hand is not), the linked watch held off after a kick
+(refused with `kicked` with or without waiting, until the phone joins by
+hand; a full call still refuses it with "full"), a disable (removal, the administrator's
 remaining time, lifting it admits the waiter) and its expiry without
 polling; `voice::moderation::unit` the state rules. In the frontend,
 `tests/station-voice-rejoin_browser.mjs` checks the page's rejoin, full,

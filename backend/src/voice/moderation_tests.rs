@@ -7,6 +7,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 struct Moderated {
     _root: crate::recording_export::tests::TestDirectory,
+    app: Arc<AppState>,
     address: std::net::SocketAddr,
     state: Arc<VoiceState>,
 }
@@ -45,12 +46,13 @@ async fn moderated(bots: usize, max_participants: usize) -> Moderated {
         Arc::new(VoiceHub::default()),
         limits,
     ));
-    let router = router(state.clone()).with_state(app);
+    let router = router(state.clone()).with_state(app.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Moderated {
         _root: root,
+        app,
         address,
         state,
     }
@@ -315,6 +317,78 @@ async fn a_kick_beats_an_automatic_rejoin_but_not_a_join_by_hand() {
     // Joining again by hand is allowed (a kick is not a ban) and ends the fence.
     let (_, manual) = auth(&m, "bot1-token", serde_json::json!({})).await;
     assert_eq!(manual["type"], "joined");
+}
+
+/// A voice watch token linked to the session `parent`.
+async fn watch_of(m: &Moderated, parent: &str) -> String {
+    let principal = m
+        .app
+        .auth
+        .authorize_token(&m.app.auth_db, Some(parent), Permission::ViewData)
+        .await
+        .unwrap();
+    let grant = m
+        .app
+        .auth
+        .issue_watch_token(
+            &m.app.auth_db,
+            parent,
+            &principal,
+            "wrist",
+            &[],
+            true,
+            |_| false,
+        )
+        .await
+        .unwrap();
+    assert!(grant.voice);
+    grant.token
+}
+
+#[tokio::test]
+async fn a_kick_holds_off_the_linked_watch_until_the_phone_joins_by_hand() {
+    let m = moderated(3, 3).await;
+    let watch = watch_of(&m, "bot1-token").await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (mut phone, phone_id) = joined(&m, 1).await;
+    let (mut wrist, joined_watch) = auth(&m, &watch, serde_json::json!({"codec":"opus"})).await;
+    assert_eq!(joined_watch["device"], "watch", "{joined_watch}");
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"kick","peer":phone_id})).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(first_of(&mut phone, &["error"]).await["code"], "kicked");
+    assert_eq!(first_of(&mut wrist, &["error"]).await["code"], "kicked");
+    assert!(closes_within(&mut wrist, Duration::from_secs(3)).await);
+    // A watch that missed the notice sends no rejoin flag; it is refused
+    // anyway, waiting or not, and the reason is not one it retries on.
+    for extra in [
+        serde_json::json!({"codec":"opus"}),
+        serde_json::json!({"codec":"opus","wait":true}),
+    ] {
+        let (_, refused) = auth(&m, &watch, extra).await;
+        assert_eq!(refused["type"], "error");
+        assert_eq!(refused["code"], "kicked");
+        assert!(!refused["message"].as_str().unwrap().contains("full"));
+    }
+    // The phone joining by hand ends the fence for its watch too.
+    let (_phone_again, _) = joined(&m, 1).await;
+    // A full call still refuses the watch with the reason it retries on.
+    let (mut bob2, _) = joined(&m, 2).await;
+    let (_, full) = auth(&m, &watch, serde_json::json!({"codec":"opus"})).await;
+    assert_eq!(full["code"], "full");
+    assert!(full["message"].as_str().unwrap().contains("full"), "{full}");
+    let _ = bob2.close(None).await;
+    assert!(closes_within(&mut bob2, Duration::from_secs(3)).await);
+    let admitted = loop {
+        let (_ws, reply) = auth(&m, &watch, serde_json::json!({"codec":"opus"})).await;
+        if reply["type"] == "joined" {
+            break reply;
+        }
+        assert_eq!(reply["code"], "full", "{reply}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(admitted["device"], "watch");
 }
 
 #[tokio::test]
