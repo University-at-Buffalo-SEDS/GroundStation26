@@ -928,10 +928,12 @@ async fn motor_fixtures(model: &crate::apogee_planner::hybrid::Loaded) {
         let _mode = thread_mode(Mode::Normal);
         a_bundle_leaves_the_motor_data_out(&root.0, &state, model).await;
     }
-    let mut status = tracked(LIVE_PREDICTION);
-    status["motor_prediction"] = crate::motor_prediction::contract_example(T0);
+    // Testing mode before the example: its motor setup's purpose follows the
+    // station mode (static fire in test fire and the ground test).
     let _mode = thread_mode(Mode::Testing);
     let _sim = crate::flight_sim::test_support::thread_sim(true);
+    let mut status = tracked(LIVE_PREDICTION);
+    status["motor_prediction"] = crate::motor_prediction::contract_example(T0);
     for (name, value) in [
         (LIVE_PREDICTION, status),
         (GROUND_TEST_RUN, ground_test_run(&state)),
