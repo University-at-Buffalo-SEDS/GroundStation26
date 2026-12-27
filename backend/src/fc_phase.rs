@@ -213,9 +213,10 @@ impl Tracker {
         last.written = Some(std::time::Instant::now());
         Some(report_row(phase, RowKind::Carried))
     }
-    /// The first row of a new segment: the FC's live report of the last
-    /// [`RECORD_EVERY`] restated, or else a seeded hold's carried phase, so
-    /// a segment never starts without the FC's phase.
+    /// The first row of a new segment. While a hold lasts: the FC's last
+    /// report restated whatever its age, or else the seeded phase carried.
+    /// After a hold was ended: the ended marker again. Otherwise the FC's
+    /// live report of the last [`RECORD_EVERY`] restated.
     pub(crate) fn segment_start_write(
         &self,
         generation: u64,
@@ -253,11 +254,13 @@ impl Tracker {
         Some(report_row(0, RowKind::Alive))
     }
     /// The ended marker as the hold is released (Reset all, Launch unlock),
-    /// once this run has written any FC row.
+    /// once this run has written any FC row. The FC's next report is then
+    /// recorded at once, not up to [`RECORD_EVERY`] later.
     pub(crate) fn ended_write(&self) -> Option<crate::telemetry_db::DbWrite> {
         let mut last = self.2.lock().unwrap();
         last.written?;
         last.written = Some(std::time::Instant::now());
+        last.live = None;
         Some(report_row(0, RowKind::Ended))
     }
     /// The hold was released (Launch unlock) or ended by Reset all (another

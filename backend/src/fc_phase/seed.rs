@@ -46,9 +46,14 @@
 //! A seeded hold lasts until the FC reports a pre-launch phase or Reset all
 //! boards completes (or Launch is unlocked, when a Launch is on record), with
 //! no 60 s expiry; a persistent notice says so. A missing ring or one without
-//! FC rows seeds nothing. The read is bounded by [`READ_LIMIT`] (past it:
-//! held fail-closed) and runs before the safety and telemetry tasks start;
-//! read-only opens never checkpoint or remove a write-ahead log.
+//! FC rows seeds nothing. Reading the segment the pointer names is bounded by
+//! [`READ_LIMIT`] (past it: held fail-closed). Without a pointer (the first
+//! start after the update that added it, or a pointer that could not be
+//! written) the ring is scanned within its own one-time [`SCAN_LIMIT`]; past
+//! it, held fail-closed only if a segment with FC rows was seen (the FC table
+//! anywhere), else nothing is seeded. Both run before the safety and
+//! telemetry tasks start; read-only opens never checkpoint or remove a
+//! write-ahead log.
 use crate::state::AppState;
 use crate::types::FlightState;
 use sqlx::Row;
@@ -69,8 +74,12 @@ pub(crate) const END_SLACK_MS: i64 =
 /// mid-flight still holds automatic aborts off; the way out is the FC's
 /// pre-launch report or Reset all.
 const SEED_AFTER_CLEAN_STOP: bool = true;
-/// The whole read, all segments together.
+/// Reading the segment the ring pointer names.
 const READ_LIMIT: Duration = Duration::from_millis(1500);
+/// Scanning the whole ring when there is no pointer: one time, after the
+/// update that added it (a real 142-segment ring took 0.4 s cold on NVMe; an
+/// SD card is slower).
+const SCAN_LIMIT: Duration = Duration::from_secs(15);
 /// Before this (2020-01-01 UTC) a wall clock is taken as not set.
 const CLOCK_SET_MS: i64 = 1_577_836_800_000;
 
@@ -255,11 +264,7 @@ pub(crate) async fn seed_post_launch_hold(
     if !fc_in_mode(state) {
         return Seed::NoFcInMode;
     }
-    let found = match tokio::time::timeout(READ_LIMIT, last_segment(root)).await {
-        Ok(found) => found,
-        Err(_) => Found::Unsure("reading the recording timed out".into()),
-    };
-    let last = match found {
+    let last = match last_segment(root).await {
         Found::Nothing => return Seed::NoRow,
         Found::Unsure(why) => return seed_unsure(state, why),
         Found::Last(last) => last,
@@ -398,15 +403,16 @@ async fn last_segment(root: &Path) -> Found {
     };
     if let Some(path) = current {
         let unfinished = unfinished(&path);
-        return match read_segment(&path).await {
-            Ok(Some((end, fc, released))) => Found::Last(LastSegment {
+        return match tokio::time::timeout(READ_LIMIT, read_segment(&path)).await {
+            Err(_) => Found::Unsure("reading the segment written last timed out".into()),
+            Ok(Ok(Read::Rows(end, fc, released))) => Found::Last(LastSegment {
                 fc,
                 end,
                 released,
                 unfinished,
             }),
-            Ok(None) => Found::Nothing,
-            Err(error) => {
+            Ok(Ok(Read::NoTable | Read::Empty)) => Found::Nothing,
+            Ok(Err(error)) => {
                 log::warn!("FC post-launch seed: {}: {error}", path.display());
                 Found::Unsure(format!(
                     "the segment written last could not be read: {error}"
@@ -414,26 +420,69 @@ async fn last_segment(root: &Path) -> Found {
             }
         };
     }
-    for path in &all {
-        match read_segment(path).await {
-            Ok(None) => {}
-            Ok(Some(_)) => {
-                return Found::Unsure(
-                    "the ring does not say which segment was written last".into(),
-                );
-            }
-            Err(error) => {
-                log::warn!("FC post-launch seed: {}: {error}", path.display());
-                return Found::Unsure(format!(
-                    "the ring does not say which segment was written last, and one could not be read: {error}"
-                ));
-            }
-        }
-    }
-    Found::Nothing
+    scan_without_pointer(
+        all,
+        SCAN_LIMIT,
+        |path| async move { read_segment(&path).await },
+    )
+    .await
 }
 
-type SegmentRows = Option<(FcRow, Option<FcRow>, bool)>;
+/// No ring pointer: any segment with FC rows (or one that cannot be read)
+/// leaves the segment written last unknown, held fail-closed. Past
+/// `budget`, held fail-closed only if a segment with the FC table was seen;
+/// else nothing.
+async fn scan_without_pointer<F, Fut>(paths: Vec<PathBuf>, budget: Duration, read: F) -> Found
+where
+    F: Fn(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<Read, String>>,
+{
+    let seen = std::sync::atomic::AtomicBool::new(false);
+    let scan = async {
+        for path in paths {
+            match read(path.clone()).await {
+                Ok(Read::NoTable) => {}
+                Ok(Read::Empty) => seen.store(true, std::sync::atomic::Ordering::Relaxed),
+                Ok(Read::Rows(..)) => {
+                    return Found::Unsure(
+                        "the ring does not say which segment was written last".into(),
+                    );
+                }
+                Err(error) => {
+                    log::warn!("FC post-launch seed: {}: {error}", path.display());
+                    return Found::Unsure(format!(
+                        "the ring does not say which segment was written last, and one could not be read: {error}"
+                    ));
+                }
+            }
+        }
+        Found::Nothing
+    };
+    match tokio::time::timeout(budget, scan).await {
+        Ok(found) => found,
+        Err(_) if seen.load(std::sync::atomic::Ordering::Relaxed) => Found::Unsure(
+            "the ring does not say which segment was written last, and scanning it timed out"
+                .into(),
+        ),
+        Err(_) => {
+            log::warn!(
+                "FC post-launch seed: no ring pointer, scan timed out with no FC table seen"
+            );
+            Found::Nothing
+        }
+    }
+}
+
+/// What one segment holds.
+enum Read {
+    /// No `fc_phase_report` table (created with the first row).
+    NoTable,
+    /// The table, without rows.
+    Empty,
+    /// Its last row of any kind (the end), its last FC row, and whether an
+    /// ended marker has no pre-launch FC report after it.
+    Rows(FcRow, Option<FcRow>, bool),
+}
 
 const FC_ROW: &str = "SELECT timestamp_ms, f_state, mono_ms, boot_id FROM fc_phase_report";
 
@@ -452,7 +501,7 @@ fn fc_row(row: sqlx::sqlite::SqliteRow) -> Result<FcRow, sqlx::Error> {
 /// or network clocks and are not read), its last FC row (live, carried or
 /// restated), and whether an ended marker has no pre-launch FC report after
 /// it. Rows are taken in the order written. None when it holds none.
-async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
+async fn read_segment(path: &Path) -> Result<Read, String> {
     use super::RowKind as K;
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -472,7 +521,7 @@ async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
         .fetch_one(&pool)
         .await?;
         if reports == 0 {
-            return Ok(None);
+            return Ok(Read::NoTable);
         }
         let Some(end) = sqlx::query(sqlx::AssertSqlSafe(format!("{FC_ROW} ORDER BY id DESC LIMIT 1")))
             .fetch_optional(&pool)
@@ -480,7 +529,7 @@ async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
             .map(fc_row)
             .transpose()?
         else {
-            return Ok(None);
+            return Ok(Read::Empty);
         };
         // Only constants are formatted in (here and below).
         let fc = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -507,7 +556,7 @@ async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
         )))
         .fetch_one(&pool)
         .await?;
-        Ok::<_, sqlx::Error>(Some((end, fc, released)))
+        Ok::<_, sqlx::Error>(Read::Rows(end, fc, released))
     }
     .await;
     pool.close().await;
@@ -570,4 +619,55 @@ pub(crate) fn spawn_carry_forward(state: std::sync::Arc<AppState>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    /// A slow reader: each segment takes 50 ms and reads as `read`.
+    async fn scan(segments: usize, budget_ms: u64, read: fn(usize) -> Read) -> Found {
+        let paths = (0..segments)
+            .map(|i| PathBuf::from(i.to_string()))
+            .collect();
+        scan_without_pointer(
+            paths,
+            Duration::from_millis(budget_ms),
+            move |path| async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(read(path.to_string_lossy().parse().unwrap()))
+            },
+        )
+        .await
+    }
+
+    /// Without a pointer, a scan past its budget holds fail-closed only if a
+    /// segment with the FC table was seen; a ring without one seeds nothing.
+    #[tokio::test]
+    async fn a_slow_scan_without_a_pointer_holds_only_with_an_fc_table_seen() {
+        assert!(matches!(
+            scan(10, 120, |_| Read::NoTable).await,
+            Found::Nothing
+        ));
+        assert!(matches!(
+            scan(10, 120, |i| if i == 0 {
+                Read::Empty
+            } else {
+                Read::NoTable
+            })
+            .await,
+            Found::Unsure(_)
+        ));
+        // Within the budget: the whole ring is read.
+        assert!(matches!(
+            scan(3, 5_000, |_| Read::NoTable).await,
+            Found::Nothing
+        ));
+    }
+
+    /// The one-time scan has its own budget, well past the pointer read's.
+    #[test]
+    fn the_scan_budget_is_its_own_and_longer() {
+        assert!(SCAN_LIMIT >= READ_LIMIT * 10);
+    }
 }

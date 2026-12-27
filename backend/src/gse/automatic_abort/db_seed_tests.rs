@@ -1109,3 +1109,52 @@ async fn a_layout_without_the_fc_ignores_a_seeded_hold() {
     assert!(!free(&state) && refused(), "the FC back in the layout");
     let _ = std::fs::remove_file(path);
 }
+
+/// A pointer that cannot be replaced is removed, so it never names an older
+/// segment than the one being written: the seed then scans the ring.
+#[tokio::test]
+async fn a_pointer_that_cannot_be_replaced_is_removed() {
+    crate::mode_suite!(Normal, Testing);
+    let now = NOW_MS as i64;
+    let root = temp("pointer-fail");
+    let old = segment(&root, now - 40 * MIN, &[], &[], false).await;
+    let ring = crate::recording_store::rolling_dir(&root);
+    assert_eq!(crate::recording_store::current_segment(&ring), Some(old));
+    // The temporary file cannot be created: a folder holds its name.
+    std::fs::create_dir(ring.join(format!(
+        "{}.tmp",
+        crate::recording_store::CURRENT_SEGMENT_FILE
+    )))
+    .unwrap();
+    let new = ring.join(format!("segment_{}.db", crate::recording_store::stamp(now)));
+    std::fs::write(&new, b"").unwrap();
+    assert!(crate::recording_store::note_current_segment(&ring, &new).is_err());
+    assert_eq!(crate::recording_store::current_segment(&ring), None);
+    assert!(
+        !ring
+            .join(crate::recording_store::CURRENT_SEGMENT_FILE)
+            .exists()
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// After an ended marker the FC's next report is recorded at once, not up
+/// to 5 s later, even with the same value.
+#[tokio::test]
+async fn the_fc_report_after_an_ended_marker_is_recorded_at_once() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    let descent = FlightState::Descent as u8;
+    assert!(state.fc_phase.live_report_write(descent).is_some());
+    assert!(
+        state.fc_phase.live_report_write(descent).is_none(),
+        "not due yet"
+    );
+    assert!(state.fc_phase.ended_write().is_some());
+    assert!(matches!(
+        state.fc_phase.live_report_write(descent),
+        Some(crate::telemetry_db::DbWrite::FcPhase { kind, .. })
+            if kind == crate::fc_phase::RowKind::Live as i64
+    ));
+    let _ = std::fs::remove_file(path);
+}

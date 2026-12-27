@@ -108,19 +108,30 @@ pub(crate) fn new_segment_path(dir: &Path, now_ms: i64) -> PathBuf {
 /// say (a Pi without a real-time clock may start behind yesterday).
 pub(crate) const CURRENT_SEGMENT_FILE: &str = "current-segment";
 /// Points the ring at `segment` (just opened): written to a temporary file,
-/// flushed, renamed over the pointer, and the folder flushed.
+/// flushed, renamed over the pointer, and the folder flushed. If the pointer
+/// cannot be replaced, the old one is removed, so it never names an older
+/// segment than the one being written (the seed then scans the ring).
 pub(crate) fn note_current_segment(dir: &Path, segment: &Path) -> std::io::Result<()> {
     use std::io::Write;
-    let name = segment
+    let pointer = dir.join(CURRENT_SEGMENT_FILE);
+    let temporary = dir.join(format!("{CURRENT_SEGMENT_FILE}.tmp"));
+    let replaced = segment
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| segment_stamp_ms(name).is_some())
-        .ok_or_else(|| std::io::Error::other("not a ring segment"))?;
-    let temporary = dir.join(format!("{CURRENT_SEGMENT_FILE}.tmp"));
-    let mut file = std::fs::File::create(&temporary)?;
-    file.write_all(format!("{name}\n").as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, dir.join(CURRENT_SEGMENT_FILE))?;
+        .ok_or_else(|| std::io::Error::other("not a ring segment"))
+        .and_then(|name| {
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(format!("{name}\n").as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, &pointer)
+        });
+    if let Err(error) = replaced {
+        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(&pointer);
+        let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
+        return Err(error);
+    }
     std::fs::File::open(dir)?.sync_all()
 }
 /// The segment the ring pointer names, if it names one that exists.

@@ -50,7 +50,8 @@ On the Pi the `data/` directory is the Docker volume `./data:/app/data`.
 * A restart resumes the ring: segments are rediscovered from their names
   (`segment_<UTC stamp>.db`), journals are recovered, and a new segment opens.
 * `current-segment` names the segment being written, rewritten (temporary
-  file, flush, rename, folder flush) as each segment opens. The FC
+  file, flush, rename, folder flush) as each segment opens; if it cannot be
+  replaced it is removed, so it never names an older segment. The FC
   post-launch hold seed reads it to find the segment written last without a
   clock ([../system/mission-phases.md](../system/mission-phases.md)).
 * "Reset" of the live history opens a fresh segment instead of deleting rows.

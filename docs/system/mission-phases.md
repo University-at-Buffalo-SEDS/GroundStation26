@@ -125,7 +125,10 @@ state alone (the HITL column above).
   judged: if that segment cannot be read (or the read passes 1.5 s), or there is no
   pointer while segments hold FC rows, the station cannot tell how the recording ended and
   holds fail-closed, with the notice saying so (carried forward with the value 255, so a
-  further restart holds again). It seeds when:
+  further restart holds again). A pointer that cannot be replaced is removed. Without a
+  pointer (the first start after the update that added it) the ring is scanned once
+  within 15 s; past that it holds fail-closed only if a segment with the FC table was
+  seen, else nothing is seeded. It seeds when:
   - no ended marker is there without a pre-launch FC report after it;
   - the FC's last row there is Launch, a flight phase, Landed or Recovery;
   - it is within 65 s (the live hold plus one recording interval) of that segment's last
@@ -163,8 +166,10 @@ state alone (the HITL column above).
   second while a hold is seeded, and the hold counts again once the FC is back). Reset all
   is admitted and completes with the FC absent or still reporting a flight phase
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing ring, or one
-  without FC rows, seeds nothing. The read is bounded (1.5 s), read-only (no checkpoint),
-  and done before the safety and telemetry tasks start.
+  without FC rows, seeds nothing. The reads are bounded (1.5 s for the segment written
+  last, 15 s for the one-time scan), read-only (no checkpoint), and done before the safety
+  and telemetry tasks start. After an ended marker the FC's next report is recorded at
+  once.
   Tank overpressure protection follows the same hold for everything it would start: no
   relief, no main-valve window, no adoption of a Valve Board relief, no untrusted-reading
   closes and no relief reassert. Only a main-valve window the station already opened ends
