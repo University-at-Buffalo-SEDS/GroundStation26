@@ -29,9 +29,11 @@
 //! FLIGHT_STATE=15 of each sender. An automatic ABORT never replaces an
 //! operator one, and a copy never replaces another sender's (a relayed
 //! board ABORT stays held beside the station's own). At most
-//! `MAX_HELD_RELAYED_SENDERS` relayed senders are held per kind; past that
-//! the oldest relayed frame of the kind is dropped. The station's own
-//! senders (GS, RRLS) are never dropped and do not count.
+//! `MAX_HELD_RELAYED_SENDERS` unknown senders are held per kind; past that
+//! the oldest held unknown-sender frame of the kind is dropped, journaled
+//! and warned about with the other away drops. Known senders (the
+//! station's GS and RRLS, every board and its aliases) are never dropped
+//! and do not count.
 //!
 //! Each report is one journal line; when it includes actuating commands
 //! (valve, actuator, flight), also one operator notification naming only
@@ -192,22 +194,45 @@ enum Replaced {
     AbortState,
 }
 
-/// Relayed senders held per kind while the peer is away. Forged radio
+/// Unknown senders held per kind while the peer is away. Forged radio
 /// senders could otherwise hold one frame each without bound; the real
-/// network has eight boards. Past this the oldest relayed frame of the kind
-/// is dropped for the newest. The station's own senders do not count.
+/// network has seven boards besides the station, all known. Past this the
+/// oldest held frame of an unknown sender of the kind is dropped for the
+/// newest. Known senders (`known_sender`) are never dropped and do not count.
 pub(super) const MAX_HELD_RELAYED_SENDERS: usize = 16;
 
-/// The station's own senders (the primary's and the RRLS's), by wire
-/// address: their held frames are never dropped for relayed ones.
-fn station_sender(address: u32) -> bool {
-    address == sedsnet::packet::sender_address_u32(crate::types::Board::GroundStation.sender_id())
-        || address == sedsnet::packet::sender_address_u32("RRLS")
+/// The senders whose held frames are never dropped for others, by wire
+/// address: the station's own (the primary's and the RRLS's) and every
+/// board's, aliases included (`Board::from_sender_id`: GW, DAQB).
+fn known_sender(address: u32) -> bool {
+    static KNOWN: OnceLock<Vec<u32>> = OnceLock::new();
+    KNOWN
+        .get_or_init(|| {
+            crate::types::Board::ALL
+                .iter()
+                .map(|board| board.sender_id())
+                .chain(["RRLS", "GW", "DAQB"])
+                .map(sedsnet::packet::sender_address_u32)
+                .collect()
+        })
+        .contains(&address)
 }
 
-/// A held frame of `kind` from a relayed (not the station's own) sender.
-fn relayed_of(bytes: &[u8], kind: Replaced) -> bool {
-    replaced_kind(bytes).is_some_and(|(held, sender)| held == kind && !station_sender(sender))
+/// A held frame of `kind` from an unknown sender.
+fn unknown_of(bytes: &[u8], kind: Replaced) -> Option<u32> {
+    replaced_kind(bytes)
+        .filter(|(held, sender)| *held == kind && !known_sender(*sender))
+        .map(|(_, sender)| sender)
+}
+
+impl Replaced {
+    fn label(self) -> &'static str {
+        match self {
+            Self::OperatorAbort => "operator ABORT",
+            Self::AutomaticAbort => "automatic ABORT",
+            Self::AbortState => "FLIGHT_STATE=15",
+        }
+    }
 }
 
 /// The frame's replacement key: its kind and its sender's wire address
@@ -238,6 +263,9 @@ fn replaced_kind(payload: &[u8]) -> Option<(Replaced, u32)> {
 pub(super) struct AwayDrops {
     copies: BTreeMap<(Origin, &'static str), usize>,
     packets: BTreeMap<(Origin, &'static str), std::collections::BTreeSet<u64>>,
+    /// Held frames of unknown senders dropped by the sender cap, per kind
+    /// and sender wire address.
+    capped: BTreeMap<(&'static str, u32), usize>,
     first_at_ms: Option<u64>,
 }
 
@@ -258,6 +286,38 @@ impl AwayDrops {
         }
         self.first_at_ms
             .get_or_insert_with(get_current_timestamp_ms);
+    }
+
+    /// A held frame of an unknown sender dropped by the sender cap
+    /// (`MAX_HELD_RELAYED_SENDERS`).
+    pub(super) fn note_capped(&mut self, kind: &'static str, sender: u32) {
+        *self.capped.entry((kind, sender)).or_default() += 1;
+        self.first_at_ms
+            .get_or_insert_with(get_current_timestamp_ms);
+    }
+
+    /// The cap's part of the report: the journal text (kind and sender
+    /// address of each drop, at most eight senders named) and whether an
+    /// operator ABORT was among them.
+    fn capped_lines(&self) -> Option<(String, usize, bool)> {
+        if self.capped.is_empty() {
+            return None;
+        }
+        let total: usize = self.capped.values().sum();
+        let mut named: Vec<String> = self
+            .capped
+            .iter()
+            .take(8)
+            .map(|((kind, sender), n)| format!("{kind} from sender {sender:#010x} x{n}"))
+            .collect();
+        if self.capped.len() > 8 {
+            named.push(format!("{} more senders", self.capped.len() - 8));
+        }
+        let operator = self
+            .capped
+            .keys()
+            .any(|(kind, _)| *kind == "operator ABORT");
+        Some((named.join(", "), total, operator))
     }
 
     fn commands(&self, key: &(Origin, &'static str)) -> usize {
@@ -293,11 +353,22 @@ impl AwayDrops {
             String::new()
         };
         let still = if returned { "" } else { " (still away)" };
-        let journal = format!(
-            "{worker} peer away{still}: dropped {total} queued {} ({all}{retries}); {GUARANTEE}",
-            noun(total)
-        );
-        let notification = (actuating > 0).then(|| {
+        let capped = self.capped_lines();
+        let mut journal = if copies > 0 {
+            format!(
+                "{worker} peer away{still}: dropped {total} queued {} ({all}{retries}); {GUARANTEE}",
+                noun(total)
+            )
+        } else {
+            format!("{worker} peer away{still}")
+        };
+        if let Some((named, n, _)) = &capped {
+            journal.push_str(&format!(
+                "; sender cap: more than {MAX_HELD_RELAYED_SENDERS} unknown senders queued \
+                 Abort frames, dropped the oldest {n} held ({named})"
+            ));
+        }
+        let mut notification = (actuating > 0).then(|| {
             format!(
                 "Umbilical away{still}: dropped {actuating} queued {} ({named}). \
                  No copy queued while the umbilical was away is written; the router may \
@@ -306,6 +377,24 @@ impl AwayDrops {
                 noun(actuating)
             )
         });
+        if let Some((_, n, operator)) = capped {
+            let which = if operator {
+                ", operator ABORTs among them"
+            } else {
+                ""
+            };
+            let warning = format!(
+                "Umbilical away{still}: Abort frames from more than \
+                 {MAX_HELD_RELAYED_SENDERS} unknown radio senders were queued for the \
+                 umbilical (possible forged traffic); the oldest {n} were dropped{which}. \
+                 The station's and the boards' own Abort frames are kept. No command or \
+                 state was changed."
+            );
+            notification = Some(match notification {
+                Some(drops) => format!("{drops} {warning}"),
+                None => warning,
+            });
+        }
         Some((journal, notification))
     }
 
@@ -398,8 +487,8 @@ impl WireBacklog {
                 None => {
                     if let Some(key) = filter.then(|| replaced_kind(&bytes)).flatten() {
                         self.release_replaced(key, budget, activity);
-                        if !station_sender(key.1) {
-                            self.cap_relayed_senders(key.0, budget, activity);
+                        if !known_sender(key.1) {
+                            self.cap_unknown_senders(key.0, budget, activity, drops);
                         }
                     }
                     self.push(priority, bytes, false)
@@ -426,20 +515,22 @@ impl WireBacklog {
         });
     }
 
-    /// Before a relayed frame of `kind` is held: drop the oldest held
-    /// relayed frames of the kind until at most
+    /// Before a frame of `kind` from an unknown sender is held: drop the
+    /// oldest held unknown-sender frames of the kind until at most
     /// `MAX_HELD_RELAYED_SENDERS - 1` remain (one per sender, as
-    /// `release_replaced` leaves them). Frames of one kind share a lane, in
-    /// arrival order, so the first found is the oldest.
-    fn cap_relayed_senders(
+    /// `release_replaced` leaves them), and note each for the report. Frames
+    /// of one kind share a lane, in arrival order, so the first found is the
+    /// oldest (`retain_held`).
+    fn cap_unknown_senders(
         &mut self,
         kind: Replaced,
         budget: Option<&TxQueueBudget>,
         activity: Option<&TransportTxActivity>,
+        drops: &mut AwayDrops,
     ) {
         let mut held = 0usize;
         self.retain_held(|_, bytes| {
-            held += usize::from(relayed_of(bytes, kind));
+            held += usize::from(unknown_of(bytes, kind).is_some());
             true
         });
         let mut excess = (held + 1).saturating_sub(MAX_HELD_RELAYED_SENDERS);
@@ -447,17 +538,20 @@ impl WireBacklog {
             return;
         }
         self.retain_held(|priority, bytes| {
-            if excess == 0 || !relayed_of(bytes, kind) {
+            let Some(sender) = unknown_of(bytes, kind).filter(|_| excess > 0) else {
                 return true;
-            }
+            };
             excess -= 1;
             release(budget, activity, priority, bytes);
+            drops.note_capped(kind.label(), sender);
             false
         });
     }
 
-    /// Visit every held frame, lane by lane in arrival order; `keep` false
-    /// removes it.
+    /// Visit every held frame, lane by lane; `keep` false removes it. Each
+    /// lane keeps arrival order, and the router gives one data type one
+    /// priority, so the frames of one kind sit in one lane in arrival order:
+    /// the first of a kind visited is its oldest.
     fn retain_held(&mut self, mut keep: impl FnMut(u8, &[u8]) -> bool) {
         self.ordered.retain(|(p, b)| keep(*p, b));
         self.routing.retain(|(p, b)| keep(*p, b));
