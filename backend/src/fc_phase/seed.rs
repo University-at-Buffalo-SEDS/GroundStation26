@@ -1,42 +1,98 @@
-//! Station start after a restart mid-flight: the FC's last FLIGHT_STATE on
-//! record (the rolling recording, `recording_store`) seeds the post-launch
-//! hold, so automatic aborts stay refused even if the FC is not heard
-//! (Rylan 2026-12-26, Mac msg457).
+//! Station start after a restart mid-flight: the Flight Computer's last
+//! FLIGHT_STATE report on record seeds the post-launch hold, so automatic
+//! aborts stay refused even if the FC is not heard (Rylan 2026-12-26, Mac
+//! msg457).
 //!
-//! Seeded when the last FC FLIGHT_STATE row is Launch, a flight phase, Landed
-//! or Recovery and no more than [`SEED_WINDOW_MS`] older than the station's
-//! wall clock at start. If the age cannot be judged (the station clock is not
-//! set, the row was stamped by an unset clock, or the row is newer than the
-//! clock, e.g. a Pi without RTC that booted with an old time) it is seeded as
-//! well, and the notification says why. The hold then lasts until the FC
-//! reports a pre-launch phase, Reset all, or Launch is unlocked. A missing,
-//! empty or unreadable recording seeds nothing (logged). The read is bounded
-//! by [`READ_LIMIT`] and runs before the safety and telemetry tasks start.
+//! What is read: the `fc_phase_report` table of the rolling recording
+//! (`recording_store`), where every FC FLIGHT_STATE report is recorded as
+//! received (station wall clock), accepted by the station or not, on each
+//! change and at least every 5 s. Only the segment that was being written when
+//! the station stopped counts: the newest segment that holds any row, newest
+//! by file modification time (filename stamp as the tie-break).
+//!
+//! When it seeds, all of:
+//! - that segment's last FC report is Launch, a flight phase, Landed or
+//!   Recovery;
+//! - it is no more than [`END_SLACK_MS`] older than the segment's last row of
+//!   any kind: the FC was still reporting it when recording stopped. Both
+//!   stamps come from the same clock run, so this holds whatever the clock
+//!   says now;
+//! - and the stop was recent. If the computer has not restarted since the
+//!   segment's last row (its uptime reaches back past it), the wall clock ran
+//!   on without a jump: the last row must be at most [`SEED_WINDOW_MS`] old.
+//!   Otherwise (the computer restarted, the uptime is unknown, the clock is
+//!   not set, or it is behind the recording) the wall clock cannot judge: a
+//!   Pi without a real-time clock boots at the time fake-hwclock saved. Then
+//!   it seeds only if the segment was left unfinished (its write-ahead log is
+//!   still there): a crash or a power loss mid-session. A clean stop or
+//!   restart finalizes the segment.
+//!
+//! A seeded hold lasts until the FC reports a pre-launch phase or Reset all
+//! boards completes (or Launch is unlocked, when a Launch is on record), with
+//! no 60 s expiry; a persistent notice says so. A missing, empty or
+//! unreadable recording seeds nothing. The read is bounded by [`READ_LIMIT`]
+//! and runs before the safety and telemetry tasks start; read-only opens
+//! never checkpoint or remove a write-ahead log.
 use crate::state::AppState;
-use crate::types::{Board, FlightState};
+use crate::types::FlightState;
 use sqlx::Row;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-/// How old the last FC report may be to still hold at start (30 min).
+/// How long ago recording may have stopped, by a clock that ran on, to
+/// still seed (30 min).
 pub(crate) const SEED_WINDOW_MS: u64 = 30 * 60 * 1000;
+/// How much older than the segment's last row the FC's last report may be.
+/// The FC is recorded at least every 5 s while it reports.
+pub(crate) const END_SLACK_MS: i64 = 30_000;
 /// The whole read, all segments together.
 const READ_LIMIT: Duration = Duration::from_millis(1500);
-/// The newest segments read: a restart opens a new, empty one.
-const SEGMENTS_READ: usize = 3;
+/// The newest segments looked at for the one written last.
+const SEGMENTS_READ: usize = 4;
 /// Before this (2020-01-01 UTC) a wall clock is taken as not set.
 const CLOCK_SET_MS: i64 = 1_577_836_800_000;
 
+/// The station's clocks at start.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StartClock {
+    /// Wall clock (ms since the epoch).
+    pub(crate) now_ms: u64,
+    /// How long the computer has been up (ms); None when unknown.
+    pub(crate) uptime_ms: Option<u64>,
+}
+
+impl StartClock {
+    /// The wall clock and `/proc/uptime`.
+    pub(crate) fn read() -> Self {
+        let uptime_ms = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(|seconds| (seconds * 1000.0) as u64);
+        Self {
+            now_ms: crate::telemetry_task::get_current_timestamp_ms(),
+            uptime_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seed {
-    /// No FC FLIGHT_STATE on record.
+    /// No segment with rows, or no FC report in it.
     NoRow,
     /// The last FC report is not a post-launch phase.
     NotPostLaunch,
+    /// The FC's last report is well before the end of the recording.
+    NotAtEnd {
+        before_end_ms: i64,
+    },
+    /// Recording stopped too long ago by a clock that ran on.
     TooOld {
         age_ms: u64,
     },
-    /// `age_ms` None: the clock could not judge it.
+    /// The clock cannot judge and the segment was closed cleanly.
+    CleanStop,
+    /// `age_ms` None: the clock could not judge it (unfinished segment).
     Seeded {
         phase: FlightState,
         age_ms: Option<u64>,
@@ -48,15 +104,24 @@ impl Seed {
     /// One line for the start-up log.
     pub(crate) fn describe(&self) -> String {
         match self {
-            Seed::NoRow => "no FC FLIGHT_STATE on record".into(),
+            Seed::NoRow => "no FC report on record".into(),
             Seed::NotPostLaunch => "last FC report not post-launch".into(),
+            Seed::NotAtEnd { before_end_ms } => format!(
+                "last FC post-launch report {} s before the recording ended",
+                before_end_ms / 1000
+            ),
             Seed::TooOld { age_ms } => {
-                format!("last FC post-launch report {} min old", age_ms / 60_000)
+                format!("recording ended {} min ago", age_ms / 60_000)
+            }
+            Seed::CleanStop => {
+                "clock cannot judge the age and the recording was closed cleanly".into()
             }
             Seed::Seeded { phase, age_ms } => format!(
                 "seeded from {} ({})",
                 crate::mission_phase::detailed_label(*phase),
-                age_ms.map_or("age unknown".into(), |age| format!("{} s old", age / 1000))
+                age_ms.map_or("age unknown, recording left unfinished".into(), |age| {
+                    format!("{} s old", age / 1000)
+                })
             ),
             Seed::Unreadable(error) => format!("recording unreadable: {error}"),
         }
@@ -78,17 +143,26 @@ fn post_launch(phase: FlightState) -> bool {
     )
 }
 
-/// None when either clock is not set or the row is newer than now.
-fn age_ms(now_ms: u64, row_ms: i64) -> Option<u64> {
-    let now = i64::try_from(now_ms).ok()?;
-    (now >= CLOCK_SET_MS && row_ms >= CLOCK_SET_MS && row_ms <= now).then(|| (now - row_ms) as u64)
+/// What the segment written last says.
+#[derive(Debug, Clone, Copy)]
+struct LastSegment {
+    /// The FC's last report: receipt time and value.
+    fc: Option<(i64, u8)>,
+    /// The segment's last row of any kind.
+    end_ms: i64,
+    /// Its write-ahead log was still there: not closed cleanly.
+    unfinished: bool,
 }
 
 /// Seeds `state.fc_phase` from the recordings under `root` (the station's
-/// recordings directory). `now_ms`: the wall clock at start.
-pub(crate) async fn seed_post_launch_hold(state: &AppState, root: &Path, now_ms: u64) -> Seed {
-    let row = match tokio::time::timeout(READ_LIMIT, last_fc_flight_state(root)).await {
-        Ok(Ok(row)) => row,
+/// recordings directory).
+pub(crate) async fn seed_post_launch_hold(
+    state: &AppState,
+    root: &Path,
+    clock: StartClock,
+) -> Seed {
+    let last = match tokio::time::timeout(READ_LIMIT, last_segment(root)).await {
+        Ok(Ok(last)) => last,
         Ok(Err(error)) => {
             log::warn!("FC post-launch seed: recording not readable ({error}); nothing seeded");
             return Seed::Unreadable(error);
@@ -98,20 +172,26 @@ pub(crate) async fn seed_post_launch_hold(state: &AppState, root: &Path, now_ms:
             return Seed::Unreadable("timed out".into());
         }
     };
-    let Some((row_ms, value)) = row else {
+    let Some(last) = last else {
         return Seed::NoRow;
     };
-    let Some(phase) = crate::types::u8_to_flight_state(value) else {
+    let Some((fc_ms, value)) = last.fc else {
         return Seed::NoRow;
     };
-    if !post_launch(phase) {
+    let Some(phase) = crate::types::u8_to_flight_state(value).filter(|p| post_launch(*p)) else {
         return Seed::NotPostLaunch;
+    };
+    if fc_ms < last.end_ms - END_SLACK_MS {
+        return Seed::NotAtEnd {
+            before_end_ms: last.end_ms - fc_ms,
+        };
     }
-    let age = age_ms(now_ms, row_ms);
-    if let Some(age_ms) = age
-        && age_ms > SEED_WINDOW_MS
-    {
-        return Seed::TooOld { age_ms };
+    let age = continuous_age_ms(clock, last.end_ms);
+    match age {
+        Some(age_ms) if age_ms > SEED_WINDOW_MS => return Seed::TooOld { age_ms },
+        Some(_) => {}
+        None if !last.unfinished => return Seed::CleanStop,
+        None => {}
     }
     state
         .fc_phase
@@ -119,45 +199,79 @@ pub(crate) async fn seed_post_launch_hold(state: &AppState, root: &Path, now_ms:
     let label = crate::mission_phase::detailed_label(phase);
     let when = match age {
         Some(age) => format!("{} min ago", age / 60_000),
-        None => "at a time the station clock cannot judge (clock not set or behind)".into(),
+        None => "the recording was left unfinished; its age cannot be judged".into(),
+    };
+    let unlock = state
+        .launch_history
+        .try_lock()
+        .is_ok_and(|history| history.launch_locked());
+    let ends = if unlock {
+        "the FC reports a pre-launch state, Reset all boards completes, or Launch is unlocked"
+    } else {
+        "the FC reports a pre-launch state or Reset all boards completes"
     };
     let message = format!(
-        "Station started after the Flight Computer last reported {label} ({when}, from the recording): automatic aborts stay off until the FC reports a pre-launch state, Reset all boards, or Launch is unlocked. A manual Abort always goes through."
+        "Station started after the Flight Computer last reported {label} ({when}, from the recording): automatic aborts stay off until {ends}. A manual Abort always goes through."
     );
     log::warn!("{message}");
-    state.add_notification(message);
+    let _ = state.add_notification_with_persistence(message, true);
     Seed::Seeded { phase, age_ms: age }
 }
 
-/// The newest FC FLIGHT_STATE row (receipt time, value) in the newest ring
-/// segments. Err only when segments exist and none could be read.
-async fn last_fc_flight_state(root: &Path) -> Result<Option<(i64, u8)>, String> {
+/// The age of `end_ms` when the wall clock ran on since then without a
+/// restart of the computer; None when it cannot be judged.
+fn continuous_age_ms(clock: StartClock, end_ms: i64) -> Option<u64> {
+    let now = i64::try_from(clock.now_ms).ok()?;
+    let uptime = i64::try_from(clock.uptime_ms?).ok()?;
+    let booted = now - uptime;
+    (now >= CLOCK_SET_MS && end_ms >= CLOCK_SET_MS && end_ms <= now && end_ms >= booted)
+        .then(|| (now - end_ms) as u64)
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    [path.to_path_buf(), wal]
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
+        .max()
+}
+
+fn unfinished(path: &Path) -> bool {
+    std::fs::metadata(format!("{}-wal", path.display())).is_ok_and(|meta| meta.len() > 0)
+}
+
+/// The newest segment that holds any row. Err only when segments exist and
+/// none could be read.
+async fn last_segment(root: &Path) -> Result<Option<LastSegment>, String> {
     let dir = crate::recording_store::rolling_dir(root);
-    let segments: Vec<PathBuf> = tokio::task::spawn_blocking(move || {
-        crate::recording_store::scan_segments(&dir)
+    let candidates: Vec<(PathBuf, bool)> = tokio::task::spawn_blocking(move || {
+        let mut segments: Vec<_> = crate::recording_store::scan_segments(&dir)
             .into_iter()
-            .rev()
+            .map(|segment| (modified(&segment.path), segment.start_ms, segment.path))
+            .collect();
+        segments.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        segments
+            .into_iter()
             .take(SEGMENTS_READ)
-            .map(|segment| segment.path)
+            .map(|(_, _, path)| {
+                let unfinished = unfinished(&path);
+                (path, unfinished)
+            })
             .collect()
     })
     .await
     .map_err(|error| error.to_string())?;
-    let fc = Board::FlightComputer.sender_id();
-    let fc_address = format!("@addr:{}", sedsnet::packet::sender_address_u32(fc));
-    let mut newest: Option<(i64, u8)> = None;
     let mut last_error = None;
-    let mut read = 0;
-    for path in &segments {
-        match read_segment(path, fc, &fc_address).await {
-            Ok(row) => {
-                read += 1;
-                if let Some(row) = row
-                    && newest.is_none_or(|(at, _)| row.0 > at)
-                {
-                    newest = Some(row);
-                }
+    for (path, unfinished) in &candidates {
+        match read_segment(path).await {
+            Ok(Some((end_ms, fc))) => {
+                return Ok(Some(LastSegment {
+                    fc,
+                    end_ms,
+                    unfinished: *unfinished,
+                }));
             }
+            Ok(None) => {}
             Err(error) => {
                 log::warn!("FC post-launch seed: {}: {error}", path.display());
                 last_error = Some(error);
@@ -165,16 +279,17 @@ async fn last_fc_flight_state(root: &Path) -> Result<Option<(i64, u8)>, String> 
         }
     }
     match last_error {
-        Some(error) if read == 0 => Err(error),
-        _ => Ok(newest),
+        Some(error) => Err(error),
+        None => Ok(None),
     }
 }
 
-async fn read_segment(
-    path: &Path,
-    fc: &str,
-    fc_address: &str,
-) -> Result<Option<(i64, u8)>, String> {
+type SegmentRows = Option<(i64, Option<(i64, u8)>)>;
+
+/// The segment's last row time (telemetry or FC report, both station wall
+/// clock; the `flight_state` table can carry packet clocks) and its last FC
+/// report; None when it holds no row.
+async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -185,27 +300,44 @@ async fn read_segment(
         )
         .await
         .map_err(|error| error.to_string())?;
-    let row = sqlx::query(
-        "SELECT timestamp_ms, values_json FROM telemetry \
-         WHERE data_type = 'FLIGHT_STATE' AND sender_id IN (?1, ?2) \
-         ORDER BY timestamp_ms DESC LIMIT 1",
-    )
-    .bind(fc)
-    .bind(fc_address)
-    .fetch_optional(&pool)
+    let result = async {
+        // Created with the first FC report: absent, there is none.
+        let reports: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'fc_phase_report'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let end: Option<i64> = sqlx::query_scalar(if reports > 0 {
+            "SELECT MAX(t) FROM (\
+             SELECT MAX(timestamp_ms) AS t FROM telemetry \
+             UNION ALL SELECT MAX(timestamp_ms) FROM fc_phase_report)"
+        } else {
+            "SELECT MAX(timestamp_ms) FROM telemetry"
+        })
+        .fetch_one(&pool)
+        .await?;
+        let Some(end) = end else {
+            return Ok(None);
+        };
+        if reports == 0 {
+            return Ok(Some((end, None)));
+        }
+        let fc = sqlx::query(
+            "SELECT timestamp_ms, f_state FROM fc_phase_report \
+             ORDER BY timestamp_ms DESC, id DESC LIMIT 1",
+        )
+        .fetch_optional(&pool)
+        .await?
+        .map(|row| -> Result<Option<(i64, u8)>, sqlx::Error> {
+            let at: i64 = row.try_get("timestamp_ms")?;
+            let value: i64 = row.try_get("f_state")?;
+            Ok(u8::try_from(value).ok().map(|value| (at, value)))
+        })
+        .transpose()?
+        .flatten();
+        Ok::<_, sqlx::Error>(Some((end, fc)))
+    }
     .await;
     pool.close().await;
-    let Some(row) = row.map_err(|error| error.to_string())? else {
-        return Ok(None);
-    };
-    let at: i64 = row.try_get("timestamp_ms").map_err(|e| e.to_string())?;
-    let values: Option<String> = row.try_get("values_json").map_err(|e| e.to_string())?;
-    let value = values
-        .and_then(|json| serde_json::from_str::<Vec<Option<f64>>>(&json).ok())
-        .and_then(|values| values.first().copied().flatten())
-        .filter(|value| {
-            value.is_finite() && *value >= 0.0 && *value <= 255.0 && value.fract() == 0.0
-        })
-        .map(|value| value as u8);
-    Ok(value.map(|value| (at, value)))
+    result.map_err(|error| error.to_string())
 }

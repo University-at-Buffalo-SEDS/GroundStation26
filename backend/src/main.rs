@@ -648,7 +648,7 @@ async fn main() -> anyhow::Result<()> {
     let seed = crate::fc_phase::seed::seed_post_launch_hold(
         &state,
         &recordings_dir,
-        telemetry_task::get_current_timestamp_ms(),
+        crate::fc_phase::seed::StartClock::read(),
     )
     .await;
     log::info!("FC post-launch hold at start: {}", seed.describe());

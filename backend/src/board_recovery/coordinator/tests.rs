@@ -224,6 +224,7 @@ include!("tests/board_abort.rs");
 include!("tests/tickets_and_journal.rs");
 
 include!("tests/reset_all.rs");
+include!("tests/fc_hold_reset_all.rs");
 include!("tests/prepare_proofs.rs");
 
 include!("tests/first_uncertainty.rs");

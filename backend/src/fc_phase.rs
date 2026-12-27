@@ -57,8 +57,16 @@ struct Hold {
 
 pub(crate) mod seed;
 
+/// At least this often a still-reporting FC is recorded (`should_record`).
+const RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Default)]
-pub struct Tracker(Mutex<Option<Observation>>, Mutex<Hold>);
+pub struct Tracker(
+    Mutex<Option<Observation>>,
+    Mutex<Hold>,
+    /// The last FC report recorded to the telemetry DB: when, and its value.
+    Mutex<Option<(std::time::Instant, u8)>>,
+);
 
 impl Tracker {
     pub fn snapshot(&self) -> Option<Observation> {
@@ -111,6 +119,21 @@ impl Tracker {
             }
             _ => {}
         }
+    }
+    /// Whether this FC FLIGHT_STATE report goes to the telemetry DB: on a
+    /// change of value, and at least every [`RECORD_EVERY`] otherwise.
+    pub(crate) fn should_record(&self, value: u8) -> bool {
+        let mut last = self.2.lock().unwrap();
+        let now = std::time::Instant::now();
+        let due = last.is_none_or(|(at, seen)| seen != value || at.elapsed() >= RECORD_EVERY);
+        if due {
+            *last = Some((now, value));
+        }
+        due
+    }
+    #[cfg(test)]
+    pub(crate) fn seed_hold_for_test(&self, generation: u64) {
+        self.seed_hold(generation);
     }
     /// Launch was unlocked: the hold ends, and an FC that still reports a
     /// post-launch phase holds again only after reporting a pre-launch one.

@@ -23,6 +23,13 @@ pub enum DbWrite {
         timestamp_ms: i64,
         state_code: i64,
     },
+    /// One Flight Computer FLIGHT_STATE report as received (station wall
+    /// clock), accepted by the station or not: what a restart reads to seed
+    /// the FC post-launch hold (`fc_phase::seed`).
+    FcPhase {
+        timestamp_ms: i64,
+        f_state: i64,
+    },
     Message {
         id: u64,
         timestamp_ms: i64,
@@ -354,6 +361,17 @@ pub async fn ensure_telemetry_schema(db: &SqlitePool) -> Result<()> {
 
     Ok(())
 }
+
+/// The Flight Computer's own FLIGHT_STATE reports (`DbWrite::FcPhase`), on
+/// each change and at least every 5 s while it keeps reporting. Created with
+/// the first one, so a recording without FC reports keeps its schema.
+pub(crate) const FC_PHASE_REPORT_SCHEMA: &str = r#"
+    CREATE TABLE IF NOT EXISTS fc_phase_report (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp_ms INTEGER NOT NULL,
+        f_state      INTEGER NOT NULL
+    );
+"#;
 
 pub async fn open_telemetry_db(path: &Path) -> Result<(SqlitePool, String)> {
     let db_path = ensure_sqlite_db_file(path)?;

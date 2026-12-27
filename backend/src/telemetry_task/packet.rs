@@ -456,6 +456,21 @@ pub(super) async fn handle_packet_inner(
                 crate::fc_phase::Source::FcFlightState,
                 pkt.timestamp() as i64,
             );
+            // Recorded whether or not the station accepts it (an Aborted
+            // station accepts none): a restart seeds the FC post-launch hold
+            // from it (`fc_phase::seed`).
+            if state.fc_phase.should_record(pkt_data) {
+                queue_db_write(
+                    state,
+                    db_tx,
+                    db_overflow,
+                    DbWrite::FcPhase {
+                        timestamp_ms: get_current_timestamp_ms() as i64,
+                        f_state: pkt_data as i64,
+                    },
+                )
+                .await;
+            }
         }
         if retired_ingress
             || ((self_echo || (gs && primary_role))
