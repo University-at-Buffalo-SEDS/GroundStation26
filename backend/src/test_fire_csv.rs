@@ -654,7 +654,8 @@ mod tests {
                 .unwrap();
         }
         db.close().await;
-        let mut cfg = LoadcellCalibrationFile::default();
+        // The amplified inputs (AMP1, AMP2): the amplifier floor is theirs.
+        let mut cfg = LoadcellCalibrationFile::amp_inputs_for_test();
         cfg.ch1 = crate::loadcell::ChannelLinear {
             m: Some(125.0),
             b: Some(0.0),

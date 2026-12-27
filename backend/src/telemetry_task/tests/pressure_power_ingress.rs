@@ -7,6 +7,9 @@ async fn chamber_testfire_csv_joins_actual_recorded_rows_without_duplicates_or_o
     crate::mode_suite!(TestFire);
     let (db_tx, mut db_rx) = mpsc::channel(128);
     let state = test_app_state(db_tx.clone()).await;
+    // DAQ_LOADCELL_CHAMBER carries KG1000 only while AMP1 is selected.
+    *state.loadcell_calibration.lock().unwrap() =
+        crate::loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     let directory = std::env::temp_dir().join(format!(
         "gs-chamber-csv-{}-{}",
         std::process::id(),
@@ -77,7 +80,7 @@ async fn chamber_testfire_csv_joins_actual_recorded_rows_without_duplicates_or_o
     sqlx::query("INSERT INTO telemetry(timestamp_ms,source_timestamp_ms,sender_id,data_type,values_json,payload_json) SELECT timestamp_ms,source_timestamp_ms,sender_id,data_type,'[1234.0]','[255]' FROM telemetry WHERE data_type='COMBUSTION_CHAMBER_PRESSURE' LIMIT 1")
         .execute(&db).await.unwrap();
     db.close().await;
-    let mut calibration = crate::loadcell::LoadcellCalibrationFile::default();
+    let mut calibration = crate::loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     calibration.extra_channels.insert(
         "kg50".into(),
         crate::loadcell::GenericCalibrationChannel {
