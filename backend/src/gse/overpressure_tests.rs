@@ -607,6 +607,7 @@ impl Fixture {
 
 mod actuator_board_abort;
 mod board_reports;
+mod fc_hold;
 mod sensor_faults;
 mod trust;
 

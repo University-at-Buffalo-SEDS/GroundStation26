@@ -128,11 +128,14 @@ state alone (the HITL column above).
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing, empty or unreadable
   recording seeds nothing. The read is bounded (1.5 s), read-only (no checkpoint), and
   done before the safety and telemetry tasks start.
-  If a tank overpressure main-valve window ends after launch (a Launch on record), PILOT
-  is not closed and no Abort is sent; the operator is alarmed once. Overpressure
-  protection goes by the station's own Launch record and state only, so an FC
-  misreporting a flight phase on the pad cannot leave PILOT open (its broadcast Abort is
-  still refused). An automatic ABORT received from a board after launch is not acted on; the operator
+  Tank overpressure protection follows the same hold for everything it would start: no
+  relief, no main-valve window, no adoption of a Valve Board relief, no untrusted-reading
+  closes and no relief reassert. Only a main-valve window the station already opened ends
+  by the station's own record (a Launch on record, a local post-launch state, or Fire
+  committed): Launch is refused while overpressure is latched, so an FC post-launch report
+  during a pad window can only be a misreport, and PILOT closes as usual. If a window ends
+  after launch (a Launch on record), PILOT is not closed and no Abort is sent; the operator
+  is alarmed once. An automatic ABORT received from a board after launch is not acted on; the operator
   gets one warning, at most one every 30 s (`deferred_abort.rs:warn_post_launch_automatic`).
   `gse/automatic_abort.rs::no_automatic_abort_path_acts_after_launch` enumerates every
   automatic path:

@@ -188,7 +188,7 @@ pub(super) fn reassert(state: &Arc<AppState>) {
         Some(_) => {}
         None => return,
     }
-    if burning(state).is_none_or(|(burn, _)| burn) {
+    if burning(state).is_none_or(|(burn, _)| burn.start) {
         return;
     }
     if let Some(router) = state.topology_router.get() {

@@ -587,10 +587,7 @@ pub(crate) fn degraded_refusal(rt: &Runtime, cmd: &TelemetryCommand) -> Option<S
 }
 
 /// Launch admitted (T-clock sticky inhibit) or in flight, by the station's
-/// own record and state only. The Flight Computer's report alone does not
-/// count here: an FC misreporting a flight phase on the pad must not leave
-/// PILOT open at the end of a main-valve window. The broadcast Abort still
-/// passes the shared decision, which the FC's report does refuse.
+/// own record and state only.
 fn launched(state: &AppState, inhibited: bool) -> bool {
     inhibited
         || matches!(
@@ -606,14 +603,32 @@ fn launched(state: &AppState, inhibited: bool) -> bool {
                 | FlightState::Recovery
         )
 }
-/// T0 and after: alarms only. Test-fire Fire commitment is T0 too. With the
-/// Launches admitted so far, to be compared when it is acted on. None while a
-/// Launch is being saved: whether it is one is not decided yet.
-fn burning(state: &AppState) -> Option<(bool, u64)> {
+/// T0 and after: alarms only. Test-fire Fire commitment is T0 too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Burn {
+    /// After launch for anything that would start an action (a new latch,
+    /// the main-valve window, board adoption, the untrusted closes, a
+    /// reassert): the station's own record and state, Fire committed, or the
+    /// Flight Computer reporting a post-launch phase (live or seeded at start).
+    pub(super) start: bool,
+    /// After launch by the station's own record and state, or Fire committed:
+    /// for finishing what the station itself started (the end of a main-valve
+    /// window, an owed Abort). Launch is refused while the monitor is latched,
+    /// so an FC post-launch report during a window the station opened can
+    /// only be a misreport, and PILOT closes as usual.
+    pub(super) own: bool,
+}
+/// With the Launches admitted so far, to be compared when it is acted on.
+/// None while a Launch is being saved: whether it is one is not decided yet.
+fn burning(state: &AppState) -> Option<(Burn, u64)> {
     let launches = state.gse.abort.launches()?;
     let inhibited = automatic_abort::launch_inhibited(state)?;
+    let own = launched(state, inhibited) || state.gse.abort.fire_committed();
     Some((
-        launched(state, inhibited) || state.gse.abort.fire_committed(),
+        Burn {
+            start: own || automatic_abort::fc_reports_post_launch(state),
+            own,
+        },
         launches,
     ))
 }
@@ -692,8 +707,10 @@ impl Monitor {
         sample: Option<Sample>,
         now: u64,
         thresholds: &Thresholds,
-        burn: bool,
+        burn: Burn,
     ) -> Step {
+        let own_burn = burn.own;
+        let burn = burn.start;
         let mut step = Step::default();
         let level = self.observe(sample, now, thresholds);
         if let Some(notice) = self.take_sensor_notice(now) {
@@ -801,7 +818,7 @@ impl Monitor {
                 if let Some(l) = &mut self.latch {
                     l.abort = AbortStage::Aborted;
                 }
-                if burn {
+                if own_burn {
                     // A Launch admitted meanwhile: no automatic Abort from then on.
                     log::error!(
                         "tank overpressure Abort not sent: Launch admitted while it was owed"
@@ -817,7 +834,7 @@ impl Monitor {
                     if let Some(l) = &mut self.latch {
                         l.abort = AbortStage::Aborted;
                     }
-                    if burn {
+                    if own_burn {
                         // A Launch admitted during the main-valve window: no
                         // automatic valve action or Abort from then on. Shown
                         // once: the latch is Aborted from here on.
@@ -981,6 +998,7 @@ pub(crate) fn board_warning(state: &Arc<AppState>, text: &str) -> Option<String>
         // that is being saved.
         let (burn, _turn, mut monitor) = loop {
             let decided = burning(state).and_then(|(burn, launches)| {
+                let burn = burn.start;
                 let turn = leaf(&protection.0.turn);
                 let monitor = protection.lock();
                 (state.gse.abort.launches() == Some(launches)).then_some((burn, turn, monitor))
