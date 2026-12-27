@@ -118,8 +118,11 @@ sees them). The station enforces each action; none is a client flag.
 Administrators in the call see the disabled accounts with their remaining
 time (`moderation_list`, sent on each change and once a second while any
 account is disabled) and **Lift** to end one early. Mute, deafen and
-disable belong to the account, kick to the session. Moderation state is in
-memory: a station restart clears it. Administrators are not
+disable belong to the account, kick to the session. Mutes, deafens and
+disables (with the disable's absolute end) are kept in the station's auth
+database (`voice_moderation`) and survive a station restart; a disable
+that ended while the station was down is pruned when it starts and does not
+come back. Kick fences are kept in memory only. Administrators are not
 moderated: an administrator cannot kick, mute, deafen or disable another
 administrator (403 "Administrators cannot be moderated") or their own
 account (400), and the page shows no controls on administrators' rows
@@ -393,8 +396,11 @@ refused, a join by hand is not), the linked watch held off after a kick
 (refused with `kicked` with or without waiting, until the phone joins by
 hand; a full call still refuses it with "full"), a disable (removal, the administrator's
 remaining time, lifting it admits the waiter) and its expiry without
-polling, and administrators refused when they moderate each other (in the
-call or by account name); `voice::moderation::unit` the state rules. In the frontend,
+polling, administrators refused when they moderate each other (in the call
+or by account name), and a station restart (mute, deafen and the disable
+with its original end kept, a lift kept, a disable that ended during the
+downtime gone while the mute stays); `voice::moderation::unit` the state
+rules. In the frontend,
 `tests/station-voice-rejoin_browser.mjs` checks the page's rejoin, full,
 kick, disable, mute and administrator controls against a fake socket.
 

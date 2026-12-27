@@ -6,6 +6,8 @@ use crate::{auth::Permission, state::AppState};
 mod floor;
 #[path = "voice/moderation.rs"]
 mod moderation;
+#[path = "voice/moderation_store.rs"]
+mod moderation_store;
 #[path = "voice/pairing.rs"]
 mod pairing;
 #[path = "voice/program.rs"]
@@ -286,6 +288,10 @@ struct VoiceState {
     lobby: tokio::sync::Notify,
     /// Connections waiting in the lobby (at most `max_participants`).
     lobby_count: AtomicUsize,
+    /// Stored moderation loaded (once, before anything is admitted).
+    loaded: tokio::sync::OnceCell<()>,
+    /// Orders moderation writes (`moderation::persist`).
+    persist: Mutex<()>,
 }
 
 impl VoiceState {
@@ -301,7 +307,16 @@ impl VoiceState {
             moderation: std::sync::Mutex::new(moderation::Moderation::default()),
             lobby: tokio::sync::Notify::new(),
             lobby_count: AtomicUsize::new(0),
+            loaded: tokio::sync::OnceCell::new(),
+            persist: Mutex::new(()),
         }
+    }
+
+    /// Loads the stored moderation state the first time it is needed.
+    async fn ready(&self) {
+        self.loaded
+            .get_or_init(|| moderation_store::load(&self.app.auth_db, &self.moderation))
+            .await;
     }
 }
 
@@ -674,6 +689,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             return;
         }
     };
+    state.ready().await;
     let limits = state.limits;
     let watch = crate::auth::is_watch_token(&token);
     let group = crate::auth::voice_device_group(&state.app.auth_db, &token).await;

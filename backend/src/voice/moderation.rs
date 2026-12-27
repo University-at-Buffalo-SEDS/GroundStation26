@@ -7,8 +7,9 @@
 //!
 //! Mute, deafen and disable belong to the account (every session of that
 //! user, and a rejoin cannot shed them); kick removes one session and the
-//! watch it linked (its `voice_device_group`). The state lives in memory: a
-//! station restart clears it. Administrators are not moderated: not by each other, not by themselves.
+//! watch it linked (its `voice_device_group`). Mute, deafen and disable are
+//! kept across a station restart (`moderation_store`); kick fences are not.
+//! Administrators are not moderated: not by each other, not by themselves.
 //! Each action is audited to the station's
 //! messages like a confirmed setting change. Nothing here touches commands,
 //! ABORT or Launch; it only decides which voice frames are relayed.
@@ -47,6 +48,16 @@ pub(crate) struct Moderation {
     accounts: HashMap<String, Account>,
     /// Device groups whose automatic rejoin is refused after a kick.
     fences: VecDeque<(String, Instant)>,
+}
+
+/// One account's state as stored (`moderation_store`): the disable's end is
+/// absolute wall-clock time, so a restart keeps the remaining time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub muted: bool,
+    pub deafened: bool,
+    pub disabled_until_ms: Option<i64>,
+    pub disabled_by: String,
 }
 
 /// What an account is subject to now.
@@ -117,6 +128,46 @@ impl Moderation {
         {
             self.accounts.remove(user);
         }
+    }
+    /// `user`'s state to store (`None` when nothing is left), with the
+    /// disable's end as wall-clock ms (`wall` is the wall clock at `now`).
+    pub(crate) fn stored(&self, user: &str, wall: i64, now: Instant) -> Option<Stored> {
+        let a = self.accounts.get(user)?;
+        let until = a.disabled_until.filter(|until| *until > now).map(|until| {
+            wall.saturating_add(i64::try_from(millis(until - now)).unwrap_or(i64::MAX))
+        });
+        (a.muted || a.deafened || until.is_some()).then(|| Stored {
+            muted: a.muted,
+            deafened: a.deafened,
+            disabled_until_ms: until,
+            disabled_by: if until.is_some() {
+                a.disabled_by.clone()
+            } else {
+                String::new()
+            },
+        })
+    }
+    /// Restores a stored account at start-up; a disable that has ended by
+    /// `wall` is dropped.
+    pub(crate) fn restore(&mut self, user: &str, stored: Stored, wall: i64, now: Instant) {
+        let disabled_until = stored
+            .disabled_until_ms
+            .filter(|until| *until > wall)
+            .map(|until| now + Duration::from_millis(u64::try_from(until - wall).unwrap_or(0)));
+        self.accounts.insert(
+            user.to_owned(),
+            Account {
+                muted: stored.muted,
+                deafened: stored.deafened,
+                disabled_until,
+                disabled_by: if disabled_until.is_some() {
+                    stored.disabled_by
+                } else {
+                    String::new()
+                },
+            },
+        );
+        self.forget_if_clear(user);
     }
     /// After a kick, refuse this device group's automatic rejoin.
     pub(crate) fn fence(&mut self, group: &str, now: Instant) {
@@ -251,8 +302,10 @@ pub(crate) async fn post(
         );
     }
     let admin = principal.username.clone().unwrap_or_default();
+    state.ready().await;
     match apply(&state, &admin, request, Instant::now()).await {
-        Ok((summary, _)) => {
+        Ok((summary, target)) => {
+            persist(&state, &target).await;
             audit(&state, &summary);
             Json(serde_json::json!({"ok":true,"summary":summary})).into_response()
         }
@@ -272,6 +325,7 @@ pub(crate) async fn get(State(state): State<Arc<VoiceState>>, headers: HeaderMap
         }
         Err(response) => return response,
     }
+    state.ready().await;
     let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
     let body = list_message_value(&mut moderation, Instant::now());
     let mut response = Json(body).into_response();
@@ -294,7 +348,7 @@ pub(crate) fn send_lists(peers: &BTreeMap<u32, Peer>, moderation: &mut Moderatio
     }
 }
 
-/// Applies one action and returns the audit text and the account it touched.
+/// Applies one action and returns the audit text and the account to store.
 pub(crate) async fn apply(
     state: &VoiceState,
     admin: &str,
@@ -405,6 +459,17 @@ pub(crate) async fn apply(
     Ok((summary, target))
 }
 
+/// Stores `user`'s state now. Writes are serialized and each stores the
+/// state at the time it runs, so the last write is the current state.
+pub(crate) async fn persist(state: &VoiceState, user: &str) {
+    let _order = state.persist.lock().await;
+    let stored = {
+        let moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
+        moderation.stored(user, super::moderation_store::now_ms(), Instant::now())
+    };
+    super::moderation_store::save(&state.app.auth_db, user, stored).await;
+}
+
 /// Whether `account` is an application administrator: the participant
 /// joined as one, or the station's accounts file says so.
 fn is_admin_account(
@@ -456,6 +521,35 @@ fn audit(state: &VoiceState, summary: &str) {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn stored_state_keeps_the_absolute_end_and_drops_an_ended_disable() {
+        let now = Instant::now();
+        let wall = 1_000_000;
+        let mut m = Moderation::default();
+        m.set_muted("bob", true);
+        m.disable("bob", now + Duration::from_secs(600), "ada");
+        let stored = m.stored("bob", wall, now).unwrap();
+        assert_eq!(stored.disabled_until_ms, Some(wall + 600_000));
+        assert!(stored.muted && !stored.deafened);
+        assert_eq!(stored.disabled_by, "ada");
+        // Back after 4 minutes: 6 left.
+        let mut after = Moderation::default();
+        let later = Instant::now();
+        after.restore("bob", stored.clone(), wall + 240_000, later);
+        let left = after.disabled_for("bob", later).unwrap();
+        assert_eq!(left, Duration::from_secs(360));
+        // Back after 11 minutes: the disable ended while down; the mute stays.
+        let mut late = Moderation::default();
+        late.restore("bob", stored, wall + 660_000, later);
+        assert_eq!(late.disabled_for("bob", later), None);
+        assert!(late.flags("bob").muted);
+        assert!(late.disabled_list(later).is_empty());
+        // Nothing left: nothing to store.
+        m.set_muted("bob", false);
+        m.enable("bob");
+        assert_eq!(m.stored("bob", wall, now), None);
+    }
 
     #[test]
     fn a_disable_expires_on_its_own_and_can_be_lifted_early() {

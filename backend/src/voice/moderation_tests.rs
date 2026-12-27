@@ -72,6 +72,15 @@ async fn serve(
     (address, state)
 }
 
+impl Moderated {
+    /// The station restarts: a new voice state on the same database.
+    async fn restart(&mut self) {
+        let (address, state) = serve(&self.app, self.state.limits.max_participants).await;
+        self.address = address;
+        self.state = state;
+    }
+}
+
 /// Opens a voice socket and sends `auth` with `extra` fields; returns the
 /// first `joined`, `waiting` or `error` reply.
 async fn auth(m: &Moderated, token: &str, extra: serde_json::Value) -> (Ws, serde_json::Value) {
@@ -509,4 +518,80 @@ async fn a_disable_expires_on_its_own_and_the_waiter_joins_without_polling() {
     let started = std::time::Instant::now();
     assert_eq!(first_of(&mut waiter, &["joined"]).await["type"], "joined");
     assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn mutes_deafens_and_disables_survive_a_station_restart() {
+    let mut m = moderated(4, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (_b, bob_id) = joined(&m, 1).await;
+    let (_c, carl_id) = joined(&m, 2).await;
+    let (_d, dan_id) = joined(&m, 3).await;
+    for body in [
+        serde_json::json!({"action":"mute","peer":bob_id}),
+        serde_json::json!({"action":"deafen","peer":carl_id}),
+        serde_json::json!({"action":"disable","peer":dan_id,"minutes":10}),
+    ] {
+        assert_eq!(moderate(&m, 0, body).await, reqwest::StatusCode::OK);
+    }
+    m.restart().await;
+    // Bob is still muted and Carl deafened when they join again.
+    let (mut bob, joined_bob) = auth(&m, "bot1-token", serde_json::json!({})).await;
+    assert_eq!(joined_bob["type"], "joined");
+    let state = first_of(&mut bob, &["moderation"]).await;
+    assert_eq!(state["muted"], true);
+    let (mut carl, _) = auth(&m, "bot2-token", serde_json::json!({})).await;
+    assert_eq!(first_of(&mut carl, &["moderation"]).await["deafened"], true);
+    // Dan is still disabled, with the same end (not a fresh 10 minutes).
+    let (_, refused) = auth(&m, "bot3-token", serde_json::json!({})).await;
+    assert_eq!(refused["code"], "disabled");
+    let left = refused["remaining_ms"].as_u64().unwrap();
+    assert!(left <= 600_000 && left > 580_000, "{left}");
+    // A lift is stored too: after another restart Dan joins.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"enable","user":"bot3"})).await,
+        reqwest::StatusCode::OK
+    );
+    m.restart().await;
+    let (_, dan) = auth(&m, "bot3-token", serde_json::json!({})).await;
+    assert_eq!(dan["type"], "joined");
+}
+
+#[tokio::test]
+async fn a_disable_that_ends_while_the_station_is_down_does_not_come_back() {
+    let mut m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (_b, bob_id) = joined(&m, 1).await;
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"mute","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        moderate(
+            &m,
+            0,
+            serde_json::json!({"action":"disable","user":"bot1","minutes":5})
+        )
+        .await,
+        reqwest::StatusCode::OK
+    );
+    // The station is down past the end of the disable.
+    sqlx::query("UPDATE voice_moderation SET disabled_until_ms=? WHERE username='bot1'")
+        .bind(moderation_store::now_ms() - 1_000)
+        .execute(&m.app.auth_db)
+        .await
+        .unwrap();
+    m.restart().await;
+    let (mut bob, joined_bob) = auth(&m, "bot1-token", serde_json::json!({})).await;
+    assert_eq!(joined_bob["type"], "joined", "{joined_bob}");
+    // The mute was not lost with it.
+    assert_eq!(first_of(&mut bob, &["moderation"]).await["muted"], true);
+    // Pruned at load: the row keeps only the mute.
+    let row: (bool, Option<i64>) = sqlx::query_as(
+        "SELECT muted, disabled_until_ms FROM voice_moderation WHERE username='bot1'",
+    )
+    .fetch_one(&m.app.auth_db)
+    .await
+    .unwrap();
+    assert_eq!(row, (true, None));
 }
