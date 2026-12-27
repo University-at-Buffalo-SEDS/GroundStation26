@@ -159,6 +159,19 @@ async fn r4_new_abort_episode_refuses_second_prepare_after_actual_quiet() {
         return;
     }
     let (f, p) = native(None, true).await;
+    // GB's reply to the first operation's request is lost on the radio. It
+    // reads GB's Abort latch, and the station takes a latched status that
+    // answers no query as that board's Abort: delivered, it would show the
+    // Abort before the second PREPARE and leave nothing for that PREPARE's
+    // query to discover (row 864).
+    f.models
+        .iter()
+        .find(|(board, _)| *board == Board::GatewayBoard)
+        .unwrap()
+        .1
+        .lock()
+        .unwrap()
+        .recover_delay = Duration::from_secs(600);
     automatic_idle(&f, &p).await;
     p.refresh.store(true, Ordering::Release);
     let first = prepare_selected_reset(&f).await;
