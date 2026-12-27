@@ -18,7 +18,12 @@ fn seed_hold(f: &Fixture) {
         .fc_phase
         .seed_hold_for_test(crate::gse::automatic_generation(&f.state));
 }
+/// The status shows Start unavailable with the reason before any press, and
+/// the press is refused with the same reason.
 async fn start_refused(f: &Fixture) -> String {
+    let status = status(&f.state);
+    assert!(!status.start_available);
+    let shown = status.reason.to_string();
     let before = f.sent.lock().unwrap().len();
     let (code, value) = f
         .call(
@@ -30,7 +35,9 @@ async fn start_refused(f: &Fixture) -> String {
     assert_eq!(code, StatusCode::CONFLICT, "{value}");
     assert!(f.state.gse.lock().unwrap().cold_flow.is_none());
     assert_eq!(f.sent.lock().unwrap().len(), before, "nothing sent");
-    value["detail"].as_str().unwrap_or_default().to_string()
+    let detail = value["detail"].as_str().unwrap_or_default().to_string();
+    assert_eq!(shown, detail, "shown before the press as refused");
+    detail
 }
 
 #[tokio::test]
@@ -50,7 +57,8 @@ async fn degraded_overpressure_protection_refuses_the_cold_flow_start() {
 }
 
 /// A cold flow paused at its hold, ready to resume, with `cause` applied
-/// meanwhile: the resume is refused with the reason and nothing reopens.
+/// meanwhile: Resume shows unavailable with the reason, a press is refused
+/// with it and nothing reopens.
 /// Run in a child process as the pause/resume test is.
 async fn resume_refused(name: &str, cause: fn(&Fixture), expect: fn(&str) -> bool) {
     const CHILD: &str = "GS_COLD_FLOW_REFUSAL_CHILD";
@@ -94,6 +102,14 @@ async fn resume_refused(name: &str, cause: fn(&Fixture), expect: fn(&str) -> boo
     assert_eq!(f.phase(), ColdPhase::Paused);
     cause(&f);
     f.pump();
+    // Resume shows unavailable with the reason before any press.
+    let shown = progress::controls(&f.state).unwrap().resume;
+    assert!(!shown.allowed);
+    assert!(
+        shown.reason.as_deref().is_some_and(expect),
+        "{:?}",
+        shown.reason
+    );
     let before = f.sent.lock().unwrap().len();
     let (code, value) = f
         .call(

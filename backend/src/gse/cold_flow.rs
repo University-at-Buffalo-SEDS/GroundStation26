@@ -653,7 +653,7 @@ pub(super) struct Status {
     valid_for_ms: u64,
     backend_instance: String,
     reset_epoch: String,
-    pub(super) reason: &'static str,
+    pub(super) reason: Cow<'static, str>,
     active: bool,
     phase: Option<ColdPhase>,
     key: Option<RunKey>,
@@ -662,7 +662,7 @@ pub(super) fn status(state: &AppState) -> Status {
     let simulation = crate::simulation_clock_ms();
     let policy = state.action_policy_snapshot();
     let ticket = LaunchAdmission::capture(state);
-    let (target, ceiling, source, busy, ready, phase, key, owned, fill_dump) = {
+    let (target, ceiling, source, busy, ready, phase, key, owned, fill_dump, pressurise) = {
         let rt = state.gse.lock().unwrap();
         let ready = crate::runtime_mode::is_hitl()
             || (rt.operational.startup_configured
@@ -688,9 +688,14 @@ pub(super) fn status(state: &AppState) -> Status {
             rt.cold_flow.as_ref().map(|s| s.key.clone()),
             runtime_active(&rt),
             super::fill_dump::sequence_refusal(&rt.fill_dump, "AutoColdFlow"),
+            super::overpressure::cold_flow_refusal(state, &rt),
         )
     };
-    let reason = if !owned && crate::sequence_access::disabled_command(state, "AutoColdFlow") {
+    // Shown before a press, the reason a press would get (start refuses the
+    // same, `recording_preflight`).
+    let blocked: &'static str = if !owned
+        && crate::sequence_access::disabled_command(state, "AutoColdFlow")
+    {
         crate::sequence_access::DISABLED_REASON
     } else if let Some(reason) = fill_dump.filter(|_| !owned) {
         reason
@@ -714,7 +719,11 @@ pub(super) fn status(state: &AppState) -> Status {
             .err()
             .unwrap_or("")
     };
-    crate::policy_change_log::note("AutoColdFlow", reason.is_empty(), Some(reason));
+    let reason: Cow<'static, str> = match pressurise.filter(|_| !owned) {
+        Some(reason) => reason.into(),
+        None => blocked.into(),
+    };
+    crate::policy_change_log::note("AutoColdFlow", reason.is_empty(), Some(&reason));
     Status {
         version: 1,
         target_psi: target,
@@ -1204,12 +1213,17 @@ pub(super) fn controls(
         ColdPhase::Paused if !retired || session.pending.is_some() => {
             Err(super::RETIREMENT_PENDING.into())
         }
-        ColdPhase::Paused => session
-            .controller
-            .clone()
-            .resume(input)
-            .map(|_| ())
-            .map_err(str::to_string),
+        // Shown before a press: Resume pressurises again (`perform` refuses
+        // the same).
+        ColdPhase::Paused => match super::overpressure::cold_flow_refusal(state, &rt) {
+            Some(reason) => Err(reason),
+            None => session
+                .controller
+                .clone()
+                .resume(input)
+                .map(|_| ())
+                .map_err(str::to_string),
+        },
         ColdPhase::ParkedUnverified | ColdPhase::PauseClosing => Err(
             "Waiting until no earlier valve command can still be delivered and fresh closed reports follow"
                 .into(),

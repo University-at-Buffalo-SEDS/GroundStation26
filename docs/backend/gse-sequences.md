@@ -216,7 +216,8 @@ would only close the supplies. The station then:
   N2 pressurisation (`NitrogenTest`, including Resume of a paused test),
   `Turbocharge` (all with that message as the refusal and as the controls'
   `disabled_reason`) and Auto cold flow (start and Resume, HTTP 409 with that
-  message; `overpressure::cold_flow_refusal`);
+  message; `overpressure::cold_flow_refusal`; its status `reason` and the
+  Resume control's reason show it before a press);
 - pauses a running fill, N2 pressurisation or Supercharge once, as a failure
   pause: supplies closed first, then every valve, for Resume or Cancel.
 
