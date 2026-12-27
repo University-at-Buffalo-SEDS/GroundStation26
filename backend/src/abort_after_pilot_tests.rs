@@ -364,6 +364,12 @@ fn admit_launch(state: &AppState, router: &Router) {
 
 /// The Valve Board reports PILOT open, through the station's report ingress.
 fn valve_reports_pilot_open(state: &Arc<AppState>) {
+    // A station whose GSE clock started under 1 ms ago (a test state built
+    // just now) drops a report whose stamp is one wall-clock ms older than
+    // its receipt; a running station's clock is never that young.
+    state
+        .gse
+        .run_at_least_for_test(std::time::Duration::from_secs(1));
     let packet = sedsnet::packet::Packet::new(
         crate::telemetry_schema::data_type("UMBILICAL_STATUS"),
         &[crate::telemetry_schema::endpoint("GROUND_STATION")],
@@ -532,12 +538,15 @@ async fn in_the_integrated_ground_test_the_replayed_fc_flight_is_not_pilot() {
     let (gs, _id, _pump) = pending_aborted_flight_state();
     state.set_preexisting_flight_state_for_test(FlightState::Launch);
     admit_launch(&state, &gs);
-    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(now_ms() - 5_000);
+    // One time base (T-5 at the ABORT, T+0.1 at the replay's Ascent), however
+    // long the steps between take.
+    let base = now_ms();
+    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(base - 5_000);
     // ABORT at T-5; the FC reports Launch, then the replay's Ascent at T0.
     state.set_preexisting_flight_state_for_test(FlightState::Aborted);
     arm_abort(&state);
     fc_reports(&state, FlightState::Launch);
-    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(now_ms() - 10_100);
+    *state.launch_clock.lock().unwrap() = crate::state::launch_countdown_clock(base - 10_100);
     fc_reports(&state, FlightState::Ascent);
     watch(&state, &gs);
     assert!(!ended(), "the replayed Ascent is no evidence");

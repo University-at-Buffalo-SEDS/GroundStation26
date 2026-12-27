@@ -61,6 +61,14 @@ impl Owner {
     pub(crate) fn abort_watch_cycles_for_test(&self) -> usize {
         self.abort.cycles.load(std::sync::atomic::Ordering::Acquire)
     }
+    /// Backdates the GSE clock's start so it has run at least `age`.
+    #[cfg(test)]
+    pub(crate) fn run_at_least_for_test(&self, age: std::time::Duration) {
+        let mut runtime = self.runtime.lock().unwrap();
+        if let Some(start) = std::time::Instant::now().checked_sub(age) {
+            runtime.clock = runtime.clock.min(start);
+        }
+    }
     fn entered<'a>(&'a self, mut runtime: MutexGuard<'a, Runtime>) -> Guard<'a> {
         self.overpressure.adopt(&mut runtime);
         self.abort.adopt(&mut runtime);
