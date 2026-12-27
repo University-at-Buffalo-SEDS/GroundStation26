@@ -109,8 +109,19 @@ pub(crate) fn boot_id() -> Option<String> {
     .clone()
 }
 
+/// Whether this station mode has a Flight Computer: not in test fire, nor in
+/// a layout without one. Without it no hold is seeded.
+fn fc_in_mode(state: &AppState) -> bool {
+    !crate::runtime_mode::is_test_fire()
+        && state
+            .layout_expected_boards()
+            .contains(&crate::types::Board::FlightComputer)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Seed {
+    /// This station mode has no Flight Computer.
+    NoFcInMode,
     /// No segment with rows, or no FC report in it.
     NoRow,
     /// The last FC report is not a post-launch phase.
@@ -137,6 +148,7 @@ impl Seed {
     /// One line for the start-up log.
     pub(crate) fn describe(&self) -> String {
         match self {
+            Seed::NoFcInMode => "no Flight Computer in this station mode".into(),
             Seed::NoRow => "no FC report on record".into(),
             Seed::NotPostLaunch => "last FC report not post-launch".into(),
             Seed::NotAtEnd { before_end_ms } => format!(
@@ -205,6 +217,9 @@ pub(crate) async fn seed_post_launch_hold(
     root: &Path,
     clock: StartClock,
 ) -> Seed {
+    if !fc_in_mode(state) {
+        return Seed::NoFcInMode;
+    }
     let last = match tokio::time::timeout(READ_LIMIT, last_segment(root)).await {
         Ok(Ok(last)) => last,
         Ok(Err(error)) => {
@@ -255,7 +270,7 @@ pub(crate) async fn seed_post_launch_hold(
         "the FC reports a pre-launch state or Reset all boards completes"
     };
     let message = format!(
-        "Station started after the recording ended with the Flight Computer reporting {label} ({when}): automatic aborts stay off until {ends}. A manual Abort always goes through."
+        "Station started after the recording ended with the Flight Computer reporting {label} ({when}): automatic aborts, tank overpressure relief and the automatic supply closes stay off, and fills are refused, until {ends}. A manual Abort always goes through."
     );
     log::warn!("{message}");
     let _ = state.add_notification_with_persistence(message, true);

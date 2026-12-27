@@ -37,6 +37,8 @@ async fn fc_reports_recorded(db: &str) -> i64 {
 /// recording (Rylan 2026-12-26: a clean stop mid-flight still holds).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_fc_report_ingested_and_recorded_seeds_the_next_start() {
+    // Test fire has no Flight Computer: nothing is seeded there.
+    crate::mode_suite!(Normal, Testing, Hitl);
     for station in [FlightState::Aborted, FlightState::Idle] {
         let root = temp("live");
         let mut state = crate::state::tests::test_app_state().await;
@@ -274,6 +276,8 @@ async fn a_new_segment_starts_with_the_fc_phase() {
 /// further crash and restart seeds again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_seeded_hold_survives_a_second_restart() {
+    // Test fire has no Flight Computer: nothing is seeded there.
+    crate::mode_suite!(Normal, Testing, Hitl);
     let first_root = temp("first");
     let (state, owner) = live(&first_root, true).await;
     let db = state.recording_status_snapshot().db_path.unwrap();

@@ -118,7 +118,7 @@ fn free(state: &AppState) -> bool {
 /// having run on: refused, past the live 60 s hold, with a persistent notice.
 #[tokio::test]
 async fn a_recent_post_launch_report_holds_automatic_aborts_with_a_silent_fc() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let (state, _router, _seen, path) = fixture().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
     let now = NOW_MS as i64;
@@ -154,7 +154,10 @@ async fn a_recent_post_launch_report_holds_automatic_aborts_with_a_silent_fc() {
     let notice = state
         .notifications_snapshot()
         .into_iter()
-        .find(|n| n.message.contains("automatic aborts stay off"))
+        .find(|n| {
+            n.message
+                .contains("automatic aborts, tank overpressure relief")
+        })
         .expect("notice");
     assert!(notice.persistent, "{notice:?}");
     assert!(
@@ -170,7 +173,7 @@ async fn a_recent_post_launch_report_holds_automatic_aborts_with_a_silent_fc() {
 /// FC that stopped reporting well before recording ended: nothing seeded.
 #[tokio::test]
 async fn an_old_pre_launch_or_stale_report_seeds_nothing() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
     let cases: [(&[(i64, u8)], &[i64]); 3] = [
         (&[(now - 31 * MIN, FlightState::Landed as u8)], &[]),
@@ -208,7 +211,7 @@ async fn an_old_pre_launch_or_stale_report_seeds_nothing() {
 /// with the FC pre-launch seeds nothing either way.
 #[tokio::test]
 async fn an_unjudgeable_clock_seeds_after_a_crash_or_a_clean_stop() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
     let clocks = [
         RESTARTED,
@@ -278,7 +281,7 @@ async fn an_unjudgeable_clock_seeds_after_a_crash_or_a_clean_stop() {
 /// the read-only open sees them and leaves the log as it was.
 #[tokio::test]
 async fn rows_only_in_the_write_ahead_log_are_read_and_the_log_is_kept() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let (state, _router, _seen, path) = fixture().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
     let now = NOW_MS as i64;
@@ -331,7 +334,7 @@ async fn rows_only_in_the_write_ahead_log_are_read_and_the_log_is_kept() {
 /// clock in its name (a clock that stepped back names a newer segment older).
 #[tokio::test]
 async fn the_segment_written_last_wins_over_a_later_name() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let (state, _router, _seen, path) = fixture().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
     let now = NOW_MS as i64;
@@ -375,7 +378,7 @@ async fn the_segment_written_last_wins_over_a_later_name() {
 /// real admission path: board_recovery coordinator tests.)
 #[tokio::test]
 async fn a_seeded_hold_ends_with_a_pre_launch_fc_report() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
     let root = temp("idle");
     segment(
@@ -440,7 +443,7 @@ async fn a_seeded_hold_ends_with_a_launch_lock_release() {
 /// seeded and nothing panics.
 #[tokio::test]
 async fn an_empty_or_unreadable_recording_seeds_nothing() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let (state, _router, _seen, path) = fixture().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
     seed(&state, &temp("none"), RAN_ON).await;
@@ -475,7 +478,7 @@ async fn an_empty_or_unreadable_recording_seeds_nothing() {
 /// radio dropout in descent), not more.
 #[tokio::test]
 async fn an_fc_row_within_the_live_hold_of_the_end_seeds() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
     for (before_end, seeds) in [(50_000, true), (64_000, true), (70_000, false)] {
         let (state, _router, _seen, path) = fixture().await;
@@ -507,7 +510,7 @@ async fn an_fc_row_within_the_live_hold_of_the_end_seeds() {
 /// and seeds.
 #[tokio::test]
 async fn the_age_in_the_same_boot_is_judged_by_time_since_boot() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
     let mono = 3_600_000_i64;
     let clock = |wall: u64, since_row_ms: u64, boot: &str| StartClock {
@@ -575,7 +578,7 @@ async fn the_age_in_the_same_boot_is_judged_by_time_since_boot() {
 /// forward every 5 s, marked as carried; never once the hold has ended.
 #[tokio::test]
 async fn a_seeded_hold_is_carried_forward_until_it_ends() {
-    crate::mode_suite!(Normal, TestFire, Testing);
+    crate::mode_suite!(Normal, Testing);
     let now = NOW_MS as i64;
     let root = temp("carry");
     segment(
@@ -622,4 +625,164 @@ async fn a_seeded_hold_is_carried_forward_until_it_ends() {
     );
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_dir_all(root);
+}
+
+fn carried_row(state: &AppState) -> bool {
+    state
+        .fc_phase
+        .age_records_for_test(std::time::Duration::from_secs(6));
+    state
+        .fc_phase
+        .carry_write(crate::gse::automatic_generation(state))
+        .is_some()
+}
+
+/// The carry stops at Reset all (a new automatic generation).
+#[tokio::test]
+async fn reset_all_stops_the_carry() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&state));
+    assert!(carried_row(&state));
+    state
+        .automatic_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    assert!(!carried_row(&state), "Reset all ends the carry");
+    let _ = std::fs::remove_file(path);
+}
+
+/// The carry stops when Launch is unlocked.
+#[tokio::test]
+async fn a_launch_unlock_stops_the_carry() {
+    crate::mode_suite!(Hitl);
+    let (state, _sent, _peer) = super::super::super::tests::button_test_state().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    let journal = temp("carry-journal").with_extension("json");
+    *state.launch_history.lock().unwrap() =
+        crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
+    state
+        .launch_history
+        .lock()
+        .unwrap()
+        .inhibit_automatic_actions()
+        .unwrap();
+    state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&state));
+    assert!(carried_row(&state));
+    assert!(crate::board_recovery::try_release_launch_lock(&state));
+    assert!(!carried_row(&state), "Launch unlock ends the carry");
+    let _ = std::fs::remove_file(journal);
+}
+
+/// While a seeded hold is active and the station is on the pad, the commands
+/// that raise the tank pressure are refused (overpressure protection and the
+/// automatic supply closes are off); vent, dump and Abort are not. Reset all
+/// lifts it.
+#[tokio::test]
+async fn a_seeded_hold_refuses_fills_until_reset_all() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    let raising = [
+        TelemetryCommand::StartFill,
+        TelemetryCommand::StartFillDumpTest,
+        TelemetryCommand::NitrogenTest,
+        TelemetryCommand::Turbocharge,
+    ];
+    let refused = |cmd: &TelemetryCommand| {
+        crate::gse::overpressure::seeded_hold_refusal(&state, cmd).is_some()
+    };
+    assert!(
+        raising.iter().all(|cmd| !refused(cmd)),
+        "no hold, no refusal"
+    );
+    let now = NOW_MS as i64;
+    let root = temp("fill");
+    segment(
+        &root,
+        now - 40 * MIN,
+        &[(now - 2 * MIN, FlightState::Recovery as u8)],
+        &[],
+        false,
+    )
+    .await;
+    assert!(matches!(
+        seed(&state, &root, RESTARTED).await,
+        Seed::Seeded { .. }
+    ));
+    for cmd in &raising {
+        assert!(refused(cmd), "{cmd:?}");
+    }
+    assert_eq!(
+        crate::gse::command_allowed(&state, &TelemetryCommand::StartFill),
+        Some(false)
+    );
+    assert_eq!(
+        crate::gse::command_refusal_reason(&state, &TelemetryCommand::StartFill).as_deref(),
+        Some(crate::gse::overpressure::SEEDED_HOLD_REFUSAL)
+    );
+    for cmd in [
+        TelemetryCommand::Abort,
+        TelemetryCommand::Dump,
+        TelemetryCommand::NormallyOpen,
+        TelemetryCommand::CancelFill,
+    ] {
+        assert!(!refused(&cmd), "{cmd:?}");
+    }
+    let notice = state
+        .notifications_snapshot()
+        .into_iter()
+        .find(|n| n.message.contains("automatic aborts"))
+        .expect("notice");
+    assert!(
+        notice.message.contains("tank overpressure relief")
+            && notice.message.contains("automatic supply closes")
+            && notice.message.contains("fills are refused"),
+        "{}",
+        notice.message
+    );
+    state
+        .automatic_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    assert!(
+        raising.iter().all(|cmd| !refused(cmd)),
+        "Reset all lifts it"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_file(path);
+}
+
+/// Test fire has no Flight Computer: nothing is seeded, and a seeded hold
+/// does not count there.
+#[tokio::test]
+async fn test_fire_seeds_nothing() {
+    crate::mode_suite!(TestFire);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    let now = NOW_MS as i64;
+    let root = temp("tf");
+    segment(
+        &root,
+        now - 40 * MIN,
+        &[(now - 2 * MIN, FlightState::Recovery as u8)],
+        &[],
+        true,
+    )
+    .await;
+    assert_eq!(seed(&state, &root, RAN_ON).await, Seed::NoFcInMode);
+    assert!(free(&state));
+    state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&state));
+    assert!(free(&state), "a seeded hold does not exist in test fire");
+    assert!(
+        crate::gse::overpressure::seeded_hold_refusal(&state, &TelemetryCommand::StartFill)
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_file(path);
 }

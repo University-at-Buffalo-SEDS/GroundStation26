@@ -38,6 +38,8 @@ fn fc_hold_seed(state: &Arc<AppState>) {
 /// admitted and completes; the hold ends with it.
 #[tokio::test]
 async fn reset_all_ends_a_seeded_fc_hold_with_the_fc_reporting_post_launch() {
+    // Test fire has no Flight Computer and no seeded hold.
+    crate::mode_suite!(Normal, Testing, Hitl);
     if isolated("reset_all_ends_a_seeded_fc_hold_with_the_fc_reporting_post_launch") {
         return;
     }
@@ -69,6 +71,8 @@ async fn reset_all_ends_a_seeded_fc_hold_with_the_fc_reporting_post_launch() {
 /// boards that are; the hold ends with it.
 #[tokio::test]
 async fn reset_all_ends_a_seeded_fc_hold_with_the_fc_absent() {
+    // Test fire has no Flight Computer and no seeded hold.
+    crate::mode_suite!(Normal, Testing, Hitl);
     if isolated("reset_all_ends_a_seeded_fc_hold_with_the_fc_absent") {
         return;
     }

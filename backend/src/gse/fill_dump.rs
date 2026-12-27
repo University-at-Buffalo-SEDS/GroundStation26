@@ -463,7 +463,8 @@ fn control_reasons(
     let degraded = {
         let rt = state.gse.lock().unwrap();
         overpressure::degraded_refusal(&rt, &TelemetryCommand::StartFillDumpTest)
-    };
+    }
+    .or_else(|| overpressure::seeded_hold_refusal(state, &TelemetryCommand::StartFillDumpTest));
     let rt = state.gse.lock().unwrap();
     let start = degraded
         .or_else(|| {

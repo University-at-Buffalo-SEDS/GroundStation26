@@ -586,6 +586,26 @@ pub(crate) fn degraded_refusal(rt: &Runtime, cmd: &TelemetryCommand) -> Option<S
     rt.overpressure.lock().degraded(rt.now())
 }
 
+/// The refusal shown while an FC post-launch hold seeded from the recording
+/// (`fc_phase::seed`) is active.
+pub(crate) const SEEDED_HOLD_REFUSAL: &str =
+    "FC post-launch hold from the recording: Reset all boards first";
+/// While an FC post-launch hold seeded at station start is active and the
+/// station itself is not past Launch, the commands that raise the tank
+/// pressure are refused: that hold also turns overpressure protection and the
+/// automatic supply closes off. A refusal only; nothing is sent.
+pub(crate) fn seeded_hold_refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String> {
+    if !raises_tank_pressure(cmd)
+        || !state
+            .fc_phase
+            .seeded_hold(crate::gse::automatic_generation(state))
+        || launched(state, false)
+    {
+        return None;
+    }
+    Some(SEEDED_HOLD_REFUSAL.into())
+}
+
 /// Launch admitted (T-clock sticky inhibit) or in flight, by the station's
 /// own record and state only.
 fn launched(state: &AppState, inhibited: bool) -> bool {

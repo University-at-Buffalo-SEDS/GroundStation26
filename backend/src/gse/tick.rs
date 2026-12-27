@@ -106,6 +106,7 @@ pub(crate) fn try_commands_retired(
 /// and has validated the run key and ownership epoch.
 pub(crate) fn resume_test_under_dispatch(state: &Arc<AppState>) -> Result<(), String> {
     let is_prelaunch = prelaunch(state);
+    let seeded_hold = overpressure::seeded_hold_refusal(state, &TelemetryCommand::NitrogenTest);
     let policy = state.action_policy_snapshot();
     match try_commands_retired(state) {
         Ok(true) => {}
@@ -117,7 +118,7 @@ pub(crate) fn resume_test_under_dispatch(state: &Arc<AppState>) -> Result<(), St
         let paused = rt.engine.paused_test().ok_or("No paused test")?;
         if paused == gse_sequence::PausedTest::NitrogenTest
             && let Some(reason) =
-                overpressure::degraded_refusal(&rt, &TelemetryCommand::NitrogenTest)
+                overpressure::degraded_refusal(&rt, &TelemetryCommand::NitrogenTest).or(seeded_hold)
         {
             return Err(reason);
         }

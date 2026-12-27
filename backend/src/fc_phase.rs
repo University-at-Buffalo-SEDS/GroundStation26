@@ -250,13 +250,25 @@ impl Tracker {
             seeded: Some(phase),
         };
     }
+    /// A hold seeded at station start is active in this automatic generation.
+    pub(crate) fn seeded_hold(&self, generation: u64) -> bool {
+        let seeded = self.1.lock().unwrap().seeded.is_some();
+        seeded && self.post_launch_hold(generation)
+    }
     /// The FC reported a post-launch phase within [`POST_LAUNCH_HOLD`] (or
     /// the hold was seeded at station start), in this automatic generation,
     /// and nothing ended the hold since.
     pub(crate) fn post_launch_hold(&self, generation: u64) -> bool {
         let hold = self.1.lock().unwrap();
         hold.since.is_some_and(|(at, held)| {
-            held == generation && (hold.seeded.is_some() || at.elapsed() <= POST_LAUNCH_HOLD)
+            // A seeded hold has no expiry, and does not exist in test fire
+            // (no Flight Computer).
+            held == generation
+                && if hold.seeded.is_some() {
+                    !crate::runtime_mode::is_test_fire()
+                } else {
+                    at.elapsed() <= POST_LAUNCH_HOLD
+                }
         })
     }
     #[cfg(test)]

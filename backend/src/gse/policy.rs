@@ -55,11 +55,12 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     let policy = state.action_policy_snapshot();
     let is_prelaunch = prelaunch(state);
     let cold_flow_active = cold_flow::active(state);
+    let seeded_hold = overpressure::seeded_hold_refusal(state, cmd);
     let rt = state.gse.lock().unwrap();
     if overpressure::command_allowed(&rt, cmd) == Some(false) {
         return Some("The tank overpressure latch owns the valves; only relief-direction controls are available.".into());
     }
-    if let Some(reason) = overpressure::degraded_refusal(&rt, cmd) {
+    if let Some(reason) = overpressure::degraded_refusal(&rt, cmd).or(seeded_hold) {
         return Some(reason);
     }
     if let Some(reason) =

@@ -130,9 +130,16 @@ state alone (the HITL column above).
     the recording is the evidence. A recording that ends with the FC pre-launch seeds
     nothing.
 
-  A seeded hold has no 60 s expiry: automatic aborts stay refused even with the FC silent
-  until the FC reports a pre-launch phase or Reset all boards completes (or Launch is
-  unlocked, when a Launch is on record). A persistent notification says so. Reset all is
+  A seeded hold has no 60 s expiry: automatic aborts, tank overpressure relief and the
+  automatic supply closes stay off even with the FC silent until the FC reports a
+  pre-launch phase or Reset all boards completes (or Launch is unlocked, when a Launch is
+  on record); carried rows keep it across later restarts, with no time cap (a cap would
+  end a real mid-flight hold). While it lasts and the station itself is not past Launch,
+  the commands that raise the tank pressure (Start fill, Fill with recording, Fill/dump
+  test, Nitrogen test, Turbocharge) are refused: "FC post-launch hold from the recording:
+  Reset all boards first" (`overpressure::seeded_hold_refusal`). A persistent notification
+  says all of this. No hold is seeded, and a seeded hold does not count, in a station mode
+  without a Flight Computer (test fire, or a layout without one). Reset all is
   admitted and completes with the FC absent or still reporting a flight phase
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing, empty or unreadable
   recording seeds nothing. The read is bounded (1.5 s), read-only (no checkpoint), and

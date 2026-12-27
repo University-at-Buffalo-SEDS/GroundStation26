@@ -12,6 +12,15 @@ enum Hold {
 }
 const HOLDS: [Hold; 2] = [Hold::Live, Hold::Seeded];
 
+/// The holds this mode has: no seeded hold without a Flight Computer (test
+/// fire).
+fn holds() -> Vec<Hold> {
+    HOLDS
+        .into_iter()
+        .filter(|hold| !matches!(hold, Hold::Seeded) || !crate::runtime_mode::is_test_fire())
+        .collect()
+}
+
 fn hold(f: &Fixture, hold: Hold) {
     match hold {
         Hold::Live => crate::fc_phase::observe(
@@ -32,7 +41,7 @@ fn hold(f: &Fixture, hold: Hold) {
 
 #[tokio::test]
 async fn an_fc_hold_refuses_a_new_relief_and_main_valve_window() {
-    for kind in HOLDS {
+    for kind in holds() {
         let mut f = Fixture::new().await;
         hold(&f, kind);
         f.lead(960.0);
@@ -49,7 +58,7 @@ async fn an_fc_hold_refuses_a_new_relief_and_main_valve_window() {
 
 #[tokio::test]
 async fn an_fc_hold_refuses_escalating_a_relief_to_the_main_valve_window() {
-    for kind in HOLDS {
+    for kind in holds() {
         let mut f = Fixture::new().await;
         f.lead(870.0);
         f.sample(880.0);
@@ -67,7 +76,7 @@ async fn an_fc_hold_refuses_escalating_a_relief_to_the_main_valve_window() {
 
 #[tokio::test]
 async fn an_fc_hold_refuses_adopting_a_valve_board_relief() {
-    for kind in HOLDS {
+    for kind in holds() {
         let mut f = Fixture::new().await;
         hold(&f, kind);
         f.board("Valve Board overpressure relief: 912 psi [R3]");
@@ -83,7 +92,7 @@ async fn an_fc_hold_refuses_adopting_a_valve_board_relief() {
 
 #[tokio::test]
 async fn an_fc_hold_refuses_the_untrusted_supply_closes() {
-    for kind in HOLDS {
+    for kind in holds() {
         let mut f = Fixture::boot().await;
         hold(&f, kind);
         for _ in 0..30 {
@@ -96,7 +105,7 @@ async fn an_fc_hold_refuses_the_untrusted_supply_closes() {
 
 #[tokio::test]
 async fn an_fc_hold_refuses_the_relief_reassert() {
-    for kind in HOLDS {
+    for kind in holds() {
         let mut f = Fixture::new().await;
         f.lead(870.0);
         f.sample(880.0);
@@ -123,6 +132,9 @@ async fn an_fc_hold_refuses_the_relief_reassert() {
 /// active (seeded here; live in overpressure_tests.rs): PILOT closes.
 #[tokio::test]
 async fn a_seeded_fc_hold_does_not_leave_a_pad_window_open() {
+    if crate::runtime_mode::is_test_fire() {
+        return;
+    }
     let mut f = Fixture::new().await;
     f.lead(960.0);
     f.sample(965.0);

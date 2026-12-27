@@ -549,6 +549,9 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     if overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd).is_some() {
         return Some(false);
     }
+    if overpressure::seeded_hold_refusal(state, cmd).is_some() {
+        return Some(false);
+    }
     if let Some(allowed) = fill_dump::command_allowed(state, cmd) {
         return Some(allowed);
     }
@@ -753,7 +756,8 @@ fn handle_command_inner(
         );
         return true;
     }
-    let degraded = overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd);
+    let degraded = overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd)
+        .or_else(|| overpressure::seeded_hold_refusal(state, cmd));
     if let Some(reason) = degraded {
         state.add_temporary_notification(format!(
             "{} blocked: {reason}",
