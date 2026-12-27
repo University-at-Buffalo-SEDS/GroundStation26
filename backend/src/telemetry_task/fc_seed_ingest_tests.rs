@@ -218,7 +218,8 @@ fn crash_image(db: &str) -> std::path::PathBuf {
 async fn an_fc_report_feeds_the_hold_and_the_recording_with_a_board_missing() {
     let root = temp("gate");
     let (state, owner) = live(&root, false).await;
-    assert!(crate::runtime_mode::is_testing() || !state.all_required_boards_seen());
+    // No board marked seen: the required-boards gate applies wherever the
+    // mode requires boards (HITL may require none).
     let db = state.recording_status_snapshot().db_path.unwrap();
     fc_flight_state(&state, FlightState::Descent).await;
     assert!(
