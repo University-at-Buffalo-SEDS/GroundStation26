@@ -352,7 +352,8 @@ impl Switch {
         let ticket = {
             let mut runtime = self.runtime.lock().unwrap();
             let named = runtime.ticket.as_ref().is_some_and(|t| {
-                t.ticket == request.ticket && t.transition_id == request.transition_id
+                crate::secret_compare::ticket_id_matches(&t.ticket, &request.ticket)
+                    && t.transition_id == request.transition_id
             });
             named.then(|| runtime.ticket.take()).flatten()
         }

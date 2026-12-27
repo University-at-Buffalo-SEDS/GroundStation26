@@ -33,7 +33,8 @@ backend started without the supervisor lasts until that backend stops.
    a change is refused right now.
 2. **Review mode change** calls `POST /api/station-modes/prepare` with the
    status it read (instance, policy epoch, revision, current and target). The
-   server re-checks the rules below. It returns a single-use 15 s review ticket.
+   server re-checks the rules below. It returns a single-use 15 s review ticket (its id is compared in constant
+   time, `secret_compare.rs`).
    Nothing is typed: `required_confirmation` is `null`, and Confirm in the
    review is the confirmation.
 3. **Confirm mode change** calls `POST /api/station-modes/confirm`. The server

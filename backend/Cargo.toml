@@ -46,6 +46,9 @@ libc = "0.2"
 if-addrs = "0.15.0"
 base64 = "0.23.1"
 ring = "0.17.14"
+# Constant-time ticket id compares (secret_compare.rs). Already in the
+# graph through curve25519-dalek.
+subtle = "2.6"
 # Station pairing (station_pairing/exchange.rs): SPAKE2 authenticates the
 # one-time code exchange. RustCrypto, MIT OR Apache-2.0.
 spake2 = "0.4.0"
