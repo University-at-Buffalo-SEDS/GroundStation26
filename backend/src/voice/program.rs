@@ -125,15 +125,11 @@ mod tests {
         }
         let hub = Arc::new(VoiceHub::default());
         hub.set_mix(false, true).await;
-        let state = Arc::new(VoiceState {
+        let state = Arc::new(VoiceState::new(
             app,
-            hub: hub.clone(),
-            peers: Mutex::new(BTreeMap::new()),
-            next: AtomicU32::new(1),
-            claims: AtomicU64::new(1),
-            program_slots: Arc::new(tokio::sync::Semaphore::new(4)),
-            limits: super::floor::Limits::default(),
-        });
+            hub.clone(),
+            super::floor::Limits::default(),
+        ));
         let routes = axum::Router::new()
             .route("/commentary", get(upgrade))
             .route("/crew", get(super::super::upgrade))

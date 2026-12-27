@@ -1,0 +1,381 @@
+//! Full-call waiting, automatic-rejoin fences and administrator moderation
+//! over real sockets (`moderation`, docs/backend/crew-voice.md "Moderation").
+use super::tests::{Ws, frames_within, next_text, send_json, talk, tone};
+use super::*;
+use futures::StreamExt;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+struct Moderated {
+    _root: crate::recording_export::tests::TestDirectory,
+    address: std::net::SocketAddr,
+    state: Arc<VoiceState>,
+}
+
+/// Accounts `bot0..bot{bots}` (token `bot{i}-token`) with voice; `bot0` is an
+/// application administrator.
+async fn moderated(bots: usize, max_participants: usize) -> Moderated {
+    use crate::recording_export::tests::{TestDirectory, export_state};
+    let root = TestDirectory::new();
+    let app = export_state(&root.0, true).await;
+    let users: Vec<_> = (0..bots)
+        .map(|i| {
+            serde_json::json!({"username":format!("bot{i}"),
+                "roles": if i == 0 { vec!["admin"] } else { vec![] },
+                "password":{"salt_b64":"","hash_b64":""},
+                "permissions":{"view_data":true,"voice_transmit":true}})
+        })
+        .collect();
+    std::fs::write(
+        root.0.join("auth.json"),
+        serde_json::json!({ "users": users }).to_string(),
+    )
+    .unwrap();
+    for i in 0..bots {
+        for suffix in ["token", "second"] {
+            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
+                .bind(format!("bot{i}-{suffix}")).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
+        }
+    }
+    let limits = floor::Limits {
+        max_participants,
+        max_talkers: 4,
+    };
+    let state = Arc::new(VoiceState::new(
+        app.clone(),
+        Arc::new(VoiceHub::default()),
+        limits,
+    ));
+    let router = router(state.clone()).with_state(app);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Moderated {
+        _root: root,
+        address,
+        state,
+    }
+}
+
+/// Opens a voice socket and sends `auth` with `extra` fields; returns the
+/// first `joined`, `waiting` or `error` reply.
+async fn auth(m: &Moderated, token: &str, extra: serde_json::Value) -> (Ws, serde_json::Value) {
+    let mut ws = tokio_tungstenite::connect_async(format!("ws://{}/api/voice/ws", m.address))
+        .await
+        .unwrap()
+        .0;
+    let mut body = serde_json::json!({"type":"auth","token":token});
+    for (k, v) in extra.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    send_json(&mut ws, body).await;
+    let reply = first_of(&mut ws, &["joined", "waiting", "error"]).await;
+    (ws, reply)
+}
+
+async fn first_of(ws: &mut Ws, kinds: &[&str]) -> serde_json::Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(WsMessage::Text(raw))) => {
+                    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                    if kinds.iter().any(|k| value["type"] == *k) {
+                        return value;
+                    }
+                }
+                Some(Ok(_)) => {}
+                other => panic!("socket ended waiting for {kinds:?}: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {kinds:?}"))
+}
+
+async fn joined(m: &Moderated, i: usize) -> (Ws, u32) {
+    let (ws, reply) = auth(m, &format!("bot{i}-token"), serde_json::json!({})).await;
+    assert_eq!(reply["type"], "joined", "bot{i}: {reply}");
+    (ws, reply["id"].as_u64().unwrap() as u32)
+}
+
+async fn moderate(m: &Moderated, as_bot: usize, body: serde_json::Value) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .post(format!("http://{}/api/voice/moderation", m.address))
+        .bearer_auth(format!("bot{as_bot}-token"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+/// Whether the socket closes (after any messages) within `window`.
+async fn closes_within(ws: &mut Ws, window: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Err(_) => return false,
+            Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(WsMessage::Close(_)))) => return true,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+#[test]
+fn the_default_voice_call_holds_at_least_twenty_four() {
+    assert!(floor::Limits::default().max_participants >= 24);
+    assert!(floor::MAX_PARTICIPANTS_RANGE.0 <= 24 && 24 <= floor::MAX_PARTICIPANTS_RANGE.1);
+}
+
+#[tokio::test]
+async fn a_full_call_says_so_and_admits_a_waiting_client_when_a_place_frees() {
+    let m = moderated(26, 24).await;
+    let mut crowd = Vec::new();
+    for i in 0..24 {
+        crowd.push(joined(&m, i).await);
+    }
+    // Old clients and watches: refused, with the text watches retry on.
+    let (_, refused) = auth(&m, "bot24-token", serde_json::json!({})).await;
+    assert_eq!(refused["type"], "error");
+    assert_eq!(refused["code"], "full");
+    assert_eq!(
+        refused["message"],
+        "Voice channel is full (24 participants)"
+    );
+    assert_eq!(refused["participants"], 24);
+    // A client that asks to wait (fresh join or rejoin) is told and kept.
+    let (mut waiter, waiting) = auth(&m, "bot24-token", serde_json::json!({"wait":true})).await;
+    assert_eq!(waiting["type"], "waiting");
+    assert_eq!(waiting["reason"], "full");
+    assert_eq!(waiting["message"], "Voice call is full (24/24)");
+    assert_eq!(waiting["max_participants"], 24);
+    // Nothing more is sent while the call stays full (no polling traffic).
+    assert!(frames_or_text_within(&mut waiter, Duration::from_millis(1500)).await == 0);
+    // A place frees: the waiter joins on the same socket, unprompted.
+    drop(crowd.pop());
+    let admitted = first_of(&mut waiter, &["joined"]).await;
+    assert_eq!(admitted["max_participants"], 24);
+}
+
+async fn frames_or_text_within(ws: &mut Ws, window: Duration) -> usize {
+    let deadline = tokio::time::Instant::now() + window;
+    let mut n = 0;
+    while let Ok(Some(Ok(_))) = tokio::time::timeout_at(deadline, ws.next()).await {
+        n += 1;
+    }
+    n
+}
+
+#[tokio::test]
+async fn only_administrators_moderate_and_never_themselves() {
+    let m = moderated(3, 32).await;
+    let (_a, admin_id) = joined(&m, 0).await;
+    let (_b, bob_id) = joined(&m, 1).await;
+    let forbidden = moderate(&m, 1, serde_json::json!({"action":"mute","peer":admin_id})).await;
+    assert_eq!(forbidden, reqwest::StatusCode::FORBIDDEN);
+    let own = moderate(&m, 0, serde_json::json!({"action":"kick","peer":admin_id})).await;
+    assert_eq!(own, reqwest::StatusCode::BAD_REQUEST);
+    let gone = moderate(&m, 0, serde_json::json!({"action":"kick","peer":9999})).await;
+    assert_eq!(gone, reqwest::StatusCode::NOT_FOUND);
+    let ok = moderate(&m, 0, serde_json::json!({"action":"mute","peer":bob_id})).await;
+    assert_eq!(ok, reqwest::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_server_mute_drops_the_audio_at_the_station_and_survives_a_rejoin() {
+    let m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (mut bob, bob_id) = joined(&m, 1).await;
+    let (mut carl, _) = joined(&m, 2).await;
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"mute","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    let notice = next_text(&mut bob, "moderation").await;
+    assert_eq!(notice["muted"], true);
+    // A client that ignores the notice still cannot talk: no floor, and its
+    // frames are dropped at the station.
+    talk(&mut bob, true).await;
+    tone(&mut bob, 15).await;
+    let heard = frames_within(&mut carl, Duration::from_millis(500)).await;
+    assert!(heard.is_empty(), "{} frames reached carl", heard.len());
+    // Leaving and rejoining does not undo it.
+    drop(bob);
+    let (mut bob, reply) = auth(&m, "bot1-token", serde_json::json!({"rejoin":true})).await;
+    assert_eq!(reply["type"], "joined");
+    assert_eq!(next_text(&mut bob, "moderation").await["muted"], true);
+    talk(&mut bob, true).await;
+    tone(&mut bob, 15).await;
+    assert!(
+        frames_within(&mut carl, Duration::from_millis(500))
+            .await
+            .is_empty()
+    );
+    // Only an administrator unmutes.
+    let new_id = reply["id"].as_u64().unwrap();
+    loop {
+        let roster = next_text(&mut carl, "roster").await;
+        if roster["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == new_id && p["admin_muted"] == true)
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"unmute","user":"bot1"})).await,
+        reqwest::StatusCode::OK
+    );
+    // (Asking to talk while muted was answered with the muted state again.)
+    while next_text(&mut bob, "moderation").await["muted"] != false {}
+    talk(&mut bob, true).await;
+    assert_eq!(next_text(&mut bob, "floor").await["state"], "on_air");
+    tone(&mut bob, 15).await;
+    assert!(
+        !frames_within(&mut carl, Duration::from_millis(500))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_deafened_participant_is_sent_no_audio_until_undeafened() {
+    let m = moderated(4, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (mut bob, _) = joined(&m, 1).await;
+    let (mut carl, carl_id) = joined(&m, 2).await;
+    let (mut dan, _) = joined(&m, 3).await;
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"deafen","peer":carl_id})).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(next_text(&mut carl, "moderation").await["deafened"], true);
+    talk(&mut bob, true).await;
+    assert_eq!(next_text(&mut bob, "floor").await["state"], "on_air");
+    tone(&mut bob, 15).await;
+    assert!(
+        frames_within(&mut carl, Duration::from_millis(500))
+            .await
+            .is_empty()
+    );
+    assert!(
+        !frames_within(&mut dan, Duration::from_millis(100))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        moderate(
+            &m,
+            0,
+            serde_json::json!({"action":"undeafen","user":"bot2"})
+        )
+        .await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(next_text(&mut carl, "moderation").await["deafened"], false);
+    tone(&mut bob, 15).await;
+    assert!(
+        !frames_within(&mut carl, Duration::from_millis(500))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_kick_beats_an_automatic_rejoin_but_not_a_join_by_hand() {
+    let m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (mut bob, bob_id) = joined(&m, 1).await;
+    // Bob is busy sending audio when the kick lands: the notice still
+    // reaches him before the socket closes.
+    talk(&mut bob, true).await;
+    tone(&mut bob, 5).await;
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"kick","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    let notice = first_of(&mut bob, &["error"]).await;
+    assert_eq!(notice["code"], "kicked");
+    assert_eq!(notice["message"], "Removed from the call by an admin");
+    assert!(closes_within(&mut bob, Duration::from_secs(3)).await);
+    // The race: a client that lost the notice reconnects on its own. Its
+    // automatic rejoin is refused with the same reason, even waiting.
+    let (_, raced) = auth(
+        &m,
+        "bot1-token",
+        serde_json::json!({"rejoin":true,"wait":true}),
+    )
+    .await;
+    assert_eq!(raced["type"], "error");
+    assert_eq!(raced["code"], "kicked");
+    // Another session of the same account was not kicked.
+    let (_, other) = auth(&m, "bot1-second", serde_json::json!({"rejoin":true})).await;
+    assert_eq!(other["type"], "joined");
+    // Joining again by hand is allowed (a kick is not a ban) and ends the fence.
+    let (_, manual) = auth(&m, "bot1-token", serde_json::json!({})).await;
+    assert_eq!(manual["type"], "joined");
+}
+
+#[tokio::test]
+async fn a_disable_removes_blocks_and_lifts_early_admitting_the_waiter() {
+    let m = moderated(3, 32).await;
+    let (mut admin, _) = joined(&m, 0).await;
+    let (mut bob, bob_id) = joined(&m, 1).await;
+    assert_eq!(
+        moderate(
+            &m,
+            0,
+            serde_json::json!({"action":"disable","peer":bob_id,"minutes":10})
+        )
+        .await,
+        reqwest::StatusCode::OK
+    );
+    let notice = first_of(&mut bob, &["error"]).await;
+    assert_eq!(notice["code"], "disabled");
+    assert_eq!(notice["message"], "Voice disabled for 10 min by an admin");
+    assert!(closes_within(&mut bob, Duration::from_secs(3)).await);
+    // The administrator sees who is disabled and for how long.
+    let list = loop {
+        let list = first_of(&mut admin, &["moderation_list"]).await;
+        if list["disabled"].as_array().is_some_and(|d| !d.is_empty()) {
+            break list;
+        }
+    };
+    let entry = &list["disabled"][0];
+    assert_eq!(entry["user"], "bot1");
+    let left = entry["remaining_ms"].as_u64().unwrap();
+    assert!(left <= 600_000 && left > 590_000, "{left}");
+    // Without waiting: refused. Waiting: held, told why.
+    let (_, refused) = auth(&m, "bot1-token", serde_json::json!({"rejoin":true})).await;
+    assert_eq!(refused["code"], "disabled");
+    let (mut waiter, waiting) = auth(
+        &m,
+        "bot1-token",
+        serde_json::json!({"rejoin":true,"wait":true}),
+    )
+    .await;
+    assert_eq!(waiting["type"], "waiting");
+    assert_eq!(waiting["reason"], "disabled");
+    // Lifted early: the waiter joins at once.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"enable","user":"bot1"})).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(first_of(&mut waiter, &["joined"]).await["type"], "joined");
+}
+
+#[tokio::test]
+async fn a_disable_expires_on_its_own_and_the_waiter_joins_without_polling() {
+    let m = moderated(2, 32).await;
+    m.state.moderation.lock().unwrap().disable(
+        "bot1",
+        std::time::Instant::now() + Duration::from_millis(700),
+        "bot0",
+    );
+    let (mut waiter, waiting) = auth(&m, "bot1-token", serde_json::json!({"wait":true})).await;
+    assert_eq!(waiting["reason"], "disabled");
+    let started = std::time::Instant::now();
+    assert_eq!(first_of(&mut waiter, &["joined"]).await["type"], "joined");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}

@@ -4,6 +4,8 @@
 use crate::{auth::Permission, state::AppState};
 #[path = "voice/floor.rs"]
 mod floor;
+#[path = "voice/moderation.rs"]
+mod moderation;
 #[path = "voice/pairing.rs"]
 mod pairing;
 #[path = "voice/program.rs"]
@@ -25,7 +27,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -204,6 +206,12 @@ impl VoiceHub {
 
 struct Peer {
     name: String,
+    /// Account the moderation state belongs to (`moderation`).
+    account: String,
+    /// Muted by an administrator: frames dropped, no floor (`moderation`).
+    server_muted: bool,
+    /// Deafened by an administrator: sent no audio (`moderation`).
+    deafened: bool,
     /// Stamp of this participant's floor request (`transmitting: true`);
     /// `None` when it is not asking to talk.
     wants_since: Option<u64>,
@@ -270,6 +278,39 @@ struct VoiceState {
     claims: AtomicU64,
     program_slots: Arc<tokio::sync::Semaphore>,
     limits: floor::Limits,
+    /// Administrator moderation (`moderation`). Locked after `peers`, never
+    /// across an await.
+    moderation: std::sync::Mutex<moderation::Moderation>,
+    /// Woken when a place frees or a disable is lifted: connections waiting
+    /// for a place (`"wait": true`) try again. No polling.
+    lobby: tokio::sync::Notify,
+    /// Connections waiting in the lobby (at most `max_participants`).
+    lobby_count: AtomicUsize,
+}
+
+impl VoiceState {
+    fn new(app: Arc<AppState>, hub: Arc<VoiceHub>, limits: floor::Limits) -> Self {
+        Self {
+            app,
+            hub,
+            peers: Mutex::new(BTreeMap::new()),
+            next: AtomicU32::new(1),
+            claims: AtomicU64::new(1),
+            program_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            limits,
+            moderation: std::sync::Mutex::new(moderation::Moderation::default()),
+            lobby: tokio::sync::Notify::new(),
+            lobby_count: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// Holds a lobby place; released however the connection ends.
+struct LobbySeat<'a>(&'a AtomicUsize);
+impl Drop for LobbySeat<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Sends one 20 ms frame of `speaker` to every listener it may reach (see
@@ -291,7 +332,8 @@ fn fan_out(
     let mut pcm_packet: Option<Message> = None;
     let mut opus_packet: Option<Option<Message>> = None;
     for (id, peer) in peers {
-        if !pairing::delivers(speaker, &peer.member(*id), &held) {
+        // Deafened by an administrator: the station sends it no audio.
+        if peer.deafened || !pairing::delivers(speaker, &peer.member(*id), &held) {
             continue;
         }
         let packet = match peer.codec {
@@ -410,15 +452,10 @@ fn routes_with_limits(
         limits.max_participants,
         limits.max_talkers
     );
-    let voice_state = Arc::new(VoiceState {
-        app,
-        hub,
-        peers: Mutex::new(BTreeMap::new()),
-        next: AtomicU32::new(1),
-        claims: AtomicU64::new(1),
-        program_slots: Arc::new(tokio::sync::Semaphore::new(4)),
-        limits,
-    });
+    router(Arc::new(VoiceState::new(app, hub, limits)))
+}
+
+fn router(voice_state: Arc<VoiceState>) -> Router<Arc<AppState>> {
     if crate::rrls::voice_status().0 {
         let weak = Arc::downgrade(&voice_state);
         let mut audio = crate::radio_voice::subscribe();
@@ -465,6 +502,10 @@ fn routes_with_limits(
     Router::new()
         .route("/api/voice/ws", get(upgrade))
         .route("/api/voice/status", get(capabilities))
+        .route(
+            "/api/voice/moderation",
+            get(moderation::get).post(moderation::post),
+        )
         .route("/api/program/commentary/ws", get(program::upgrade))
         .route(
             "/studio-audio",
@@ -518,7 +559,7 @@ async fn capabilities(
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let mut response = match crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await {
-        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status()})).into_response(),
+        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"can_moderate":p.is_admin(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status()})).into_response(),
         Err(response) => response,
     };
     response.headers_mut().insert(
@@ -542,6 +583,14 @@ enum Control {
         /// Binary frame encoding; PCM16 when absent (browsers).
         #[serde(default)]
         codec: Codec,
+        /// An automatic rejoin after a lost connection (not a press of
+        /// Join): refused after a kick (`moderation`).
+        #[serde(default)]
+        rejoin: bool,
+        /// Wait for a place when the call is full or the account's voice is
+        /// disabled, instead of being refused; joined when it frees.
+        #[serde(default)]
+        wait: bool,
     },
     Transmitting {
         enabled: bool,
@@ -565,7 +614,7 @@ fn roster_message(peers: &BTreeMap<u32, Peer>) -> Message {
     text(
         serde_json::json!({"type":"roster", "peers":peers.iter().map(|(id,p)| {
         let state = p.floor_state();
-        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"}})}).collect::<Vec<_>>() }),
+        serde_json::json!({"id":id,"name":p.name,"transmitting":state == FloorState::OnAir,"waiting":state == FloorState::Waiting,"device":if p.watch {"watch"} else {"web"},"admin_muted":p.server_muted,"deafened":p.deafened})}).collect::<Vec<_>>() }),
     )
 }
 fn roster(peers: &BTreeMap<u32, Peer>) {
@@ -583,26 +632,40 @@ async fn reject(socket: &mut WebSocket, reason: &str) {
     .await;
 }
 
-async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
-    // Authenticate in the first frame: login tokens never appear in URLs or proxy logs.
-    let (token, codec) = match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
-        Ok(Some(Ok(Message::Text(raw)))) => match serde_json::from_str::<Control>(&raw) {
-            Ok(Control::Auth { token, codec }) if !token.is_empty() => (token, codec),
-            _ => {
-                reject(&mut socket, "Sign in before joining voice").await;
-                return;
-            }
-        },
-        _ => return,
-    };
-    let principal = match state
+/// The session's principal when it may use voice chat now.
+async fn authorized(state: &VoiceState, token: &str) -> Option<crate::auth::AuthPrincipal> {
+    match state
         .app
         .auth
-        .authorize_token(&state.app.auth_db, Some(&token), Permission::ViewData)
+        .authorize_token(&state.app.auth_db, Some(token), Permission::ViewData)
         .await
     {
-        Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit) => p,
-        _ => {
+        Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit) => Some(p),
+        _ => None,
+    }
+}
+
+async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
+    // Authenticate in the first frame: login tokens never appear in URLs or proxy logs.
+    let (token, codec, rejoin, wait) =
+        match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
+            Ok(Some(Ok(Message::Text(raw)))) => match serde_json::from_str::<Control>(&raw) {
+                Ok(Control::Auth {
+                    token,
+                    codec,
+                    rejoin,
+                    wait,
+                }) if !token.is_empty() => (token, codec, rejoin, wait),
+                _ => {
+                    reject(&mut socket, "Sign in before joining voice").await;
+                    return;
+                }
+            },
+            _ => return,
+        };
+    let mut principal = match authorized(&state, &token).await {
+        Some(p) => p,
+        None => {
             reject(
                 &mut socket,
                 "A signed-in account with the voice_transmit permission is required",
@@ -611,11 +674,13 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             return;
         }
     };
-    let mut can_transmit = principal.permissions.allows(Permission::VoiceTransmit);
-    let mut priority = principal.is_admin();
     let limits = state.limits;
     let watch = crate::auth::is_watch_token(&token);
     let group = crate::auth::voice_device_group(&state.app.auth_db, &token).await;
+    let account = principal
+        .username
+        .clone()
+        .unwrap_or_else(|| "Participant".into());
     let mut decoder = match codec {
         Codec::Opus => match opus::Decoder::new(16_000, opus::Channels::Mono) {
             Ok(decoder) => Some(decoder),
@@ -631,47 +696,147 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
     let id = state.next.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel(16); // bounded to about 320 ms of audio per listener
     let (ctl, mut ctl_rx) = mpsc::channel(64);
-    {
-        let mut peers = state.peers.lock().await;
-        if peers.len() >= limits.max_participants {
-            drop(peers);
-            let reason = format!(
-                "Voice channel is full ({} participants)",
-                limits.max_participants
-            );
-            reject(&mut socket, &reason).await;
+    let mut peer = Some((tx, ctl));
+    let mut seat: Option<LobbySeat<'_>> = None;
+    let mut waiting_sent = serde_json::Value::Null;
+    let mut last_message = tokio::time::Instant::now();
+    let mut first = true;
+    // Admission: refused, waiting in the lobby (woken by `state.lobby` or the
+    // end of a disable), or joined.
+    loop {
+        let notified = state.lobby.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !first {
+            principal = match authorized(&state, &token).await {
+                Some(p) => p,
+                None => {
+                    reject(
+                        &mut socket,
+                        "A signed-in account with the voice_transmit permission is required",
+                    )
+                    .await;
+                    return;
+                }
+            };
+        }
+        first = false;
+        let now = std::time::Instant::now();
+        let refusal = {
+            let mut peers = state.peers.lock().await;
+            let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(left) = moderation.disabled_for(&account, now) {
+                Some((
+                    moderation::disabled_refusal(left),
+                    serde_json::json!({"type":"waiting","reason":"disabled","remaining_ms":moderation::millis(left),"message":moderation::disabled_text(left)}),
+                    moderation.disabled_until(&account),
+                ))
+            } else if rejoin && moderation.fenced(&group, now) {
+                // A kick wins over an automatic rejoin that raced it, even
+                // one that asks to wait.
+                Some((moderation::kicked_refusal(), serde_json::Value::Null, None))
+            } else if peers.len() >= limits.max_participants {
+                let n = peers.len();
+                let m = limits.max_participants;
+                Some((
+                    serde_json::json!({"type":"error","code":"full","message":format!("Voice channel is full ({m} participants)"),"participants":n,"max_participants":m}),
+                    serde_json::json!({"type":"waiting","reason":"full","participants":n,"max_participants":m,"message":format!("Voice call is full ({n}/{m})")}),
+                    None,
+                ))
+            } else {
+                if !rejoin {
+                    // A join by hand after a kick is allowed.
+                    moderation.unfence(&group);
+                }
+                let flags = moderation.flags(&account);
+                let (tx, ctl) = peer.take().expect("admitted once");
+                let _ = ctl.try_send(text(serde_json::json!({
+                    "type":"joined","id":id,"sample_rate":16000,"codec":codec,
+                    "frame_samples":FRAME_SAMPLES,"device":if watch {"watch"} else {"web"},
+                    "max_participants":limits.max_participants,"max_talkers":limits.max_talkers,
+                    "can_moderate":principal.is_admin()
+                })));
+                if flags != moderation::Flags::default() {
+                    let _ = ctl.try_send(moderation::state_message(flags));
+                }
+                let mut entry = Peer {
+                    name: account.clone(),
+                    account: account.clone(),
+                    server_muted: false,
+                    deafened: false,
+                    wants_since: None,
+                    on_air_since: None,
+                    priority: principal.is_admin(),
+                    last_voiced: std::time::Instant::now(),
+                    floor_sent: FloorState::Idle,
+                    radio_enabled: false,
+                    codec,
+                    group: group.clone(),
+                    watch,
+                    // A watch takes its group's floor when it joins.
+                    active_since: watch.then(|| state.claims.fetch_add(1, Ordering::Relaxed)),
+                    held: false,
+                    tx,
+                    ctl,
+                };
+                moderation::apply_flags(id, &mut entry, flags);
+                peers.insert(id, entry);
+                rebalance(&mut peers, limits.max_talkers, &state.claims);
+                if principal.is_admin() {
+                    moderation::send_lists(&peers, &mut moderation, now);
+                }
+                None
+            }
+        };
+        let Some((refused, waiting, until)) = refusal else {
+            break;
+        };
+        if !wait || waiting.is_null() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(text(refused))).await;
             return;
         }
-        let _ = ctl.try_send(text(serde_json::json!({
-            "type":"joined","id":id,"sample_rate":16000,"codec":codec,
-            "frame_samples":FRAME_SAMPLES,"device":if watch {"watch"} else {"web"},
-            "max_participants":limits.max_participants,"max_talkers":limits.max_talkers
-        })));
-        peers.insert(
-            id,
-            Peer {
-                name: principal
-                    .username
-                    .clone()
-                    .unwrap_or_else(|| "Participant".into()),
-                wants_since: None,
-                on_air_since: None,
-                priority,
-                last_voiced: std::time::Instant::now(),
-                floor_sent: FloorState::Idle,
-                radio_enabled: false,
-                codec,
-                group,
-                watch,
-                // A watch takes its group's floor when it joins.
-                active_since: watch.then(|| state.claims.fetch_add(1, Ordering::Relaxed)),
-                held: false,
-                tx,
-                ctl,
-            },
-        );
-        rebalance(&mut peers, limits.max_talkers, &state.claims);
+        if seat.is_none() {
+            if state.lobby_count.fetch_add(1, Ordering::Relaxed) >= limits.max_participants {
+                state.lobby_count.fetch_sub(1, Ordering::Relaxed);
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(2), socket.send(text(refused))).await;
+                return;
+            }
+            seat = Some(LobbySeat(&state.lobby_count));
+        }
+        // Told once per change of reason (the full count only changes when
+        // someone leaves, which wakes this connection anyway).
+        let key = serde_json::json!([waiting["reason"], waiting["participants"]]);
+        if key != waiting_sent {
+            waiting_sent = key;
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(2), socket.send(text(waiting))).await,
+                Ok(Ok(()))
+            ) {
+                return;
+            }
+        }
+        let expiry = until.map(tokio::time::Instant::from_std);
+        loop {
+            if last_message.elapsed() > Duration::from_secs(40) {
+                return;
+            }
+            tokio::select! {
+                _ = notified.as_mut() => break,
+                _ = async { match expiry { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => break,
+                // Rechecks the account now and then while it waits.
+                _ = tokio::time::sleep(Duration::from_secs(30)) => break,
+                incoming = socket.recv() => {
+                    match incoming {
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                        Some(Ok(_)) => last_message = tokio::time::Instant::now(),
+                    }
+                }
+            }
+        }
     }
+    drop(seat);
+    let mut can_transmit = principal.permissions.allows(Permission::VoiceTransmit);
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut last_message = tokio::time::Instant::now();
     let mut budget = RateLimit::new();
@@ -699,7 +864,8 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                         let mut peers = state.peers.lock().await;
                         let Some(me) = peers.get_mut(&id) else { break; };
                         // Only on-air talkers are forwarded (`floor`).
-                        if !can_transmit || me.on_air_since.is_none() || me.held { continue; }
+                        // A server mute drops the audio here (`moderation`).
+                        if !can_transmit || me.on_air_since.is_none() || me.held || me.server_muted { continue; }
                         if floor::rms(&pcm) >= floor::QUIET_RMS {
                             me.last_voiced = std::time::Instant::now();
                         }
@@ -716,7 +882,11 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                             Ok(Control::Transmitting { enabled }) => {
                                 let mut peers = state.peers.lock().await;
                                 if let Some(peer) = peers.get_mut(&id) {
-                                    if enabled && can_transmit && !peer.held {
+                                    if enabled && peer.server_muted {
+                                        // Only an administrator unmutes.
+                                        let _ = peer.ctl.try_send(moderation::state_message(moderation::Flags{muted:true,deafened:peer.deafened}));
+                                    }
+                                    if enabled && can_transmit && !peer.held && !peer.server_muted {
                                         if peer.wants_since.is_none() {
                                             peer.wants_since = Some(state.claims.fetch_add(1, Ordering::Relaxed));
                                         }
@@ -764,7 +934,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 if last_message.elapsed() > Duration::from_secs(40) { break; }
                 let current=match state.app.auth.authorize_token(&state.app.auth_db,Some(&token),Permission::ViewData).await {Ok(p) if !p.anonymous && p.permissions.allows(Permission::VoiceTransmit)=>p,_=>break};
                 can_transmit=current.permissions.allows(Permission::VoiceTransmit);
-                priority=current.is_admin();
+                let priority=current.is_admin();
                 {
                     let mut peers = state.peers.lock().await;
                     if let Some(peer) = peers.get_mut(&id) {
@@ -778,6 +948,15 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     // message per peer, not one per peer pair).
                     if let Some(peer) = peers.get(&id) {
                         let _ = peer.ctl.try_send(roster_message(&peers));
+                        // Administrators see the remaining disable times
+                        // while any account is disabled.
+                        if peer.priority {
+                            let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
+                            let list = moderation::list_message_value(&mut moderation, std::time::Instant::now());
+                            if list["disabled"].as_array().is_some_and(|d| !d.is_empty()) {
+                                let _ = peer.ctl.try_send(text(list));
+                            }
+                        }
                     }
                 }
                 if !can_transmit {crate::radio_voice::release(id);}
@@ -793,10 +972,41 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         }
     }
     crate::radio_voice::release(id);
-    let mut peers = state.peers.lock().await;
-    peers.remove(&id);
-    // Leaving releases a phone this watch held and frees a floor slot.
-    rebalance(&mut peers, limits.max_talkers, &state.claims);
+    let removed_by_admin = {
+        let mut peers = state.peers.lock().await;
+        let gone = peers.remove(&id).is_none();
+        // Leaving releases a phone this watch held and frees a floor slot.
+        rebalance(&mut peers, limits.max_talkers, &state.claims);
+        gone
+    };
+    // A place freed: whoever waits for one tries again.
+    state.lobby.notify_waiters();
+    if removed_by_admin {
+        // Kicked or disabled: its notice is the last thing it hears, even
+        // when the connection was busy with audio when it was removed.
+        let mut last = None;
+        while let Ok(message) = ctl_rx.try_recv() {
+            if matches!(&message, Message::Text(t) if t.as_str().contains(r#""type":"error""#)) {
+                last = Some(message);
+            }
+        }
+        if let Some(message) = last {
+            let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(message)).await;
+        }
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Close(None))).await;
+        // Read until the client's close (at most a second): closing with its
+        // audio still unread would reset the connection and could lose the
+        // notice on the way.
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Some(Ok(message)) = socket.recv().await {
+                if matches!(message, Message::Close(_)) {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
 }
 
 struct RateLimit {
@@ -820,5 +1030,8 @@ impl RateLimit {
     }
 }
 
+#[cfg(test)]
+#[path = "voice/moderation_tests.rs"]
+mod moderation_tests;
 #[cfg(test)]
 mod tests;

@@ -52,15 +52,11 @@ async fn voice_status_uses_current_admin_role_without_explicit_voice_grant() {
     };
     sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('voice-admin-test','administrator','session',0,0,0,9999999999999)")
         .execute(&app.auth_db).await.unwrap();
-    let state = Arc::new(VoiceState {
+    let state = Arc::new(VoiceState::new(
         app,
-        hub: Arc::new(VoiceHub::default()),
-        peers: Mutex::new(BTreeMap::new()),
-        next: AtomicU32::new(1),
-        claims: AtomicU64::new(1),
-        program_slots: Arc::new(tokio::sync::Semaphore::new(4)),
-        limits: floor::Limits::default(),
-    });
+        Arc::new(VoiceHub::default()),
+        floor::Limits::default(),
+    ));
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::AUTHORIZATION,
@@ -173,10 +169,10 @@ fn audio_and_control_are_bounded() {
 
 use futures::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-type Ws =
+pub(super) type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-fn sine_frame(index: usize, hz: f32) -> Vec<i16> {
+pub(super) fn sine_frame(index: usize, hz: f32) -> Vec<i16> {
     (0..FRAME_SAMPLES)
         .map(|i| {
             let t = (index * FRAME_SAMPLES + i) as f32 / 16_000.0;
@@ -184,7 +180,7 @@ fn sine_frame(index: usize, hz: f32) -> Vec<i16> {
         })
         .collect()
 }
-fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
+pub(super) fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_le_bytes()).collect()
 }
 fn rms(pcm: &[u8]) -> f64 {
@@ -195,14 +191,14 @@ fn rms(pcm: &[u8]) -> f64 {
     (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt()
 }
 
-struct Station {
+pub(super) struct Station {
     _root: crate::recording_export::tests::TestDirectory,
     app: Arc<AppState>,
     hub: Arc<VoiceHub>,
     address: std::net::SocketAddr,
 }
 
-async fn station() -> Station {
+pub(super) async fn station() -> Station {
     use crate::recording_export::tests::{TestDirectory, export_state};
     let root = TestDirectory::new();
     let app = export_state(&root.0, true).await;
@@ -271,21 +267,21 @@ async fn watch_token(
         .unwrap()
 }
 
-async fn connect(station: &Station, path: &str) -> Ws {
+pub(super) async fn connect(station: &Station, path: &str) -> Ws {
     tokio_tungstenite::connect_async(format!("ws://{}{path}", station.address))
         .await
         .unwrap()
         .0
 }
 
-async fn send_json(ws: &mut Ws, value: serde_json::Value) {
+pub(super) async fn send_json(ws: &mut Ws, value: serde_json::Value) {
     ws.send(WsMessage::Text(value.to_string().into()))
         .await
         .unwrap();
 }
 
 /// Next text message of `kind`, skipping everything else.
-async fn next_text(ws: &mut Ws, kind: &str) -> serde_json::Value {
+pub(super) async fn next_text(ws: &mut Ws, kind: &str) -> serde_json::Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match ws.next().await {
@@ -305,7 +301,7 @@ async fn next_text(ws: &mut Ws, kind: &str) -> serde_json::Value {
 }
 
 /// Binary frames received within `window`, as (speaker, payload).
-async fn frames_within(ws: &mut Ws, window: Duration) -> Vec<(u32, Vec<u8>)> {
+pub(super) async fn frames_within(ws: &mut Ws, window: Duration) -> Vec<(u32, Vec<u8>)> {
     let mut out = Vec::new();
     let deadline = tokio::time::Instant::now() + window;
     while let Ok(Some(Ok(message))) = tokio::time::timeout_at(deadline, ws.next()).await {
@@ -319,7 +315,7 @@ async fn frames_within(ws: &mut Ws, window: Duration) -> Vec<(u32, Vec<u8>)> {
     out
 }
 
-async fn join(station: &Station, token: &str, codec: &str) -> (Ws, u32) {
+pub(super) async fn join(station: &Station, token: &str, codec: &str) -> (Ws, u32) {
     let mut ws = connect(station, "/api/voice/ws").await;
     send_json(
         &mut ws,
@@ -687,9 +683,9 @@ fn slow_listener_queue_is_bounded() {
 
 // --- Channel cap, talk floor and load (bots over real sockets) ---
 
-struct Crowd {
-    _root: crate::recording_export::tests::TestDirectory,
-    address: std::net::SocketAddr,
+pub(super) struct Crowd {
+    pub(super) _root: crate::recording_export::tests::TestDirectory,
+    pub(super) address: std::net::SocketAddr,
 }
 
 /// A station with accounts `bot0..bot{bots}` (token `bot{i}-token`), all
@@ -697,7 +693,12 @@ struct Crowd {
 /// station runs on its own four-thread runtime (a Raspberry Pi 5 has four
 /// cores) whose threads are named `gs-voice-srv`, so its CPU time can be
 /// measured apart from the bots.
-async fn crowd(bots: usize, admin: Option<usize>, limits: floor::Limits, dedicated: bool) -> Crowd {
+pub(super) async fn crowd(
+    bots: usize,
+    admin: Option<usize>,
+    limits: floor::Limits,
+    dedicated: bool,
+) -> Crowd {
     use crate::recording_export::tests::{TestDirectory, export_state};
     let root = TestDirectory::new();
     let app = export_state(&root.0, true).await;
@@ -753,7 +754,7 @@ async fn crowd(bots: usize, admin: Option<usize>, limits: floor::Limits, dedicat
     }
 }
 
-async fn join_at(
+pub(super) async fn join_at(
     address: std::net::SocketAddr,
     token: &str,
     codec: &str,
@@ -795,7 +796,7 @@ async fn join_at(
     Ok((ws, id, reply))
 }
 
-async fn talk(ws: &mut Ws, enabled: bool) {
+pub(super) async fn talk(ws: &mut Ws, enabled: bool) {
     send_json(
         ws,
         serde_json::json!({"type":"transmitting","enabled":enabled}),
@@ -803,7 +804,7 @@ async fn talk(ws: &mut Ws, enabled: bool) {
     .await;
 }
 
-async fn tone(ws: &mut Ws, frames: usize) {
+pub(super) async fn tone(ws: &mut Ws, frames: usize) {
     for i in 0..frames {
         ws.send(WsMessage::Binary(pcm_bytes(&sine_frame(i, 300.0)).into()))
             .await

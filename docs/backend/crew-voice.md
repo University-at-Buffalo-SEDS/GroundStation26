@@ -55,12 +55,94 @@ focus. Space does not activate while typing or using another control. Release,
 window blur, and hiding the page release push-to-talk. **Open mic** allows a
 continuous call. **Mic off · listen only** stops transmission while keeping incoming audio connected. **Mute microphone** overrides either transmitting mode. **Leave voice**, sign
 out, a disconnected microphone, or a lost server connection releases capture.
-There is no automatic reconnect that silently turns a microphone back on.
+A lost connection is rejoined automatically while the app runs (see
+"Rejoining" below); nothing rejoins after the app is relaunched.
 
 Select the microphone before joining; leave and rejoin to change it. Device names
 may remain hidden until the browser grants permission. Microphone gain is 0–200%;
 speaker volume is 0–150%. Browser echo cancellation is requested. **Noise suppression** can be turned on or off before joining or during a call when the browser/device supports it; unsupported devices show the control disabled. Changing transmit mode or suppressing noise does not grant new permissions; headphones remain useful. The input meter shows the enabled microphone
 level. The roster indicates whose microphone is open, not a speech detector.
+
+## Rejoining
+
+The voice page remembers, in memory only, whether you are in the call and
+how: transmit mode, **Mute microphone**, the microphone and noise
+suppression. It is kept per station (the page runs on the station's
+origin, and the app's dashboard keeps a copy per station address so a
+reloaded voice frame rejoins too).
+
+- **A dropped connection rejoins by itself** with the same mode, mute and
+  microphone, in the foreground or the background: walking out of and back
+  into Wi-Fi range, a network switch, a station restart or the app's link
+  to the station. Push to talk is never pressed for you; an open mic that
+  was unmuted is open again. The microphone is released while away and
+  opens again only once the station admits the connection.
+- Attempts start at once when the app's link to the station comes back,
+  on the browser's `online` event and when the page returns; otherwise after
+  1, 2, 4 … 30 s. While the app reports its link down nothing is tried.
+- **Leave voice**, signing out, a kick, a microphone that is unplugged or no
+  longer listed (it is not swapped for another) end it: nothing rejoins.
+- **A relaunched app joins nothing.** The intent is never written to
+  storage.
+
+A rejoin sends `"rejoin": true` in `auth`, so the station can refuse it
+after a kick (below). Both kinds send `"wait": true`.
+
+## Full call
+
+When the call is full a client that sent `"wait": true` (the voice page,
+for a fresh Join and a rejoin alike) stays connected and receives
+`{"type":"waiting","reason":"full","participants":24,"max_participants":24,"message":"Voice call is full (24/24)"}`;
+the page shows it and keeps its intent. Nothing more is sent either way
+while the call stays full. When anyone leaves (or is removed) the station
+wakes the waiting connections and admits one on the same socket with the
+usual `joined`: no polling and no second connection. At most
+`max_participants` connections wait; past that, and for clients without
+`wait` (watches, older pages), the refusal is unchanged:
+`{"type":"error","code":"full","message":"Voice channel is full (N participants)","participants":N,"max_participants":N}`.
+Waiting connections ping every ten seconds like joined ones.
+
+## Moderation
+
+Application administrators can act on other participants from the voice
+page's roster (the controls appear only for an administrator; nobody else
+sees them). The station enforces each action; none is a client flag.
+
+| Action | What the station does | What the participant sees |
+| --- | --- | --- |
+| **Mute** / Unmute | Drops the account's audio and refuses its floor requests (it never goes on air), on every session of that account, including a later rejoin. | "Muted by an admin"; Mute and push to talk are unavailable until an administrator unmutes. |
+| **Deafen** / Undeafen | Sends the account no voice or radio audio. | "Deafened by an admin · you hear nothing". |
+| **Remove from call** (kick) | Removes that session (and the watch it linked) at once, and refuses that session's *automatic* rejoins until it joins again by hand (at most an hour). A kick is not a ban. | "Removed from the call by an admin"; the page does not rejoin. |
+| **Disable voice** for 5, 10, 30 or 60 min (1–1440 over the API) | Removes every session of the account and refuses it until the time ends or an administrator lifts it. A page waiting at the station is admitted the moment it ends (a timer at the station, not polling). | "Voice disabled for 10 min by an admin"; the page keeps its intent and rejoins when it ends. |
+
+Administrators in the call see the disabled accounts with their remaining
+time (`moderation_list`, sent on each change and once a second while any
+account is disabled) and **Lift** to end one early. Mute, deafen and
+disable belong to the account, kick to the session. Moderation state is in
+memory: a station restart clears it. An administrator cannot moderate
+their own account; administrators can moderate each other.
+
+**Kick against rejoin.** A kicked page receives the `kicked` error before
+its socket closes; the station sends that notice even when the connection
+was busy sending audio. If the notice is lost anyway, the page's automatic
+rejoin carries `"rejoin": true`, and the station answers it with the same
+`kicked` error, so the page stops. Watches do not retry `kicked` or
+`disabled` refusals (no "full" in the text).
+
+Every action is written to the station's messages and the log, like a
+confirmed setting change ("Voice moderation: ada muted bob in voice chat");
+the row gives way when the database queue is busy, the log line stays.
+Moderation only decides which voice frames are relayed; it has no path to
+commands, ABORT or Launch.
+
+`POST /api/voice/moderation` (administrators; others 403):
+`{"action":"kick|mute|unmute|deafen|undeafen|disable|enable","peer":ID}` or
+`"user":"name"` instead of `peer` (an account not in the call: unmute,
+undeafen, lift), and `"minutes"` for `disable` (default 10). 200
+`{"ok":true,"summary":…}`; 400 for your own account, a kick without a
+participant or minutes out of range; 404 when the participant left.
+`GET /api/voice/moderation` (administrators) returns the
+`moderation_list` body. `GET /api/voice/status` adds `can_moderate`.
 
 ## Connection and deployment
 
@@ -77,7 +159,9 @@ browser NAT connectivity requirements. TCP congestion can still delay voice.
 
 ## Capacity and talk floor
 
-One shared channel holds up to **32** authorized participants by default,
+One shared channel holds up to **32** authorized participants by default
+(so a 24-person call fits with room to spare; the old hard limit of 12,
+`MAX_PEERS`, is gone from `dev` but still in `main` until it is promoted),
 and at most **4** of them are *on air* (forwarded) at once. Both are set on
 the Ground Station service:
 
@@ -240,8 +324,15 @@ with the same shared account, are unaffected. Code: `backend/src/voice/pairing.r
    `{"type":"auth","token":"SESSION_TOKEN"}` (optionally `"codec":"opus"`;
    the default is `"pcm16"`). Tokens are sent inside the connection,
    not in URL query parameters. Invalid, expired, and anonymous sessions are rejected.
-2. Receive `{"type":"joined","id":N,"sample_rate":16000,"codec":"pcm16","frame_samples":320,"device":"web","max_participants":32,"max_talkers":4}`
-   and `roster` updates (`peers[]`: `id`, `name`, `transmitting` = on air, `waiting`, `device` = `web|watch`).
+   Optional: `"rejoin": true` for an automatic rejoin and `"wait": true` to wait
+   for a place (see "Rejoining" and "Full call").
+2. Receive `{"type":"joined","id":N,"sample_rate":16000,"codec":"pcm16","frame_samples":320,"device":"web","max_participants":32,"max_talkers":4,"can_moderate":false}`
+   (or `waiting` first) and `roster` updates (`peers[]`: `id`, `name`, `transmitting` = on air, `waiting`, `device` = `web|watch`,
+   `admin_muted`, `deafened`). Your own moderation state arrives as
+   `{"type":"moderation","muted":bool,"deafened":bool}` on join (when set) and on change;
+   administrators also receive `moderation_list` (`disabled[]`: `user`, `remaining_ms`, `by`;
+   `restricted[]`: `user`, `muted`, `deafened`). Refusals and removals are
+   `{"type":"error","code":"full|kicked|disabled","message":…}` (`disabled` adds `remaining_ms`).
 3. Send `{"type":"transmitting","enabled":true}` to ask for the floor, or `false` to release it.
    Send audio once `floor` says `on_air`; frames sent while waiting are dropped (see "The talk floor").
 4. PCM16 client binary frames contain exactly 640 bytes: 320 little-endian signed PCM16
@@ -283,6 +374,17 @@ the floor through waiting, release, override and quiet yield.
 `voice::tests::thirty_two_bots_join_talk_and_leave_within_the_caps` is the
 load test in the normal suite (32 bots, every fourth Opus, 4 s);
 `voice_load_report` is the longer measurement run (see "Bandwidth and CPU").
+
+`voice::moderation_tests` cover a full 24-person call (refusal text, a
+waiting client admitted when a place frees, no traffic while it waits),
+server mute (frames dropped, no floor, survives a rejoin, only an
+administrator unmutes), deafen, the kick against an automatic rejoin (the
+notice arrives while the kicked client streams audio, a raced rejoin is
+refused, a join by hand is not), a disable (removal, the administrator's
+remaining time, lifting it admits the waiter) and its expiry without
+polling; `voice::moderation::unit` the state rules. In the frontend,
+`tests/station-voice-rejoin_browser.mjs` checks the page's rejoin, full,
+kick, disable, mute and administrator controls against a fake socket.
 
 `voice::tests` also include a fake watch client: it joins over a real socket with
 a watch token and Opus next to a PCM browser client, and checks both hear each
