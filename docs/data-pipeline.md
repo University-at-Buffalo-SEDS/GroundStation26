@@ -373,7 +373,7 @@ one persistent operator notification per launch cycle: "Flight computer
 detected a breakup: automatic drogue/main off; manual Deploy still works"
 ("SIMULATED flight: ..." in an integrated ground test). Display only: the
 station sends nothing and changes no state. Safety catalog:
-`board-fc-breakup-abort`.
+`board-fc-breakup-deploy-stop`.
 
 ### 2.7 RF board and power board
 

@@ -169,7 +169,7 @@ const BOARDS: &[Spec] = &[
     },
     // FC estimator_thread.c watch_for_breakup; rud_detect.c rud_step; rud_detect.h RUD_NOTICE
     Spec {
-        id: "board-fc-breakup-abort",
+        id: "board-fc-breakup-deploy-stop",
         title: "FC break-up (RUD) detector: automatic drogue/main off",
         summary: "Between Launch and Apogee the FC stops its own automatic drogue and main when the IMU (tumbling or a 5 g sideways load) and the barometer (an impossible altitude rate) both read a break-up for about 1 s; either sensor alone never trips it. Manual Deploy and Expand still work. The station shows \"Flight computer detected a breakup: automatic drogue/main off; manual Deploy still works\".",
         details: &[
