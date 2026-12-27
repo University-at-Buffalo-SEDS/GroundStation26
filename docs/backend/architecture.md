@@ -86,7 +86,9 @@ list; that limit never refuses ABORT or a safing command. ABORT and
 read-only queries are kept; a newer ABORT (operator or automatic, each its
 own kind) or Abort FLIGHT_STATE=15 queued while away replaces the held one of
 its kind from the same sender; an automatic ABORT never replaces an operator
-one, and the station's own copy never replaces a relayed board's. The
+one, and the station's own copy never replaces a relayed board's. At most
+16 relayed senders are held per kind (the oldest dropped first); the
+station's own senders are never dropped and do not count. The
 station caps an ABORT's text at 96 bytes (cut on a character boundary), so
 every ABORT fits one 192-byte radio frame and is never chunked; a chunked
 frame would not be exempt from the owner limit. One

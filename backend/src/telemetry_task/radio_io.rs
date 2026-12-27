@@ -347,6 +347,8 @@ mod peer_link_tests;
 
 #[cfg(test)]
 mod away_drops_tests;
+#[cfg(test)]
+mod away_sender_cap_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "root_ordinary_turn_tests.rs"]
