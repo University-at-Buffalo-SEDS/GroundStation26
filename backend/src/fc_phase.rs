@@ -102,6 +102,9 @@ pub struct Tracker(
     Mutex<Hold>,
     /// What was last written to `fc_phase_report`.
     Mutex<Recorder>,
+    /// The current layout names no Flight Computer: a seeded hold does not
+    /// count meanwhile (`note_layout`).
+    std::sync::atomic::AtomicBool,
 );
 
 impl Tracker {
@@ -244,11 +247,28 @@ impl Tracker {
     /// until a pre-launch FC report, Launch unlock or Reset all, with no
     /// 60 s expiry (the FC may not be heard at all).
     fn seed_hold(&self, generation: u64, phase: u8) {
+        // Seeded only with the FC in the layout (`seed::fc_in_mode`).
+        self.3.store(false, std::sync::atomic::Ordering::Release);
         *self.1.lock().unwrap() = Hold {
             since: Some((std::time::Instant::now(), generation)),
             blocked: false,
             seeded: Some(phase),
         };
+    }
+    /// Whether the current layout's expected boards include the Flight
+    /// Computer. Without one a seeded hold does not count (it is kept, and
+    /// counts again once the FC is back in the layout). Refreshed each second
+    /// while a hold is seeded (`seed::carry_forward_once`), so no hot path
+    /// reads the layout file.
+    pub(crate) fn note_layout(&self, boards: &std::collections::HashSet<crate::types::Board>) {
+        self.3.store(
+            !boards.contains(&crate::types::Board::FlightComputer),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+    /// A hold is seeded (active or not): the layout is worth watching.
+    pub(crate) fn seeded(&self) -> bool {
+        self.1.lock().unwrap().seeded.is_some()
     }
     /// A hold seeded at station start is active in this automatic generation.
     pub(crate) fn seeded_hold(&self, generation: u64) -> bool {
@@ -261,11 +281,12 @@ impl Tracker {
     pub(crate) fn post_launch_hold(&self, generation: u64) -> bool {
         let hold = self.1.lock().unwrap();
         hold.since.is_some_and(|(at, held)| {
-            // A seeded hold has no expiry, and does not exist in test fire
-            // (no Flight Computer).
+            // A seeded hold has no expiry, and does not count in test fire
+            // or while the current layout has no Flight Computer.
             held == generation
                 && if hold.seeded.is_some() {
                     !crate::runtime_mode::is_test_fire()
+                        && !self.3.load(std::sync::atomic::Ordering::Acquire)
                 } else {
                     at.elapsed() <= POST_LAUNCH_HOLD
                 }

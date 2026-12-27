@@ -786,3 +786,38 @@ async fn test_fire_seeds_nothing() {
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_file(path);
 }
+
+/// A runtime switch to a layout without the Flight Computer (a custom HITL
+/// layout, say): a seeded hold stops counting, nothing is refused or carried
+/// for it, and it counts again once the layout names the FC (the carry tick
+/// reads the current layout each second).
+#[tokio::test]
+async fn a_layout_without_the_fc_ignores_a_seeded_hold() {
+    crate::mode_suite!(Normal, Testing, Hitl);
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    let generation = crate::gse::automatic_generation(&state);
+    state.fc_phase.seed_hold_for_test(generation);
+    let refused = || {
+        crate::gse::overpressure::seeded_hold_refusal(&state, &TelemetryCommand::StartFill)
+            .is_some()
+    };
+    assert!(!free(&state) && refused());
+    let without_fc: std::collections::HashSet<_> = crate::types::Board::ALL
+        .iter()
+        .copied()
+        .filter(|board| *board != crate::types::Board::FlightComputer)
+        .collect();
+    state.fc_phase.note_layout(&without_fc);
+    assert!(
+        free(&state),
+        "no FC in the layout: the seeded hold does not count"
+    );
+    assert!(!refused());
+    assert!(!state.fc_phase.seeded_hold(generation));
+    assert!(state.fc_phase.carry_write(generation).is_none());
+    // This mode's layout names the FC: the tick restores the hold.
+    crate::fc_phase::seed::carry_forward_once(&state);
+    assert!(!free(&state) && refused(), "the FC back in the layout");
+    let _ = std::fs::remove_file(path);
+}

@@ -426,6 +426,11 @@ async fn read_segment(path: &Path) -> Result<SegmentRows, String> {
 /// Writes a carried row (`Tracker::carry_write`) if one is due. Returns
 /// whether one was queued.
 pub(crate) fn carry_forward_once(state: &AppState) -> bool {
+    // A switch to a layout without the FC (a custom HITL layout, say) stops
+    // a seeded hold counting within a second; one with it back resumes it.
+    if state.fc_phase.seeded() {
+        state.fc_phase.note_layout(&state.layout_expected_boards());
+    }
     let Some(write) = state
         .fc_phase
         .carry_write(crate::gse::automatic_generation(state))
@@ -445,7 +450,8 @@ pub(crate) fn carry_forward_once(state: &AppState) -> bool {
 }
 
 /// While a seeded hold is active and the FC is unheard, its phase is carried
-/// forward into the recording every 5 s (checked each second) until shutdown.
+/// forward into the recording every 5 s (checked each second) until shutdown;
+/// each second the layout is checked for the FC too (`Tracker::note_layout`).
 pub(crate) fn spawn_carry_forward(state: std::sync::Arc<AppState>) {
     let mut shutdown = state.shutdown_subscribe();
     tokio::spawn(async move {

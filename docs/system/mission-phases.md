@@ -140,7 +140,8 @@ state alone (the HITL column above).
   "FC post-launch hold from the recording: Reset all boards first"
   (`overpressure::seeded_hold_refusal`, `overpressure::cold_flow_refusal`). A persistent notification
   says all of this. No hold is seeded, and a seeded hold does not count, in a station mode
-  without a Flight Computer (test fire, or a layout without one). Reset all is
+  without a Flight Computer (test fire, or a current layout without one: checked each
+  second while a hold is seeded, and the hold counts again once the FC is back). Reset all is
   admitted and completes with the FC absent or still reporting a flight phase
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing, empty or unreadable
   recording seeds nothing. The read is bounded (1.5 s), read-only (no checkpoint), and
