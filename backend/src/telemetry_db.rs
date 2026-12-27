@@ -24,11 +24,17 @@ pub enum DbWrite {
         state_code: i64,
     },
     /// One Flight Computer FLIGHT_STATE report as received (station wall
-    /// clock), accepted by the station or not: what a restart reads to seed
-    /// the FC post-launch hold (`fc_phase::seed`).
+    /// clock), accepted by the station or not, or a carried/restated phase
+    /// (`fc_phase::RowKind`): what a restart reads to seed the FC
+    /// post-launch hold (`fc_phase::seed`).
     FcPhase {
         timestamp_ms: i64,
         f_state: i64,
+        /// Time since boot (ms) and the boot id when written.
+        mono_ms: Option<i64>,
+        boot_id: Option<String>,
+        /// `fc_phase::RowKind`: 0 live, 1 carried, 2 restated.
+        kind: i64,
     },
     Message {
         id: u64,
@@ -363,13 +369,19 @@ pub async fn ensure_telemetry_schema(db: &SqlitePool) -> Result<()> {
 }
 
 /// The Flight Computer's own FLIGHT_STATE reports (`DbWrite::FcPhase`), on
-/// each change and at least every 5 s while it keeps reporting. Created with
-/// the first one, so a recording without FC reports keeps its schema.
+/// each change and at least every 5 s while it keeps reporting; `kind` 1 or
+/// 2 marks a row that is not an FC report (`fc_phase::RowKind`). `mono_ms`
+/// (time since boot) and `boot_id` judge a row's age at a start in the same
+/// boot. Created with the first row, so a recording without FC reports keeps
+/// its schema.
 pub(crate) const FC_PHASE_REPORT_SCHEMA: &str = r#"
     CREATE TABLE IF NOT EXISTS fc_phase_report (
         id           INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp_ms INTEGER NOT NULL,
-        f_state      INTEGER NOT NULL
+        f_state      INTEGER NOT NULL,
+        mono_ms      INTEGER,
+        boot_id      TEXT,
+        kind         INTEGER NOT NULL DEFAULT 0
     );
 "#;
 

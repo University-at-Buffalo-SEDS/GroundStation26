@@ -378,6 +378,18 @@ pub(super) async fn handle_packet_inner(
     }
 
     if pkt.data_type() == crate::telemetry_schema::data_type("FLIGHT_STATE") {
+        // Before every gate below: the FC's report feeds its post-launch hold
+        // and is recorded even while a required board is missing (a lost
+        // board after launch only makes the hold more conservative).
+        fc_flight_state_report(
+            state,
+            db_tx,
+            db_overflow,
+            &pkt,
+            &sender_id,
+            receive_generation,
+        )
+        .await;
         if !crate::runtime_mode::is_testing() && !state.all_required_boards_seen() {
             return Vec::new();
         }
@@ -456,21 +468,6 @@ pub(super) async fn handle_packet_inner(
                 crate::fc_phase::Source::FcFlightState,
                 pkt.timestamp() as i64,
             );
-            // Recorded whether or not the station accepts it (an Aborted
-            // station accepts none): a restart seeds the FC post-launch hold
-            // from it (`fc_phase::seed`).
-            if state.fc_phase.should_record(pkt_data) {
-                queue_db_write(
-                    state,
-                    db_tx,
-                    db_overflow,
-                    DbWrite::FcPhase {
-                        timestamp_ms: get_current_timestamp_ms() as i64,
-                        f_state: pkt_data as i64,
-                    },
-                )
-                .await;
-            }
         }
         if retired_ingress
             || ((self_echo || (gs && primary_role))
@@ -1104,4 +1101,36 @@ pub(super) fn tare_source_fresh(pkt: &Packet, tare_receipt: i64) -> bool {
             source >= 0
         }
     })
+}
+
+/// The FC's own FLIGHT_STATE, ahead of the required-boards gate and every
+/// acceptance gate: it feeds the post-launch hold and is recorded whether or
+/// not the station accepts it (an Aborted station accepts none), so a restart
+/// can seed the hold from it (`fc_phase::seed`). Nothing else: the detailed
+/// phase, notifications and the station's state follow later, as before.
+async fn fc_flight_state_report(
+    state: &Arc<AppState>,
+    db_tx: &mpsc::Sender<DbQueueItem>,
+    db_overflow: &DbOverflow,
+    pkt: &Packet,
+    sender_id: &str,
+    receive_generation: u64,
+) {
+    if state.board_from_network_sender(sender_id) != Some(Board::FlightComputer) {
+        return;
+    }
+    let Some(value) = pkt.data_as_u8().ok().and_then(|data| data.first().copied()) else {
+        return;
+    };
+    let generation = crate::gse::automatic_generation(state);
+    let self_echo = state.topology_router.get().is_some_and(|router| {
+        router.sender_matches_hostname(pkt.sender(), router.hostname().as_ref())
+    });
+    if receive_generation != generation || self_echo {
+        return;
+    }
+    state.fc_phase.note_report(value, generation);
+    if let Some(write) = state.fc_phase.live_report_write(value) {
+        queue_db_write(state, db_tx, db_overflow, write).await;
+    }
 }

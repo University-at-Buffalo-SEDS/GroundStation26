@@ -42,15 +42,23 @@ pub(super) async fn insert_db_batch_once(
             DbWrite::FcPhase {
                 timestamp_ms,
                 f_state,
+                mono_ms,
+                boot_id,
+                kind,
             } => {
                 sqlx::query(crate::telemetry_db::FC_PHASE_REPORT_SCHEMA)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query("INSERT INTO fc_phase_report (timestamp_ms, f_state) VALUES (?, ?)")
-                    .bind(*timestamp_ms)
-                    .bind(*f_state)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "INSERT INTO fc_phase_report (timestamp_ms, f_state, mono_ms, boot_id, kind) VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(*timestamp_ms)
+                .bind(*f_state)
+                .bind(*mono_ms)
+                .bind(boot_id.as_deref())
+                .bind(*kind)
+                .execute(&mut *tx)
+                .await?;
             }
             DbWrite::Message {
                 id,

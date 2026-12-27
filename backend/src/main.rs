@@ -652,6 +652,7 @@ async fn main() -> anyhow::Result<()> {
     )
     .await;
     log::info!("FC post-launch hold at start: {}", seed.describe());
+    crate::fc_phase::seed::spawn_carry_forward(state.clone());
     // Recording is always on: the DB actor writes the rolling ring from start.
     state.recording_store.enable_rolling();
     state.set_recording_status(state.recording_status_snapshot());

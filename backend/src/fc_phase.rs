@@ -50,9 +50,45 @@ struct Hold {
     /// Released (Launch unlocked, or Reset all): a post-launch report holds
     /// again only after the FC has reported a pre-launch phase.
     blocked: bool,
-    /// Seeded at station start from the recording (`seed`): no 60 s expiry;
-    /// it lasts until a pre-launch FC report, Launch unlock or Reset all.
-    seeded: bool,
+    /// Seeded at station start from the recording (`seed`), with the phase
+    /// on record: no 60 s expiry; it lasts until a pre-launch FC report,
+    /// Launch unlock or Reset all.
+    seeded: Option<u8>,
+}
+
+/// How an `fc_phase_report` row came to be (its `kind` column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    /// A FLIGHT_STATE the FC sent.
+    Live = 0,
+    /// No FC report: the phase of a seeded hold still active, carried forward
+    /// so a further restart seeds again (`Tracker::carry_write`).
+    Carried = 1,
+    /// The FC's last live report (within 5 s), restated as a new segment
+    /// opens (`Tracker::segment_start_write`).
+    Restated = 2,
+}
+
+/// What was last written to `fc_phase_report`.
+#[derive(Default)]
+struct Recorder {
+    /// Any row, live or not.
+    written: Option<std::time::Instant>,
+    /// The last live report recorded: when, and its value.
+    live: Option<(std::time::Instant, u8)>,
+}
+
+/// One `fc_phase_report` row, stamped now: wall clock, and the computer's
+/// boot id and time since boot, which judge its age at a start in the same
+/// boot whatever the wall clock does (`seed`).
+fn report_row(f_state: u8, kind: RowKind) -> crate::telemetry_db::DbWrite {
+    crate::telemetry_db::DbWrite::FcPhase {
+        timestamp_ms: crate::telemetry_task::get_current_timestamp_ms() as i64,
+        f_state: f_state as i64,
+        mono_ms: seed::uptime_ms().and_then(|ms| i64::try_from(ms).ok()),
+        boot_id: seed::boot_id(),
+        kind: kind as i64,
+    }
 }
 
 pub(crate) mod seed;
@@ -64,8 +100,8 @@ const RECORD_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct Tracker(
     Mutex<Option<Observation>>,
     Mutex<Hold>,
-    /// The last FC report recorded to the telemetry DB: when, and its value.
-    Mutex<Option<(std::time::Instant, u8)>>,
+    /// What was last written to `fc_phase_report`.
+    Mutex<Recorder>,
 );
 
 impl Tracker {
@@ -110,7 +146,7 @@ impl Tracker {
                     *hold = Hold {
                         since: None,
                         blocked: true,
-                        seeded: false,
+                        seeded: None,
                     };
                 }
                 if !hold.blocked {
@@ -120,20 +156,80 @@ impl Tracker {
             _ => {}
         }
     }
-    /// Whether this FC FLIGHT_STATE report goes to the telemetry DB: on a
+    /// The FC's own FLIGHT_STATE as received, before any acceptance gate:
+    /// it feeds the post-launch hold.
+    pub(crate) fn note_report(&self, value: u8, generation: u64) {
+        self.note_hold(value, generation);
+    }
+    /// The row for this live FC FLIGHT_STATE report, if it is due: on a
     /// change of value, and at least every [`RECORD_EVERY`] otherwise.
-    pub(crate) fn should_record(&self, value: u8) -> bool {
+    pub(crate) fn live_report_write(&self, value: u8) -> Option<crate::telemetry_db::DbWrite> {
         let mut last = self.2.lock().unwrap();
         let now = std::time::Instant::now();
-        let due = last.is_none_or(|(at, seen)| seen != value || at.elapsed() >= RECORD_EVERY);
-        if due {
-            *last = Some((now, value));
+        let due = last
+            .live
+            .is_none_or(|(at, seen)| seen != value || at.elapsed() >= RECORD_EVERY);
+        due.then(|| {
+            last.live = Some((now, value));
+            last.written = Some(now);
+            report_row(value, RowKind::Live)
+        })
+    }
+    /// The phase a carried or restated row states while a seeded hold is
+    /// active: the FC's last live report if any (a pre-launch one would have
+    /// ended the hold), else the phase on record.
+    fn held_phase(&self, generation: u64, last: &Recorder) -> Option<u8> {
+        let seeded = self.1.lock().unwrap().seeded;
+        let phase = seeded?;
+        self.post_launch_hold(generation)
+            .then(|| last.live.map_or(phase, |(_, value)| value))
+    }
+    /// A carried row, every [`RECORD_EVERY`] while a seeded hold is active
+    /// and no FC report was recorded in that time, so a further restart
+    /// seeds again. Never written once the hold has ended.
+    pub(crate) fn carry_write(&self, generation: u64) -> Option<crate::telemetry_db::DbWrite> {
+        let mut last = self.2.lock().unwrap();
+        if last.written.is_some_and(|at| at.elapsed() < RECORD_EVERY) {
+            return None;
         }
-        due
+        let phase = self.held_phase(generation, &last)?;
+        last.written = Some(std::time::Instant::now());
+        Some(report_row(phase, RowKind::Carried))
+    }
+    /// The first row of a new segment: the FC's live report of the last
+    /// [`RECORD_EVERY`] restated, or else a seeded hold's carried phase, so
+    /// a segment never starts without the FC's phase.
+    pub(crate) fn segment_start_write(
+        &self,
+        generation: u64,
+    ) -> Option<crate::telemetry_db::DbWrite> {
+        let mut last = self.2.lock().unwrap();
+        let row = match last.live {
+            Some((at, value)) if at.elapsed() < RECORD_EVERY => {
+                report_row(value, RowKind::Restated)
+            }
+            _ => report_row(self.held_phase(generation, &last)?, RowKind::Carried),
+        };
+        last.written = Some(std::time::Instant::now());
+        Some(row)
     }
     #[cfg(test)]
     pub(crate) fn seed_hold_for_test(&self, generation: u64) {
-        self.seed_hold(generation);
+        self.seed_hold(generation, FlightState::InFlight as u8);
+    }
+    #[cfg(test)]
+    pub(crate) fn age_records_for_test(&self, by: std::time::Duration) {
+        let mut last = self.2.lock().unwrap();
+        if let Some(at) = &mut last.written {
+            *at = at
+                .checked_sub(by)
+                .expect("monotonic clock past the test age");
+        }
+        if let Some((at, _)) = &mut last.live {
+            *at = at
+                .checked_sub(by)
+                .expect("monotonic clock past the test age");
+        }
     }
     /// Launch was unlocked: the hold ends, and an FC that still reports a
     /// post-launch phase holds again only after reporting a pre-launch one.
@@ -141,17 +237,17 @@ impl Tracker {
         *self.1.lock().unwrap() = Hold {
             since: None,
             blocked: true,
-            seeded: false,
+            seeded: None,
         };
     }
     /// Station start after a recent post-launch FC report on record: holds
     /// until a pre-launch FC report, Launch unlock or Reset all, with no
     /// 60 s expiry (the FC may not be heard at all).
-    fn seed_hold(&self, generation: u64) {
+    fn seed_hold(&self, generation: u64, phase: u8) {
         *self.1.lock().unwrap() = Hold {
             since: Some((std::time::Instant::now(), generation)),
             blocked: false,
-            seeded: true,
+            seeded: Some(phase),
         };
     }
     /// The FC reported a post-launch phase within [`POST_LAUNCH_HOLD`] (or
@@ -160,7 +256,7 @@ impl Tracker {
     pub(crate) fn post_launch_hold(&self, generation: u64) -> bool {
         let hold = self.1.lock().unwrap();
         hold.since.is_some_and(|(at, held)| {
-            held == generation && (hold.seeded || at.elapsed() <= POST_LAUNCH_HOLD)
+            held == generation && (hold.seeded.is_some() || at.elapsed() <= POST_LAUNCH_HOLD)
         })
     }
     #[cfg(test)]

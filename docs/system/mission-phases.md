@@ -107,19 +107,26 @@ state alone (the HITL column above).
   post-launch phase holds again only once it has reported a pre-launch one.
   At station start the FC's last report in the rolling recording seeds this hold
   (`fc_phase/seed.rs`). Every FC FLIGHT_STATE is recorded as received in the
-  `fc_phase_report` table (station wall clock; the table is created with the first
-  report, so recordings without FC reports keep their schema), accepted by the station or not (an
-  Aborted station accepts none), on each change and at least every 5 s. Only the segment
-  written last counts (newest file time; the name's stamp breaks ties). It seeds when:
-  - the FC's last report there is Launch, a flight phase, Landed or Recovery;
-  - it is within 30 s of that segment's last row: the FC was still reporting it when
-    recording stopped (both stamps from the same clock run, whatever the clock says now);
-  - and the stop was recent. If the computer has not restarted since that last row (its
-    uptime reaches back past it), the clock ran on: at most 30 min. Otherwise (restarted,
-    uptime unknown, clock unset or behind the recording: a Pi without a real-time clock
-    boots at the time fake-hwclock saved) the clock cannot judge, and it seeds only if the
-    segment was left unfinished (its write-ahead log is still there: a crash or power
-    loss). A clean stop finalizes the segment.
+  `fc_phase_report` table, ahead of the required-boards gate and every acceptance gate
+  (accepted by the station or not; an Aborted station accepts none), on each change and
+  at least every 5 s. Each row carries the station wall clock, the time since boot and the
+  boot id. The table is created with the first row, so recordings without FC reports
+  keep their schema. Rows that are not FC reports are marked (`kind`): a seeded hold
+  still active with the FC unheard is carried forward every 5 s (`kind` 1), so a further
+  restart seeds again, and each new segment starts with the FC's phase at once (its live
+  report of the last 5 s restated, `kind` 2, or the carried phase). Only the segment
+  written last counts (newest file time; the name's stamp breaks ties), its rows taken in
+  the order written. It seeds when:
+  - the FC's last row there is Launch, a flight phase, Landed or Recovery;
+  - it is within 65 s (the live hold plus one recording interval) of that segment's last
+    row: the hold was active when recording stopped, a radio dropout in descent included;
+  - and the stop was at most 30 min ago. In the row's boot (same boot id: a service
+    restart) by time since boot, whatever the wall clock does (unset on a Pi without a
+    real-time clock, or stepped by NTP or GPS). Without boot ids, by the wall clock if the
+    computer has not restarted since that last row (its uptime reaches back past it).
+    Otherwise (another boot, or a clock that cannot judge) it seeds only if the segment was
+    left unfinished (its write-ahead log is still there: a crash or power loss). A reboot
+    after a clean stop seeds nothing (`SEED_AFTER_CLEAN_STOP`).
 
   A seeded hold has no 60 s expiry: automatic aborts stay refused even with the FC silent
   until the FC reports a pre-launch phase or Reset all boards completes (or Launch is

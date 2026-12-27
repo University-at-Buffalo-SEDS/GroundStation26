@@ -95,18 +95,21 @@ async fn an_fc_report_ingested_and_recorded_seeds_the_next_start() {
         let restarted = StartClock {
             now_ms: now,
             uptime_ms: Some(0),
+            boot_id: None,
         };
         let ran_on = StartClock {
             now_ms: now,
             uptime_ms: Some(24 * 3_600_000),
+            boot_id: None,
         };
         for (root, clock, expected) in [
-            (&crashed, restarted, true),
+            (&crashed, restarted.clone(), true),
             (&root, restarted, false),
             (&root, ran_on, true),
         ] {
             let next = crate::state::tests::test_app_state().await;
-            let seeded = crate::fc_phase::seed::seed_post_launch_hold(&next, root, clock).await;
+            let seeded =
+                crate::fc_phase::seed::seed_post_launch_hold(&next, root, clock.clone()).await;
             assert_eq!(
                 matches!(
                     seeded,
@@ -126,6 +129,204 @@ async fn an_fc_report_ingested_and_recorded_seeds_the_next_start() {
             );
         }
         let _ = std::fs::remove_dir_all(crashed);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// A live recording: the actor on `root`, an FC report path into it, and the
+/// active segment's file.
+async fn live(
+    root: &std::path::Path,
+    boards_seen: bool,
+) -> (Arc<AppState>, recording_owner::TestOwner) {
+    let mut state = crate::state::tests::test_app_state().await;
+    state.recording_store.enable_rolling();
+    let owner = recording_owner::TestOwner::start(&mut state, root);
+    wait_for(
+        || state.recording_status_snapshot().db_path.is_some(),
+        "rolling segment",
+    )
+    .await;
+    let router = Arc::new(Router::new(
+        sedsnet::router::RouterConfig::new([]).with_sender("GS"),
+    ));
+    state.topology_router.set(router).unwrap();
+    if boards_seen {
+        for board in Board::ALL {
+            state.mark_board_seen(board.sender_id(), get_current_timestamp_ms());
+        }
+    }
+    (state, owner)
+}
+
+async fn fc_flight_state(state: &Arc<AppState>, phase: FlightState) {
+    let packet = Packet::new(
+        crate::telemetry_schema::data_type("FLIGHT_STATE"),
+        &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+        "FC",
+        1234,
+        Arc::from([phase as u8]),
+    )
+    .unwrap();
+    let tx = state.db_queue_tx.clone();
+    handle_packet(state, &tx, &DbOverflow, packet).await;
+}
+
+/// (f_state, kind) of every `fc_phase_report` row, in order.
+async fn fc_rows(db: &str) -> Vec<(i64, i64)> {
+    let Ok(pool) = sqlx::SqlitePool::connect(&format!("sqlite://{db}?mode=ro")).await else {
+        return Vec::new();
+    };
+    let rows = sqlx::query_as("SELECT f_state, kind FROM fc_phase_report ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+    pool.close().await;
+    rows
+}
+
+async fn wait_rows(db: &str, done: impl Fn(&[(i64, i64)]) -> bool, what: &str) {
+    let waited = tokio::time::timeout(Duration::from_secs(3), async {
+        while !done(&fc_rows(db).await) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if waited.is_err() {
+        panic!("timed out waiting for {what}: {:?}", fc_rows(db).await);
+    }
+}
+
+/// The crash image of `db` under a fresh recordings root.
+fn crash_image(db: &str) -> std::path::PathBuf {
+    let crashed = temp("crash");
+    let ring = crate::recording_store::rolling_dir(&crashed);
+    std::fs::create_dir_all(&ring).unwrap();
+    let name = std::path::Path::new(db).file_name().unwrap().to_owned();
+    for suffix in ["", "-wal", "-shm"] {
+        let from = format!("{db}{suffix}");
+        if std::path::Path::new(&from).exists() {
+            std::fs::copy(&from, format!("{}{suffix}", ring.join(&name).display())).unwrap();
+        }
+    }
+    crashed
+}
+
+/// A required board is missing (not heard since start): the FC's report
+/// still feeds the post-launch hold and is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_fc_report_feeds_the_hold_and_the_recording_with_a_board_missing() {
+    let root = temp("gate");
+    let (state, owner) = live(&root, false).await;
+    assert!(crate::runtime_mode::is_testing() || !state.all_required_boards_seen());
+    let db = state.recording_status_snapshot().db_path.unwrap();
+    fc_flight_state(&state, FlightState::Descent).await;
+    assert!(
+        state
+            .fc_phase
+            .post_launch_hold(crate::gse::automatic_generation(&state))
+    );
+    wait_rows(
+        &db,
+        |rows| rows.contains(&(FlightState::Descent as i64, 0)),
+        "the live FC row",
+    )
+    .await;
+    drop(owner);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A rotation starts the new segment with the FC's phase at once (restated,
+/// not 5 s later).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_segment_starts_with_the_fc_phase() {
+    let root = temp("rotate");
+    let (state, owner) = live(&root, true).await;
+    let first = state.recording_status_snapshot().db_path.unwrap();
+    fc_flight_state(&state, FlightState::InFlight).await;
+    wait_rows(&first, |rows| !rows.is_empty(), "the live FC row").await;
+    state
+        .db_queue_tx
+        .send(DbQueueItem::Control(
+            crate::telemetry_db::RecordingCommand::RotateSegment,
+        ))
+        .await
+        .unwrap();
+    wait_for(
+        || state.recording_status_snapshot().db_path.as_deref() != Some(first.as_str()),
+        "rotation",
+    )
+    .await;
+    let second = state.recording_status_snapshot().db_path.unwrap();
+    wait_rows(
+        &second,
+        |rows| rows == [(FlightState::InFlight as i64, 2)],
+        "the restated FC row",
+    )
+    .await;
+    drop(owner);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Second restart: a station started on a seeded hold, with the FC unheard,
+/// records the seeded phase (carried) from its first segment on, so a
+/// further crash and restart seeds again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seeded_hold_survives_a_second_restart() {
+    let first_root = temp("first");
+    let (state, owner) = live(&first_root, true).await;
+    let db = state.recording_status_snapshot().db_path.unwrap();
+    fc_flight_state(&state, FlightState::Descent).await;
+    wait_rows(&db, |rows| !rows.is_empty(), "the live FC row").await;
+    let crashed = crash_image(&db);
+    drop(owner);
+    let restarted = || StartClock {
+        now_ms: get_current_timestamp_ms() + 1,
+        uptime_ms: Some(0),
+        boot_id: None,
+    };
+    // First restart: seeded, recording again, the FC silent.
+    let mut next = crate::state::tests::test_app_state().await;
+    let seeded = crate::fc_phase::seed::seed_post_launch_hold(&next, &crashed, restarted()).await;
+    assert!(matches!(seeded, Seed::Seeded { .. }), "{seeded:?}");
+    let second_root = temp("second");
+    next.recording_store.enable_rolling();
+    let owner = recording_owner::TestOwner::start(&mut next, &second_root);
+    wait_for(
+        || next.recording_status_snapshot().db_path.is_some(),
+        "rolling segment",
+    )
+    .await;
+    let db = next.recording_status_snapshot().db_path.unwrap();
+    let carried = (FlightState::Descent as i64, 1);
+    wait_rows(
+        &db,
+        |rows| rows == [carried],
+        "the carried row at the start",
+    )
+    .await;
+    next.fc_phase.age_records_for_test(Duration::from_secs(6));
+    assert!(crate::fc_phase::seed::carry_forward_once(&next));
+    wait_rows(
+        &db,
+        |rows| rows == [carried, carried],
+        "a carried row 5 s on",
+    )
+    .await;
+    // Second crash and restart: seeded again.
+    let crashed_again = crash_image(&db);
+    drop(owner);
+    let third = crate::state::tests::test_app_state().await;
+    let seeded =
+        crate::fc_phase::seed::seed_post_launch_hold(&third, &crashed_again, restarted()).await;
+    assert_eq!(
+        seeded,
+        Seed::Seeded {
+            phase: FlightState::Descent,
+            age_ms: None
+        }
+    );
+    for root in [first_root, second_root, crashed, crashed_again] {
         let _ = std::fs::remove_dir_all(root);
     }
 }

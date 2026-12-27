@@ -72,6 +72,12 @@ impl Rolling {
             Ok((pool, path)) => {
                 let mut rows = crate::igt::recording_start_rows(state);
                 rows.extend(self.calibration.values().cloned());
+                // The FC's phase at once, not 5 s later (`fc_phase::seed`).
+                rows.extend(
+                    state
+                        .fc_phase
+                        .segment_start_write(crate::gse::automatic_generation(state)),
+                );
                 if let Err(err) = insert_db_batch_with_retry(&pool, &rows).await {
                     log::error!("failed to write segment start rows: {err}");
                 }

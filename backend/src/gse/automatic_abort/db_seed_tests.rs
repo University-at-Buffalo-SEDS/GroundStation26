@@ -12,11 +12,13 @@ const DAY_MS: u64 = 24 * 60 * MIN as u64;
 const RAN_ON: StartClock = StartClock {
     now_ms: NOW_MS,
     uptime_ms: Some(DAY_MS),
+    boot_id: None,
 };
 /// Restarted a minute ago: the wall clock cannot judge older rows.
 const RESTARTED: StartClock = StartClock {
     now_ms: NOW_MS,
     uptime_ms: Some(60_000),
+    boot_id: None,
 };
 
 fn temp(tag: &str) -> std::path::PathBuf {
@@ -33,6 +35,19 @@ async fn segment(
     telemetry: &[i64],
     unfinished: bool,
 ) -> std::path::PathBuf {
+    segment_booted(root, stamp_ms, fc, telemetry, unfinished, None).await
+}
+
+/// [`segment`] with each FC row stamped with this time since boot (ms) and
+/// boot id.
+async fn segment_booted(
+    root: &std::path::Path,
+    stamp_ms: i64,
+    fc: &[(i64, u8)],
+    telemetry: &[i64],
+    unfinished: bool,
+    boot: Option<(i64, &str)>,
+) -> std::path::PathBuf {
     let ring = crate::recording_store::rolling_dir(root);
     std::fs::create_dir_all(&ring).unwrap();
     let name = format!("segment_{}.db", crate::recording_store::stamp(stamp_ms));
@@ -48,10 +63,14 @@ async fn segment(
             .unwrap();
     }
     for (at, value) in fc {
-        sqlx::query("INSERT INTO fc_phase_report (timestamp_ms, f_state) VALUES (?1, ?2)")
-            .bind(at)
-            .bind(*value as i64)
-            .execute(&pool)
+        sqlx::query(
+            "INSERT INTO fc_phase_report (timestamp_ms, f_state, mono_ms, boot_id) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(at)
+        .bind(*value as i64)
+        .bind(boot.map(|(mono, _)| mono))
+        .bind(boot.map(|(_, id)| id))
+        .execute(&pool)
             .await
             .unwrap();
     }
@@ -195,14 +214,17 @@ async fn an_unjudgeable_clock_seeds_only_from_an_unfinished_segment() {
         StartClock {
             now_ms: NOW_MS,
             uptime_ms: None,
+            boot_id: None,
         },
         StartClock {
             now_ms: 5_000,
             uptime_ms: Some(DAY_MS),
+            boot_id: None,
         },
         StartClock {
             now_ms: NOW_MS - 3 * DAY_MS,
             uptime_ms: Some(DAY_MS),
+            boot_id: None,
         },
     ];
     for clock in clocks {
@@ -218,7 +240,7 @@ async fn an_unjudgeable_clock_seeds_only_from_an_unfinished_segment() {
                 unfinished,
             )
             .await;
-            let seeded = seed(&state, &root, clock).await;
+            let seeded = seed(&state, &root, clock.clone()).await;
             if unfinished {
                 assert_eq!(
                     seeded,
@@ -433,4 +455,157 @@ async fn an_empty_or_unreadable_recording_seeds_nothing() {
     let _ = std::fs::remove_dir_all(empty);
     let _ = std::fs::remove_dir_all(garbage);
     let _ = std::fs::remove_file(path);
+}
+
+/// A hold active when recording stopped is rebuilt: the FC's last row may be
+/// up to the live hold plus one recording interval (65 s) before the end (a
+/// radio dropout in descent), not more.
+#[tokio::test]
+async fn an_fc_row_within_the_live_hold_of_the_end_seeds() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let now = NOW_MS as i64;
+    for (before_end, seeds) in [(50_000, true), (64_000, true), (70_000, false)] {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("slack");
+        segment(
+            &root,
+            now - 40 * MIN,
+            &[(now - 2 * MIN - before_end, FlightState::Descent as u8)],
+            &[now - 2 * MIN],
+            false,
+        )
+        .await;
+        let seeded = seed(&state, &root, RAN_ON).await;
+        assert_eq!(
+            matches!(seeded, Seed::Seeded { .. }),
+            seeds,
+            "{before_end} ms: {seeded:?}"
+        );
+        assert_eq!(held(&state), seeds, "{before_end} ms");
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A start in the row's boot (a service restart) judges the age by time
+/// since boot, whatever the wall clock does (unset, or stepped by NTP or
+/// GPS); a start in another boot cannot judge it, and a clean stop then
+/// seeds nothing.
+#[tokio::test]
+async fn the_age_in_the_same_boot_is_judged_by_time_since_boot() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let now = NOW_MS as i64;
+    let mono = 3_600_000_i64;
+    let clock = |wall: u64, since_row_ms: u64, boot: &str| StartClock {
+        now_ms: wall,
+        uptime_ms: Some(mono as u64 + since_row_ms),
+        boot_id: Some(boot.to_string()),
+    };
+    let cases = [
+        (
+            clock(5_000, 2 * MIN as u64, "b1"),
+            Some(Some(2 * MIN as u64)),
+        ),
+        (
+            clock(NOW_MS - 3 * DAY_MS, 2 * MIN as u64, "b1"),
+            Some(Some(2 * MIN as u64)),
+        ),
+        (
+            clock(NOW_MS + 3 * DAY_MS, 2 * MIN as u64, "b1"),
+            Some(Some(2 * MIN as u64)),
+        ),
+        (clock(NOW_MS, 40 * MIN as u64, "b1"), None),
+        (clock(NOW_MS, 2 * MIN as u64, "b2"), None),
+    ];
+    for (clock, expected) in cases {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("boot");
+        segment_booted(
+            &root,
+            now - 40 * MIN,
+            &[(now - 2 * MIN, FlightState::InFlight as u8)],
+            &[now - 2 * MIN + 1_000],
+            false,
+            Some((mono, "b1")),
+        )
+        .await;
+        let seeded = seed(&state, &root, clock.clone()).await;
+        match expected {
+            Some(age_ms) => {
+                assert_eq!(
+                    seeded,
+                    Seed::Seeded {
+                        phase: FlightState::InFlight,
+                        age_ms
+                    },
+                    "{clock:?}"
+                );
+                assert!(held(&state), "{clock:?}");
+            }
+            None => {
+                assert!(
+                    !matches!(seeded, Seed::Seeded { .. }),
+                    "{clock:?} {seeded:?}"
+                );
+                assert!(free(&state), "{clock:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// While a seeded hold is active and the FC unheard, its phase is carried
+/// forward every 5 s, marked as carried; never once the hold has ended.
+#[tokio::test]
+async fn a_seeded_hold_is_carried_forward_until_it_ends() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let now = NOW_MS as i64;
+    let root = temp("carry");
+    segment(
+        &root,
+        now - 40 * MIN,
+        &[(now - 3 * MIN, FlightState::Coast as u8)],
+        &[],
+        false,
+    )
+    .await;
+    let (state, _router, _seen, path) = fixture().await;
+    state.set_preexisting_flight_state_for_test(FlightState::Idle);
+    seed(&state, &root, RAN_ON).await;
+    let generation = crate::gse::automatic_generation(&state);
+    let carried = |w: Option<crate::telemetry_db::DbWrite>| match w {
+        Some(crate::telemetry_db::DbWrite::FcPhase { f_state, kind, .. }) => Some((f_state, kind)),
+        Some(other) => panic!("{other:?}"),
+        None => None,
+    };
+    assert_eq!(
+        carried(state.fc_phase.carry_write(generation)),
+        Some((
+            FlightState::Coast as i64,
+            crate::fc_phase::RowKind::Carried as i64
+        ))
+    );
+    assert_eq!(
+        carried(state.fc_phase.carry_write(generation)),
+        None,
+        "every 5 s"
+    );
+    state
+        .fc_phase
+        .age_records_for_test(std::time::Duration::from_secs(6));
+    assert!(carried(state.fc_phase.carry_write(generation)).is_some());
+    fc_reports(&state, FlightState::Idle as u8);
+    state
+        .fc_phase
+        .age_records_for_test(std::time::Duration::from_secs(6));
+    assert_eq!(
+        carried(state.fc_phase.carry_write(generation)),
+        None,
+        "hold ended"
+    );
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(root);
 }
