@@ -213,9 +213,10 @@ would only close the supplies. The station then:
   `GET /api/alert_conditions` and the `AlertConditions` WebSocket message, whose
   message says why. It resolves only on fresh, trusted data;
 - refuses starting or resuming a nitrous fill (`StartFill`, recorded fill),
-  N2 pressurisation (`NitrogenTest`, including Resume of a paused test) and
-  `Turbocharge`, with that message as the refusal and as the controls'
-  `disabled_reason`;
+  N2 pressurisation (`NitrogenTest`, including Resume of a paused test),
+  `Turbocharge` (all with that message as the refusal and as the controls'
+  `disabled_reason`) and Auto cold flow (start and Resume, HTTP 409 with that
+  message; `overpressure::cold_flow_refusal`);
 - pauses a running fill, N2 pressurisation or Supercharge once, as a failure
   pause: supplies closed first, then every valve, for Resume or Cancel.
 

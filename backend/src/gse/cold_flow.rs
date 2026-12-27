@@ -5,6 +5,7 @@ use crate::sequence_progress::{Kind, RunKey};
 use axum::Json;
 use gse_sequence::cold_flow::{Controller, Phase as ColdPhase};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 pub(super) struct Session {
     pub key: RunKey,
@@ -528,7 +529,7 @@ async fn perform_waiting_out_core(
     key: &RunKey,
     requested: LaunchAdmission,
     request: Request,
-) -> Result<(), &'static str> {
+) -> Result<(), Cow<'static, str>> {
     crate::core_busy::retry(
         || perform(state, key, requested, request),
         |error| *error == ADMISSION_BUSY,
@@ -540,20 +541,20 @@ fn perform(
     key: &RunKey,
     requested: LaunchAdmission,
     request: Request,
-) -> Result<(), &'static str> {
+) -> Result<(), Cow<'static, str>> {
     let simulation = crate::simulation_clock_ms();
     let policy = state.action_policy_snapshot();
     let plan = {
         let _dispatch = dispatch_gate();
         match ownership_state(state, requested) {
-            CurrentState::PendingBusy => return Err(ADMISSION_BUSY),
+            CurrentState::PendingBusy => return Err(ADMISSION_BUSY.into()),
             CurrentState::Invalid => {
-                return Err("Cold-flow admission changed or Stop/Launch is active");
+                return Err("Cold-flow admission changed or Stop/Launch is active".into());
             }
             CurrentState::Current => {}
         }
         if !ground_permitted(state) {
-            return Err("Cold-flow admission changed or Stop/Launch is active");
+            return Err("Cold-flow admission changed or Stop/Launch is active".into());
         }
         let retired = if matches!(request, Request::Resume) {
             super::try_commands_retired(state)
@@ -562,13 +563,17 @@ fn perform(
         };
         let mut rt = state.gse.lock().unwrap();
         let input = input(&rt, state, simulation, interlock(state, &policy));
+        // Resume pressurises again through the N2 supply.
+        let pressurise_refusal = matches!(request, Request::Resume)
+            .then(|| super::overpressure::cold_flow_refusal(state, &rt))
+            .flatten();
         let session = rt
             .cold_flow
             .as_mut()
             .filter(|s| s.key == *key && !s.retired)
             .ok_or("Cold-flow run changed")?;
         if !same(session.ticket, requested) {
-            return Err("Cold-flow original admission is stale");
+            return Err("Cold-flow original admission is stale".into());
         }
         let release_rollback =
             matches!(request, Request::Release).then(|| session.controller.clone());
@@ -579,25 +584,28 @@ fn perform(
                     session.controller.observation().phase,
                     ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled
                 ) {
-                    return Err("Cold-flow cancellation already pending or complete");
+                    return Err("Cold-flow cancellation already pending or complete".into());
                 }
                 session.controller.cancel(input.now_ms)
             }
             Request::Park => match session.controller.observation().phase {
                 ColdPhase::CancelClosing | ColdPhase::CancelRelieving | ColdPhase::Cancelled => {
-                    return Err("Cold-flow cancellation already pending or complete");
+                    return Err("Cold-flow cancellation already pending or complete".into());
                 }
                 ColdPhase::PauseClosing | ColdPhase::ParkedUnverified | ColdPhase::Paused => {
-                    return Err("Cold flow is already paused");
+                    return Err("Cold flow is already paused".into());
                 }
                 _ => session.controller.park(input.now_ms),
             },
             Request::Resume => {
                 if session.pending.is_some() || retired == Ok(false) {
-                    return Err(super::RETIREMENT_PENDING);
+                    return Err(super::RETIREMENT_PENDING.into());
                 }
                 if retired.is_err() {
-                    return Err(ADMISSION_BUSY);
+                    return Err(ADMISSION_BUSY.into());
+                }
+                if let Some(reason) = pressurise_refusal {
+                    return Err(reason.into());
                 }
                 session.controller.resume(input)?
             }
@@ -609,7 +617,9 @@ fn perform(
     let applied = apply(state, plan);
     super::progress::flush(state);
     if matches!(request, Request::Release) && !applied {
-        return Err("Cold-flow release was not admitted; explicitly retry with current authority");
+        return Err(
+            "Cold-flow release was not admitted; explicitly retry with current authority".into(),
+        );
     }
     // Policy refresh can inspect SDK topology. A retained Busy owner must
     // return now; the ordinary periodic refresh owns its later observation.
@@ -618,7 +628,7 @@ fn perform(
     }
     Ok(())
 }
-fn reply(result: Result<(), &'static str>, key: RunKey) -> Response {
+fn reply(result: Result<(), Cow<'static, str>>, key: RunKey) -> Response {
     match result{Ok(())=>Json(serde_json::json!({"version":1,"accepted":true,"key":key,"completion":"pending_authoritative_confirmation"})).into_response(),Err(message)=>(StatusCode::CONFLICT,message).into_response()}
 }
 async fn authorized(
@@ -728,10 +738,12 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/api/gse/cold-flow/release", axum::routing::post(release))
         .route("/api/gse/cold-flow/cancel", axum::routing::post(cancel))
 }
-#[derive(Clone, Copy)]
 enum PreparationError {
     PendingBusy,
     Invalid(&'static str),
+    /// Degraded tank overpressure protection or a seeded FC hold
+    /// (`overpressure::cold_flow_refusal`), with its reason.
+    Refused(String),
 }
 impl From<&'static str> for PreparationError {
     fn from(value: &'static str) -> Self {
@@ -782,6 +794,9 @@ fn recording_preflight(
     let rt = state.gse.lock().unwrap();
     if let Some(reason) = super::fill_dump::sequence_refusal(&rt.fill_dump, "AutoColdFlow") {
         return Err(PreparationError::Invalid(reason));
+    }
+    if let Some(reason) = super::overpressure::cold_flow_refusal(state, &rt) {
+        return Err(PreparationError::Refused(reason));
     }
     if (rt.engine.active() && !hold_handoff(&rt))
         || runtime_active(&rt)
@@ -843,7 +858,8 @@ async fn start(
                 {
                     Some(Ok(())) => CurrentState::Current,
                     Some(Err(PreparationError::PendingBusy)) => CurrentState::PendingBusy,
-                    Some(Err(PreparationError::Invalid(_))) | None => CurrentState::Invalid,
+                    Some(Err(PreparationError::Invalid(_) | PreparationError::Refused(_)))
+                    | None => CurrentState::Invalid,
                 }
             }),
         },
@@ -864,6 +880,9 @@ async fn start(
         match recording_preflight(&state, requested) {
             Ok(()) => break,
             Err(PreparationError::Invalid(message)) => {
+                return (StatusCode::CONFLICT, message).into_response();
+            }
+            Err(PreparationError::Refused(message)) => {
                 return (StatusCode::CONFLICT, message).into_response();
             }
             Err(PreparationError::PendingBusy) => {
@@ -942,6 +961,9 @@ async fn start(
             if let Some(reason) = super::fill_dump::sequence_refusal(&rt.fill_dump, "AutoColdFlow")
             {
                 return Err(PreparationError::Invalid(reason));
+            }
+            if let Some(reason) = super::overpressure::cold_flow_refusal(&state, &rt) {
+                return Err(PreparationError::Refused(reason));
             }
             if (rt.engine.active() && !hold_handoff(&rt))
                 || runtime_active(&rt)
@@ -1041,6 +1063,7 @@ async fn start(
             reply(Ok(()), key)
         }
         Err(PreparationError::Invalid(e)) => (StatusCode::CONFLICT, e).into_response(),
+        Err(PreparationError::Refused(e)) => (StatusCode::CONFLICT, e).into_response(),
         Err(PreparationError::PendingBusy) => {
             crate::fill_recording::http_result(Err(crate::fill_recording::Error::PendingBusy))
                 .into_response()
@@ -1324,14 +1347,14 @@ pub(super) fn cancel_or_park_current(state: &Arc<AppState>, park: bool) {
         // A held SDK core decided nothing. This handler runs synchronously,
         // so the same request is retried off it, never dropped; a refusal
         // that outlasts the window is reported to the operator.
-        Err(ADMISSION_BUSY) => match tokio::runtime::Handle::try_current() {
+        Err(busy) if busy == ADMISSION_BUSY => match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 let state = state.clone();
                 runtime.spawn(async move {
                     if let Err(reason) =
                         perform_waiting_out_core(&state, &key, ticket, request).await
                     {
-                        report(&state, reason);
+                        report(&state, &reason);
                     }
                 });
             }
@@ -1340,11 +1363,11 @@ pub(super) fn cancel_or_park_current(state: &Arc<AppState>, park: bool) {
                     || perform(state, &key, ticket, request),
                     |error| *error == ADMISSION_BUSY,
                 ) {
-                    report(state, reason);
+                    report(state, &reason);
                 }
             }
         },
-        Err(reason) => report(state, reason),
+        Err(reason) => report(state, &reason),
     }
 }
 pub(super) fn manual_handoff(cmd: &TelemetryCommand) -> bool {

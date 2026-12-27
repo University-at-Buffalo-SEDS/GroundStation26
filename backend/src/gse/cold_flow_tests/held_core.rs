@@ -62,7 +62,7 @@ async fn cold_flow_cancel_waits_out_a_held_sdk_core() {
     );
     assert_eq!(
         busy,
-        Err(ADMISSION_BUSY),
+        Err(ADMISSION_BUSY.into()),
         "a held core is a busy refusal, never a final one"
     );
     let release = std::thread::spawn(move || {

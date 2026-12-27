@@ -595,15 +595,32 @@ pub(crate) const SEEDED_HOLD_REFUSAL: &str =
 /// pressure are refused: that hold also turns overpressure protection and the
 /// automatic supply closes off. A refusal only; nothing is sent.
 pub(crate) fn seeded_hold_refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<String> {
-    if !raises_tank_pressure(cmd)
-        || !state
-            .fc_phase
-            .seeded_hold(crate::gse::automatic_generation(state))
+    if !raises_tank_pressure(cmd) {
+        return None;
+    }
+    seeded_hold_refuses(state)
+}
+fn seeded_hold_refuses(state: &AppState) -> Option<String> {
+    if !state
+        .fc_phase
+        .seeded_hold(crate::gse::automatic_generation(state))
         || launched(state, false)
     {
         return None;
     }
     Some(SEEDED_HOLD_REFUSAL.into())
+}
+/// AutoColdFlow pressurises the tank through the N2 supply, so starting or
+/// resuming it is refused as the commands that raise the tank pressure are:
+/// with the degraded-protection reason, else the seeded-hold one. Its Pause,
+/// Cancel and release never are. Called with the GSE lock held; the FC hold
+/// and local flight state are read after it (the order
+/// `gse::handle_command_inner` uses).
+pub(crate) fn cold_flow_refusal(state: &AppState, rt: &Runtime) -> Option<String> {
+    rt.overpressure
+        .lock()
+        .degraded(rt.now())
+        .or_else(|| seeded_hold_refuses(state))
 }
 
 /// Launch admitted (T-clock sticky inhibit) or in flight, by the station's

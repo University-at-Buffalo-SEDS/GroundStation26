@@ -136,8 +136,9 @@ state alone (the HITL column above).
   on record); carried rows keep it across later restarts, with no time cap (a cap would
   end a real mid-flight hold). While it lasts and the station itself is not past Launch,
   the commands that raise the tank pressure (Start fill, Fill with recording, Fill/dump
-  test, Nitrogen test, Turbocharge) are refused: "FC post-launch hold from the recording:
-  Reset all boards first" (`overpressure::seeded_hold_refusal`). A persistent notification
+  test, Nitrogen test, Turbocharge, and starting or resuming Auto cold flow) are refused:
+  "FC post-launch hold from the recording: Reset all boards first"
+  (`overpressure::seeded_hold_refusal`, `overpressure::cold_flow_refusal`). A persistent notification
   says all of this. No hold is seeded, and a seeded hold does not count, in a station mode
   without a Flight Computer (test fire, or a layout without one). Reset all is
   admitted and completes with the FC absent or still reporting a flight phase
