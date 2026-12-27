@@ -458,6 +458,34 @@ fn pb_away_restarts_its_refusal_bound() {
     );
 }
 
+/// Review LOW: a PB that keeps flapping away and back restarts every
+/// refusal streak, but the press still ends: 120 s after its first refusal.
+#[test]
+fn a_flapping_pb_still_ends_the_press() {
+    crate::telemetry_schema::initialize().unwrap();
+    super::super::PB_REFUSE_FOR_TEST.with(|refuse| refuse.set(true));
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    // Refused from ~106.9 s; away 5 s of every 20 s from 120 s to 245 s, so
+    // no streak reaches 30 s (the last would end at ~278 s); the first
+    // refusal after 226.9 s gives up.
+    for t in (100_000..255_000).step_by(100) {
+        let flapping = (120_000..250_000).contains(&t) && (t - 120_000) % 20_000 < 5_000;
+        let unheard = if flapping { PB_MASK } else { 0 };
+        resender.step(&gs, known(t, PB_MASK, unheard, true, true));
+        if t == 200_000 {
+            assert!(resender.active_resends().is_some(), "within 120 s");
+        }
+    }
+    super::super::PB_REFUSE_FOR_TEST.with(|refuse| refuse.set(false));
+    assert_eq!(
+        resender.active_resends(),
+        None,
+        "ended 120 s after the first refusal"
+    );
+}
+
 /// Row 857: the step path with a FLIGHT_STATE row pending. PB's copy waits
 /// while it is pending, then goes exactly once when it clears (its retries
 /// ran out), and never again.

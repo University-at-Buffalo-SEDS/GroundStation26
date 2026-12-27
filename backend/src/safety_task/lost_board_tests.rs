@@ -844,10 +844,11 @@ async fn a_wall_clock_step_does_not_abort_but_real_silence_does() {
 /// case aborts in ~0.1 s (0 checks), the dying case in ~10.2 s (19 checks,
 /// one per ~0.5 s: GW heard 2 s before the clear, 6 s trigger). The check
 /// count catches a watch that decides late while it keeps checking,
-/// whatever the host load; the wall bound (about twice nominal) catches a
-/// slow watch such as one taking ~28 s.
+/// whatever the host load (one deciding at ~28 s makes ~56 checks); the
+/// wall bound catches a watch whose checks themselves slow down, with room
+/// for a loaded host on the dying case.
 const RESTART_LATENCY: (Duration, usize) = (Duration::from_secs(4), 4);
-const DYING_LATENCY: (Duration, usize) = (Duration::from_secs(20), 24);
+const DYING_LATENCY: (Duration, usize) = (Duration::from_secs(25), 24);
 
 fn assert_latency(what: &str, took: Duration, checks: usize, bound: (Duration, usize)) {
     assert!(

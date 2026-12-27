@@ -273,6 +273,8 @@ struct Armed {
     pb_refused_ms: Option<u64>,
     /// When PB's copy was first refused (cleared by a send).
     pb_refused_since: Option<u64>,
+    /// The press's first PB refusal, never cleared (`pb::PB_REFUSED_PRESS_MS`).
+    pb_first_refused: Option<u64>,
     /// A station-generated Stop (the Launch only partly delivered), not an
     /// operator press: repeated as one before PILOT, dropped when PILOT
     /// opens (no further copy, no FLIGHT_STATE exemption).
@@ -579,6 +581,7 @@ impl AbortResend {
             redelivered: 0,
             pb_refused_ms: None,
             pb_refused_since: None,
+            pb_first_refused: None,
             automatic: false,
         });
     }

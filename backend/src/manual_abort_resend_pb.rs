@@ -64,19 +64,34 @@ pub(super) fn send_pb_copy(router: &Router) -> PbSend {
     )
 }
 
+/// The refusal streak restarts after any other outcome or PB's time away;
+/// this bound, counted from the press's first refusal, never does. A PB
+/// that flaps away and back, or a send that alternates between a pending
+/// row and a refusal, still ends: four streaks' worth.
+const PB_REFUSED_PRESS_MS: u64 = 120_000;
+
 /// PB's copy (`pb`, PB's bit if it is owed one) was refused at `now_ms`:
 /// tried again at most once a second; the first refusal is logged, and the
-/// copy is given up `PB_REFUSED_GIVE_UP_MS` after it.
+/// copy (and the RF/FC FLIGHT_STATE follow-up) is given up
+/// `PB_REFUSED_GIVE_UP_MS` into a refusal streak, or `PB_REFUSED_PRESS_MS`
+/// after the press's first refusal.
 pub(super) fn refused(armed: &mut Armed, pb: u8, now_ms: u64, error: &str) {
     armed.pb_refused_ms = Some(now_ms);
     let since = *armed.pb_refused_since.get_or_insert_with(|| {
         log::warn!("Aborted FLIGHT_STATE send refused: {error}; retrying");
         now_ms
     });
-    if now_ms.saturating_sub(since) >= PB_REFUSED_GIVE_UP_MS {
+    let first = *armed.pb_first_refused.get_or_insert(now_ms);
+    let streak = now_ms.saturating_sub(since) >= PB_REFUSED_GIVE_UP_MS;
+    if streak || now_ms.saturating_sub(first) >= PB_REFUSED_PRESS_MS {
         armed.flight_state_owed = false;
         armed.given_up |= pb;
-        log::error!("Aborted FLIGHT_STATE refused for 30 s ({error}): PB's copy given up");
+        let span = if streak {
+            "for 30 s"
+        } else {
+            "for 120 s since the first refusal"
+        };
+        log::error!("Aborted FLIGHT_STATE refused {span} ({error}): PB's copy given up");
     } else {
         log::debug!("Aborted FLIGHT_STATE send refused again: {error}");
     }

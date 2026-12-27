@@ -181,7 +181,9 @@ owed again. PB's copy counts only when the Aborted FLIGHT_STATE was
 actually sent. While a FLIGHT_STATE row is pending it waits (that row ends
 within SEDSnet's 4.8 s); a send SEDSnet refuses is tried at most once a
 second, the first refusal logged, and given up 30 s after the first
-refusal (any other outcome, or PB away, starts the count again). PB is never re-delivered after an ABORT row that named it ran
+refusal (any other outcome, or PB away, starts the count again), and in
+any case 120 s after the press's first refusal (never restarted), so a PB
+that flaps away and back still ends the press. PB is never re-delivered after an ABORT row that named it ran
 out: its one copy is the FLIGHT_STATE, at most one per press. The Aborted FLIGHT_STATE follows such a send once for
 the AV bay. That is at most one further send per board, never a repeat: no
 raw radio copy, no gap or sticky copies. One known window remains: the
