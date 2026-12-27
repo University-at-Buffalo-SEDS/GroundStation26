@@ -775,6 +775,13 @@ Expected response:
 Frontend expectations:
 
 - The frontend uses this to disable or allow action buttons, not merely to decorate the UI.
+- `controls[].confirm` (absent when none): `{id, title, message, button}`. While
+  present, a press shows that dialog first and, if confirmed, sends
+  `{"cmd": cmd, "confirm": id}` over the WebSocket (or `{"command": cmd, "confirm": id}`
+  to `POST /api/command`); the station refuses the plain press (a warning
+  notification on the WebSocket, 409 over HTTP). Today: Nitrogen and Nitrous opens during a seeded FC post-launch hold
+  ("Overpressure relief and automatic supply closes are off (FC post-launch hold from
+  the recording). Open anyway?").
 - `hitl_launch_reset` (HITL only, absent otherwise): `{"message", "launch_seen_utc_ms", "commands": [..]}`.
   Present after the station saw a Launch in HITL (its "Launch was sent" latch rose, or
   the local flight state entered Launch or a flight state) until a Reset all boards
@@ -1060,10 +1067,19 @@ Expected request body:
 "Abort"
 ```
 
+or, after the operator confirmed a control's `confirm` dialog (action policy):
+
+```json
+{"command": "Nitrogen", "confirm": "fc_post_launch_hold_supply_open"}
+```
+
 Expected behavior:
 
 - `200 OK` when accepted.
 - `403 Forbidden` when action policy currently blocks the command.
+- `409 Conflict` with the reason when the control carries `confirm` and the
+  request does not send its `id` (a Nitrogen or Nitrous open during a seeded
+  FC post-launch hold). Closes are never gated.
 
 Current frontend use:
 

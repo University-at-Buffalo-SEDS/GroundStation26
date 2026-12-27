@@ -121,6 +121,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
     let turbo_enabled = degraded.is_none() && turbocharge::allowed(state, &rt, input);
     policy.controls.push(ActionControl {
         attempt_message: None,
+        confirm: None,
         disabled_reason: (!turbo_enabled).then(|| {
             degraded
                 .clone()
@@ -172,6 +173,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         };
         policy.controls.push(ActionControl {
             attempt_message: None,
+            confirm: None,
             disabled_reason: reason,
             requested: None,
             network_note: None,
@@ -193,6 +195,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
             .retain(|c| c.cmd != "ToggleGroundStationControl");
         policy.controls.push(ActionControl {
             attempt_message: None,
+            confirm: None,
             disabled_reason: None,
             requested: None,
             network_note: None,
@@ -247,6 +250,17 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
                 };
             }
         }
+    }
+    // A supply open during a seeded FC hold asks first (the station refuses
+    // the unconfirmed press: `overpressure::supply_open_refusal`).
+    for control in &mut policy.controls {
+        let cmd = match control.cmd.as_str() {
+            "Nitrogen" => TelemetryCommand::Nitrogen,
+            "Nitrous" => TelemetryCommand::Nitrous,
+            _ => continue,
+        };
+        control.confirm = overpressure::supply_open_needs_confirmation(state, &rt, &cmd)
+            .then(overpressure::supply_open_confirmation);
     }
     drop(rt);
     fill_dump::decorate_policy(state, policy);

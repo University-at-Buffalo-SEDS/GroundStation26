@@ -38,10 +38,13 @@ pub(super) async fn ws_handler(
     ws.on_upgrade(move |socket| handle_ws(socket, state, query.token, principal, lease))
 }
 /// Shape of commands sent from the frontend over WebSocket:
-/// { "cmd": "Arm" } or { "cmd": "Disarm" }
+/// { "cmd": "Arm" } or { "cmd": "Disarm" }; `{"cmd": "Nitrogen", "confirm":
+/// id}` after the operator confirmed the control's `confirm` dialog.
 #[derive(Deserialize)]
 pub(super) struct WsCommand {
     pub(super) cmd: TelemetryCommand,
+    #[serde(default)]
+    pub(super) confirm: Option<String>,
 }
 pub(super) fn new_notification_events(
     history: &[PersistentNotification],

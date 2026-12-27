@@ -66,6 +66,22 @@ pub struct ActionControl {
     /// confirms or admits anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ControlProgress>,
+    /// This press needs the operator's confirmation now: show the dialog,
+    /// then send `{"command": cmd, "confirm": id}` to `POST /api/command`.
+    /// The station refuses the plain press while it is set (a supply open
+    /// during a seeded FC hold, `gse::overpressure::supply_open_refusal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<CommandConfirm>,
+}
+
+/// A press's confirmation dialog, served with the control while it applies.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandConfirm {
+    /// Sent back with the confirmed press.
+    pub id: String,
+    pub title: String,
+    pub message: String,
+    pub button: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -656,6 +672,7 @@ mod network_note_tests {
     fn network_note_round_trips_and_is_omitted_when_absent() {
         let mut control = ActionControl {
             attempt_message: None,
+            confirm: None,
             disabled_reason: None,
             requested: None,
             network_note: None,

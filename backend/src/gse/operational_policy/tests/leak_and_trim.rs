@@ -390,6 +390,7 @@ async fn manual_handoff_preserves_reports_and_nitrous_crossflow_guard() {
     policy.controls.retain(|control| control.cmd != "Pilot");
     policy.controls.push(ActionControl {
 attempt_message: None,
+confirm: None,
         disabled_reason: None,
         requested: None,
         network_note: None,

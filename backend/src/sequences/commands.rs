@@ -475,6 +475,7 @@ pub fn default_action_policy() -> ActionPolicyMsg {
                     || matches!(cmd, "Abort" | "Postinit" | "ResetSim");
                 ActionControl {
                     attempt_message: None,
+                    confirm: None,
                     disabled_reason: None,
                     requested: None,
                     network_note: None,
@@ -520,6 +521,7 @@ pub(super) fn policy_with_overrides(
             };
             ActionControl {
                 attempt_message: None,
+                confirm: None,
                 disabled_reason: None,
                 requested: None,
                 network_note: None,

@@ -341,7 +341,7 @@ fn notify(state: &AppState, what: String) {
         "the FC reports a pre-launch state or Reset all boards completes"
     };
     let message = format!(
-        "{what}: automatic aborts, tank overpressure relief and the automatic supply closes stay off, and fills are refused, until {ends}. A manual Abort always goes through."
+        "{what}: automatic aborts, tank overpressure relief and the automatic supply closes stay off, fills are refused and opening Nitrogen or Nitrous asks for confirmation, until {ends}. A manual Abort always goes through."
     );
     log::warn!("{message}");
     let _ = state.add_notification_with_persistence(message, true);

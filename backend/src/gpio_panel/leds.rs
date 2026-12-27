@@ -101,6 +101,15 @@ where
             return;
         }
         let command = crate::gse::panel_command(&state, cmd.clone());
+        // A supply open during a seeded FC hold needs the operator's
+        // confirmation, which the panel cannot give: the app asks for it.
+        if let Some(reason) = crate::gse::overpressure::supply_open_refusal(&state, &command, None) {
+            emit_notification_warning(
+                &state,
+                format!("Ignored {:?} button press: {reason}", command),
+            );
+            return;
+        }
         let command = if matches!(command, TelemetryCommand::StartFill) {
             let Some(captured) = fill_captured else { return; };
             let weak = Arc::downgrade(&state);

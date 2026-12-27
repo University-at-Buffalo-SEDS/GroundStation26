@@ -748,3 +748,134 @@ async fn preauth_websocket_frame_retains_origin_and_stop_is_independent() {
     socket.close(None).await.unwrap();
     server.abort();
 }
+
+/// A manual Nitrogen or Nitrous open during a seeded FC post-launch hold
+/// needs the operator's confirmation: the plain press is refused with the
+/// reason, the confirmed one passes that gate, a close is never gated, and
+/// the action policy serves the dialog with the control.
+#[tokio::test]
+async fn a_supply_open_during_a_seeded_fc_hold_needs_the_confirmation() {
+    // Test fire has no Flight Computer and no seeded hold.
+    crate::mode_suite!(Normal, Testing, Hitl);
+    let root = TestDirectory::new();
+    let state = export_state(&root.0, false).await;
+    std::fs::write(
+        root.0.join("auth.json"),
+        serde_json::json!({"users":[{
+            "username":"operator", "roles":[], "password":{"salt_b64":"","hash_b64":""},
+            "permissions":{"view_data":true,"send_commands":true}
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('supply-test','operator','session',1,1,0,9999999999999)")
+        .execute(&state.auth_db).await.unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, "Bearer supply-test".parse().unwrap());
+    let refusal = |cmd: &TelemetryCommand, confirmed: Option<&str>| {
+        crate::gse::overpressure::supply_open_refusal(&state, cmd, confirmed)
+    };
+    assert_eq!(refusal(&TelemetryCommand::Nitrogen, None), None, "no hold");
+    state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&state));
+    for cmd in [TelemetryCommand::Nitrogen, TelemetryCommand::Nitrous] {
+        assert!(refusal(&cmd, None).is_some(), "{cmd:?}");
+        assert_eq!(
+            refusal(&cmd, Some(crate::gse::overpressure::SUPPLY_OPEN_CONFIRM_ID)),
+            None
+        );
+        assert!(refusal(&cmd, Some("another")).is_some());
+    }
+    for cmd in [
+        TelemetryCommand::NitrogenClose,
+        TelemetryCommand::NitrousClose,
+    ] {
+        assert_eq!(refusal(&cmd, None), None, "{cmd:?} is never gated");
+    }
+    let post = |value: serde_json::Value| {
+        let state = state.clone();
+        let headers = headers.clone();
+        async move {
+            let response = send_command_entry(State(state), headers, Json(value)).await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            (status, String::from_utf8_lossy(&body).into_owned())
+        }
+    };
+    let (status, body) = post(serde_json::json!("Nitrogen")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("confirmation required"), "{body}");
+    let (status, body) = post(serde_json::json!({
+        "command": "Nitrogen",
+        "confirm": crate::gse::overpressure::SUPPLY_OPEN_CONFIRM_ID,
+    }))
+    .await;
+    assert!(!body.contains("confirmation required"), "{status} {body}");
+    // The WebSocket path: the plain open is refused with a warning, the
+    // confirmed one passes that gate.
+    let refused = |state: &Arc<AppState>| {
+        state
+            .notifications_snapshot()
+            .iter()
+            .filter(|n| {
+                n.message
+                    .contains("Nitrous not sent: confirmation required")
+            })
+            .count()
+    };
+    for (text, refusals) in [
+        (r#"{"cmd":"Nitrous"}"#.to_string(), 1),
+        (
+            format!(
+                r#"{{"cmd":"Nitrous","confirm":"{}"}}"#,
+                crate::gse::overpressure::SUPPLY_OPEN_CONFIRM_ID
+            ),
+            1,
+        ),
+    ] {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        handle_ws_control_text_with_source(
+            state.clone(),
+            Some("supply-test".into()),
+            tx,
+            text,
+            Arc::new(|| true),
+        )
+        .await;
+        assert_eq!(refused(&state), refusals);
+    }
+    // The policy serves the dialog with the open controls only.
+    let mut policy = state.action_policy_snapshot();
+    for cmd in ["Nitrogen", "NitrogenClose"] {
+        if !policy.controls.iter().any(|c| c.cmd == cmd) {
+            policy.controls.push(crate::sequences::ActionControl {
+                disabled_reason: None,
+                attempt_message: None,
+                confirm: None,
+                cmd: cmd.into(),
+                enabled: true,
+                blink: crate::sequences::BlinkMode::None,
+                actuated: None,
+                requested: None,
+                network_note: None,
+                progress: None,
+            });
+        }
+    }
+    crate::gse::decorate_policy(&state, &mut policy);
+    let confirm = |cmd: &str| {
+        policy
+            .controls
+            .iter()
+            .find(|c| c.cmd == cmd)
+            .and_then(|c| c.confirm.clone())
+    };
+    assert_eq!(
+        confirm("Nitrogen").map(|c| c.message),
+        Some(crate::gse::overpressure::SUPPLY_OPEN_CONFIRM_MESSAGE.to_string())
+    );
+    assert_eq!(confirm("NitrogenClose"), None);
+}

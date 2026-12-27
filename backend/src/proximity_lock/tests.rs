@@ -996,6 +996,7 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
     let control =
         |cmd: &str, enabled: bool, actuated: Option<bool>| crate::sequences::ActionControl {
             attempt_message: None,
+            confirm: None,
             disabled_reason: None,
             cmd: cmd.into(),
             enabled,

@@ -478,6 +478,7 @@ fn rrls_takeover_policy(local: ActionPolicyMsg) -> ActionPolicyMsg {
         {
             policy.controls.push(crate::sequences::ActionControl {
                 attempt_message: None,
+                confirm: None,
                 disabled_reason: None,
                 requested: None,
                 network_note: None,

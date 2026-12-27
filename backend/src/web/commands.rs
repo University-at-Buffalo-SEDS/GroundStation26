@@ -9,6 +9,17 @@ pub(crate) async fn send_command_entry(
     headers: HeaderMap,
     Json(value): Json<serde_json::Value>,
 ) -> Response {
+    // A command name, or `{"command": name, "confirm": id}` after the
+    // operator confirmed the control's `confirm` dialog (action policy).
+    let (value, confirmed) = match value {
+        serde_json::Value::Object(mut object) => {
+            let confirmed = object
+                .remove("confirm")
+                .and_then(|id| id.as_str().map(str::to_owned));
+            (object.remove("command").unwrap_or_default(), confirmed)
+        }
+        other => (other, None),
+    };
     let Some(name) = value.as_str() else {
         return (StatusCode::BAD_REQUEST, "Expected a command name.").into_response();
     };
@@ -46,7 +57,7 @@ pub(crate) async fn send_command_entry(
                 .into_response();
         }
     };
-    send_command(State(state), headers, Json(command))
+    send_confirmed_command(state, headers, command, confirmed)
         .await
         .into_response()
 }
@@ -156,6 +167,15 @@ pub(super) async fn send_command(
     headers: HeaderMap,
     Json(cmd): Json<TelemetryCommand>,
 ) -> (StatusCode, String) {
+    send_confirmed_command(state, headers, cmd, None).await
+}
+/// `send_command` with the id of the confirmation the operator gave, if any.
+pub(super) async fn send_confirmed_command(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    cmd: TelemetryCommand,
+    confirmed: Option<String>,
+) -> (StatusCode, String) {
     let Some(lease) = state.control_ingress.handler() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -163,13 +183,19 @@ pub(super) async fn send_command(
         );
     };
     lease
-        .run(send_command_inner(State(state), headers, Json(cmd)))
+        .run(send_command_inner(
+            State(state),
+            headers,
+            Json(cmd),
+            confirmed,
+        ))
         .await
 }
 pub(super) async fn send_command_inner(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(cmd): Json<TelemetryCommand>,
+    confirmed: Option<String>,
 ) -> (StatusCode, String) {
     let cmd = crate::operator_phase::seal_waiting(&state, cmd).await;
     let safe_manual = crate::operator_queue::safe_manual::Intent::capture(&state, &cmd);
@@ -233,6 +259,7 @@ pub(super) async fn send_command_inner(
             launch_revision,
             recovery_origin,
             bearer_token: bearer_token_from_headers(&headers).map(str::to_owned),
+            confirmed,
         },
     )
     .await
@@ -361,6 +388,7 @@ pub(super) async fn dispatch_command(
                 launch_revision,
                 recovery_origin: None,
                 bearer_token: None,
+                confirmed: None,
             },
         ))
         .await
@@ -374,6 +402,9 @@ pub(super) struct CommandDispatchOrigins {
     /// The request's own bearer token: a fill and dump test Start begins the
     /// existing fill with it.
     pub(super) bearer_token: Option<String>,
+    /// The id of the control's confirmation the operator gave (`confirm` in
+    /// the action policy), if any.
+    pub(super) confirmed: Option<String>,
 }
 pub(super) async fn dispatch_command_inner(
     state: Arc<AppState>,
@@ -388,6 +419,7 @@ pub(super) async fn dispatch_command_inner(
         launch_revision,
         mut recovery_origin,
         bearer_token,
+        confirmed,
     } = origins;
     let cmd_name = command_name(&cmd);
     if !principal.allows_command_name(cmd_name) {
@@ -491,6 +523,15 @@ pub(super) async fn dispatch_command_inner(
     if let Some(message) =
         crate::proximity_lock::admission_refusal(&state, &cmd, principal.username.as_deref())
     {
+        return (StatusCode::CONFLICT, message);
+    }
+    // A supply open during a seeded FC hold needs the operator's confirmation
+    // (Rylan via the Mac, 2026-12-27); closes are never gated.
+    if let Some(reason) =
+        crate::gse::overpressure::supply_open_refusal(&state, &cmd, confirmed.as_deref())
+    {
+        let message = format!("{cmd_name} not sent: {reason}");
+        emit_notification_warning(&state, &message);
         return (StatusCode::CONFLICT, message);
     }
     // Phase-step gates read shared state with try_lock; a lock that is merely

@@ -610,6 +610,58 @@ fn seeded_hold_refuses(state: &AppState) -> Option<String> {
     }
     Some(SEEDED_HOLD_REFUSAL.into())
 }
+/// The id a client sends with a supply open the operator confirmed during a
+/// seeded FC hold (`{"command": "Nitrogen", "confirm": id}` on
+/// `POST /api/command`), and the dialog it shows (action policy `confirm`).
+pub(crate) const SUPPLY_OPEN_CONFIRM_ID: &str = "fc_post_launch_hold_supply_open";
+pub(crate) const SUPPLY_OPEN_CONFIRM_MESSAGE: &str = "Overpressure relief and automatic supply closes are off (FC post-launch hold from the recording). Open anyway?";
+/// The supply valve `cmd` opens (Nitrogen or Nitrous, not reported open
+/// now): its index in `Runtime::valves`. A close, or a press that closes an
+/// open supply, is None.
+fn supply_open(rt: &Runtime, cmd: &TelemetryCommand) -> Option<usize> {
+    let index = match cmd {
+        TelemetryCommand::Nitrogen => 3,
+        TelemetryCommand::Nitrous => 4,
+        _ => return None,
+    };
+    (!rt.valves[index].is_some_and(|v| v.open)).then_some(index)
+}
+/// A manual Nitrogen or Nitrous open while a seeded FC hold lasts (and the
+/// station itself is not past Launch) asks for confirmation: overpressure
+/// relief and the automatic supply closes are off. Called with the GSE lock
+/// held; the FC hold and local flight state are read after it.
+pub(crate) fn supply_open_needs_confirmation(
+    state: &AppState,
+    rt: &Runtime,
+    cmd: &TelemetryCommand,
+) -> bool {
+    supply_open(rt, cmd).is_some() && seeded_hold_refuses(state).is_some()
+}
+/// The refusal for a supply open sent without the confirmation it needs
+/// (`supply_open_needs_confirmation`); None when it needs none or carries
+/// it. Closes are never refused.
+pub(crate) fn supply_open_refusal(
+    state: &AppState,
+    cmd: &TelemetryCommand,
+    confirmed: Option<&str>,
+) -> Option<String> {
+    if confirmed == Some(SUPPLY_OPEN_CONFIRM_ID) {
+        return None;
+    }
+    let needs = supply_open_needs_confirmation(state, &state.gse.lock().unwrap(), cmd);
+    needs.then(|| {
+        "confirmation required: overpressure relief and the automatic supply closes are off (FC post-launch hold from the recording). Confirm the open in the app to send it.".into()
+    })
+}
+/// The action policy's confirmation for that open.
+pub(crate) fn supply_open_confirmation() -> crate::sequences::CommandConfirm {
+    crate::sequences::CommandConfirm {
+        id: SUPPLY_OPEN_CONFIRM_ID.into(),
+        title: "Open with overpressure relief off?".into(),
+        message: SUPPLY_OPEN_CONFIRM_MESSAGE.into(),
+        button: "Open anyway".into(),
+    }
+}
 /// AutoColdFlow pressurises the tank through the N2 supply, so starting or
 /// resuming it is refused as the commands that raise the tank pressure are:
 /// with the degraded-protection reason, else the seeded-hold one. Its Pause,

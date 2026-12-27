@@ -151,7 +151,13 @@ state alone (the HITL column above).
   test, Nitrogen test, Turbocharge, and starting or resuming Auto cold flow) are refused:
   "FC post-launch hold from the recording: Reset all boards first"
   (`overpressure::seeded_hold_refusal`, `overpressure::cold_flow_refusal`); Auto cold
-  flow's status and Resume control show that reason before a press. A persistent notification says all of this. No hold
+  flow's status and Resume control show that reason before a press. A manual Nitrogen or
+  Nitrous open asks for confirmation ("Overpressure relief and automatic supply closes are
+  off (FC post-launch hold from the recording). Open anyway?"): the action policy serves
+  the dialog with the control (`confirm`), and the station refuses an open sent without it
+  (409 with the reason; the physical panel cannot confirm, so its open press is ignored
+  with that reason; an RRLS does not forward the confirmation). Closes are never gated
+  (`overpressure::supply_open_refusal`). A persistent notification says all of this. No hold
   is seeded, and a seeded hold does not count, in a station mode without a Flight Computer
   (test fire, or a current layout without one: noted at the mode switch, checked again each
   second while a hold is seeded, and the hold counts again once the FC is back). Reset all

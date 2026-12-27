@@ -168,6 +168,19 @@ pub(crate) async fn handle_ws_control_text_with_source(
                 log::warn!("{message}");
                 return;
             }
+            // A supply open during a seeded FC hold needs the operator's
+            // confirmation; closes are never gated.
+            if let Some(reason) = crate::gse::overpressure::supply_open_refusal(
+                &state_for_recv,
+                &cmd.cmd,
+                cmd.confirm.as_deref(),
+            ) {
+                emit_notification_warning(
+                    &state_for_recv,
+                    format!("{cmd_name} not sent: {reason}"),
+                );
+                return;
+            }
             if !command_allowed_waiting_out_core(&state_for_recv, &cmd.cmd).await {
                 emit_notification_warning(
                     &state_for_recv,

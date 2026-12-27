@@ -534,6 +534,7 @@ pub(super) fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         });
         policy.controls.push(ActionControl {
             attempt_message: None,
+            confirm: None,
             enabled: reason.is_none(),
             disabled_reason: reason,
             requested: None,
