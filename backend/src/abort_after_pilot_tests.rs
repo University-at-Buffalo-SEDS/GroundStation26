@@ -28,7 +28,7 @@ pub(crate) fn in_child(name: &str) -> bool {
 
 /// A station whose own Aborted FLIGHT_STATE write is pending: RF owns
 /// FLIGHT_STATE but hears nothing, so the write is never acknowledged.
-fn pending_aborted_flight_state() -> (Arc<Router>, u64, impl Fn(usize)) {
+pub(crate) fn pending_aborted_flight_state() -> (Arc<Router>, u64, impl Fn(usize)) {
     crate::telemetry_schema::initialize().unwrap();
     let now = Arc::new(AtomicU64::new(1_000));
     let clock = |n: &Arc<AtomicU64>| {

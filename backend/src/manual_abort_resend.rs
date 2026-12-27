@@ -277,6 +277,41 @@ struct Armed {
     automatic: bool,
 }
 
+/// What became of PB's Aborted FLIGHT_STATE copy.
+#[derive(Debug, PartialEq, Eq)]
+enum PbSend {
+    Sent,
+    /// Refused, or a FLIGHT_STATE row is pending (queued after this pass
+    /// looked): tried again, at most once a second.
+    Retry,
+    /// No Aborted value of the station's to send.
+    Nothing,
+}
+
+/// `result` of `resend_operator_aborted_flight_state`: its Ok(false) also
+/// means a FLIGHT_STATE row is pending, read again here.
+fn pb_send_outcome(router: &Router, result: anyhow::Result<bool>) -> PbSend {
+    match result {
+        Ok(true) => PbSend::Sent,
+        Ok(false) => {
+            let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+            if router
+                .export_reliable_pending_stats()
+                .iter()
+                .any(|row| row.data_type == ty)
+            {
+                PbSend::Retry
+            } else {
+                PbSend::Nothing
+            }
+        }
+        Err(error) => {
+            log::warn!("Aborted FLIGHT_STATE send refused: {error}");
+            PbSend::Retry
+        }
+    }
+}
+
 /// AB, VB, GW and DAQ in `board_abort::BOARDS` order.
 const GROUND_MASK: u8 = 0b111_1000;
 /// Every board in `board_abort::BOARDS`.
@@ -872,6 +907,9 @@ impl AbortResend {
     /// this press's own, the boards it named that the side reaches (its
     /// discovery routes, fresh or not) have their copy. Nothing else is
     /// credited: a board not shown behind that side is still owed.
+    // Every board the side's routes list is credited, stale routes included:
+    // only the umbilical worker reports peer presence and holds frames, and
+    // what it lists (GW and the ground boards behind it) is wired to it.
     fn credit_held(armed: &mut Armed, router: &Router, held: Vec<(usize, Vec<u64>)>) {
         for (side_id, ids) in held {
             let named = armed
@@ -1081,8 +1119,9 @@ impl AbortResend {
                 seen.owed & mask & PB_MASK & !armed.acked & !armed.extra_sent & !armed.given_up,
             );
             if armed.flight_state_owed || pb != 0 {
-                match crate::network_variables::resend_operator_aborted_flight_state(router) {
-                    Ok(true) => {
+                let result = crate::network_variables::resend_operator_aborted_flight_state(router);
+                match pb_send_outcome(router, result) {
+                    PbSend::Sent => {
                         armed.flight_state_owed = false;
                         // Only a FLIGHT_STATE actually sent is PB's copy.
                         armed.extra_sent |= pb;
@@ -1091,7 +1130,7 @@ impl AbortResend {
                             return Some(pb);
                         }
                     }
-                    Ok(false) => {
+                    PbSend::Nothing => {
                         // No Aborted value of this station's to send (none is
                         // pending): nothing can be PB's copy.
                         armed.flight_state_owed = false;
@@ -1102,10 +1141,7 @@ impl AbortResend {
                             );
                         }
                     }
-                    Err(error) => {
-                        armed.pb_refused_ms = Some(seen.now_ms);
-                        log::warn!("Aborted FLIGHT_STATE send refused: {error}");
-                    }
+                    PbSend::Retry => armed.pb_refused_ms = Some(seen.now_ms),
                 }
             }
         }

@@ -373,3 +373,29 @@ fn pilot_drops_a_station_abort_and_keeps_an_operator_press() {
         }
     }
 }
+
+/// Review round 12 LOW1: the FLIGHT_STATE re-send also answers Ok(false)
+/// when a FLIGHT_STATE row is pending, which may have been queued after the
+/// pass looked. That is retried, never PB's give-up; only "no Aborted value
+/// to send" (nothing pending) is.
+#[test]
+fn a_pending_flight_state_row_is_retried_not_pb_given_up() {
+    let (gs, _id, _pump) = crate::abort_after_pilot::tests::pending_aborted_flight_state();
+    assert_eq!(
+        super::super::pb_send_outcome(&gs, Ok(false)),
+        super::super::PbSend::Retry
+    );
+    assert_eq!(
+        super::super::pb_send_outcome(&gs, Ok(true)),
+        super::super::PbSend::Sent
+    );
+    let idle = Router::new(RouterConfig::new([]).with_sender("GS"));
+    assert_eq!(
+        super::super::pb_send_outcome(&idle, Ok(false)),
+        super::super::PbSend::Nothing
+    );
+    assert_eq!(
+        super::super::pb_send_outcome(&idle, Err(anyhow::anyhow!("refused"))),
+        super::super::PbSend::Retry
+    );
+}
