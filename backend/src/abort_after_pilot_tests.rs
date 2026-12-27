@@ -600,38 +600,38 @@ async fn in_hitl_a_bench_fc_already_in_ascent_is_not_pilot() {
     use crate::types::FlightState;
     let state = crate::state::tests::test_app_state().await;
     let (gs, _id, _pump) = pending_aborted_flight_state();
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     fc_reports(&state, FlightState::Ascent);
     state.set_preexisting_flight_state_for_test(FlightState::Launch);
     admit_launch(&state, &gs);
     fc_reports(&state, FlightState::Ascent);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(
         !ended(),
         "the FC was in Ascent before the lock: no transition"
     );
     state.set_preexisting_flight_state_for_test(FlightState::Aborted);
     fc_reports(&state, FlightState::Coast);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(!ended(), "still no transition");
     // Out of flight after the lock, then in flight: a transition (the
     // station not Aborted: an FC phase never counts then).
     state.set_preexisting_flight_state_for_test(FlightState::Launch);
     fc_reports(&state, FlightState::Launch);
     fc_reports(&state, FlightState::Ascent);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(ended(), "a transition seen after the lock");
     // The VB's report counts in HITL without one.
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(!ended());
     let state = crate::state::tests::test_app_state().await;
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     fc_reports(&state, FlightState::Ascent);
     state.set_preexisting_flight_state_for_test(FlightState::Launch);
     admit_launch(&state, &gs);
     valve_reports_pilot_open(&state);
-    watch(&state, &gs);
+    settled_watch(&state, &gs);
     assert!(ended(), "the VB reported PILOT open");
 }
 
