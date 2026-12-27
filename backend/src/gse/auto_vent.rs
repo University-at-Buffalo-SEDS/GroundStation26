@@ -2,8 +2,10 @@
 //!
 //! After an accepted Launch the Valve Board holds Dump and Vent closed. If its
 //! GS heartbeat is lost for 5 s or the launch continuity wire breaks it counts
-//! down 150 s and then vents on its own (never before Launch + 60 s). It
-//! reports as a WARNING string:
+//! down and vents on its own 4 minutes after Launch (at least 150 s after the
+//! countdown started) or 5 s after the station's FLIGHT_STATE Landed,
+//! whichever comes first, never before Launch + 60 s
+//! (`post_launch_vent_rule.h`). It reports as a WARNING string:
 //!
 //! - `Valve Board auto-vent in 145 s: link lost [L145]` (K continuity broken,
 //!   B both; the value is the remaining seconds),

@@ -473,7 +473,7 @@ This mirrors the DAQ's SD health and `DaqSdRetry`.
 | System | Behaviour in IGT | Change needed |
 | --- | --- | --- |
 | VB launch sequence | Pilot at Launch + 10 s for 1.5 s, exactly as in test fire. VB does not check FC state. | none |
-| VB post-Launch auto-vent | Starts only on GS heartbeat loss (5 s) or a broken continuity wire. Vents at max(trigger + 150 s, Launch + 60 s). It does not depend on FC flight state, so the simulated InFlight/Landed has no effect. **Keep the GS link and the continuity wire intact**, or VB vents mid-test, which is safe but ends the test. | none |
+| VB post-Launch auto-vent | Starts only on GS heartbeat loss (5 s) or a broken continuity wire. Vents 4 minutes after Launch (and at least 150 s after the trigger), or 5 s after a station FLIGHT_STATE Landed told after the trigger, whichever comes first, never before Launch + 60 s. Without a trigger nothing vents, so with the link and the wire intact the simulated InFlight/Landed has no effect. **Keep the GS link and the continuity wire intact**, or VB vents mid-test, which is safe but ends the test. | none |
 | VB/AB FLIGHT_STATE | They accept InFlight and Landed forward-only after Launch. The effects are the same as in flight: automatic and heartbeat aborts are already off after Launch, and Landed allows OTA reset. | none |
 | AB igniter | Fires at Launch + 5 s (T−5 s) for 10 s, exactly as in test fire. It does not depend on the FC. | none |
 | FC pyros | Section 5: the real outputs fire, with the flight's watchdog deployment records. | FC |

@@ -30,17 +30,20 @@ const BOARDS: &[Spec] = &[
     Spec {
         id: "board-vb-post-launch-vent",
         title: "Valve Board auto-vent after Launch (link or continuity lost)",
-        summary: "After an accepted, unaborted Launch the Valve Board holds Dump and Vent closed and never aborts on link loss. If its GS heartbeat is lost for 5 s or the launch continuity wire breaks, it counts down 150 s (from the last heartbeat, or from the break) and then, never before Launch + 60 s, closes PILOT and opens Vent and Dump exactly as its Abort safe state, without an Abort, and latches \"auto-vented\". It works with no link at all.",
+        summary: "After an accepted, unaborted Launch the Valve Board holds Dump and Vent closed and never aborts on link loss. If its GS heartbeat is lost for 5 s or the launch continuity wire breaks, a countdown starts (from the last heartbeat, or from the break). It vents 4 minutes after Launch (and at least 150 s after the countdown started), or 5 s after the station's FLIGHT_STATE Landed, whichever comes first, never before Launch + 60 s: it closes PILOT and opens Vent and Dump exactly as its Abort safe state, without an Abort, and latches \"auto-vented\". It works with no link at all.",
         details: &[
-            "The countdown runs while the link is lost OR continuity is broken. It cancels only when the GS heartbeat is back AND continuity is intact, or when an operator valve command is applied (the operator has control; with a trigger still present a new full 150 s countdown starts from that command). A trigger clearing while the other persists keeps the original deadline.",
-            "The burn guard: the vent is at max(start + 150 s, Launch + 60 s), so it can never fire during the pilot window or the burn.",
-            "A board reset keeps it: the launch latch and a vent marker (Launch elapsed time, vented) survive in TAMP backup registers. After a reset with no heartbeat the board holds closed and vents 150 s after boot; with the link present it holds closed. A reset after the vent does not close Vent or Dump again.",
+            "The countdown runs while the link is lost OR continuity is broken. It cancels only when the GS heartbeat is back AND continuity is intact, or when an operator valve command is applied (the operator has control; with a trigger still present the countdown starts again from that command, so its 150 s count from it). A trigger clearing while the other persists keeps the original deadline.",
+            "Landed is the station's FLIGHT_STATE Landed as the board applied it. It counts only when the board was told it after Launch and after the countdown started (its trigger or the last operator valve command); a Landed withdrawn before its 5 s are up cancels the early vent.",
+            "The countdown still needs link loss or a continuity break: with the link up and continuity intact (the vehicle on the stand) neither the 4-minute nor the Landed vent fires. In flight the umbilical continuity breaks at liftoff, so the countdown runs from then.",
+            "The burn guard: the vent is at max(min(max(Launch + 4 min, start + 150 s), Landed + 5 s), Launch + 60 s), so it can never fire during the pilot window or the burn, whatever Landed says; a Landed seen at t < 55 s after Launch is delayed by 55 - t s.",
+            "A board reset keeps it: the launch latch and a vent marker (Launch elapsed time, vented) survive in TAMP backup registers. After a reset with no heartbeat the board holds closed and vents at the later of 150 s after boot and 4 minutes after Launch (from the saved elapsed time), or 5 s after a Landed told after the reset; with the link present it holds closed. A reset after the vent does not close Vent or Dump again.",
             "Operator Stop/Abort and valve commands work as before. Abort semantics are unchanged: before Launch the heartbeat and continuity Aborts apply and there is no countdown.",
             "The board reports it as a warning on change and every 5 s; the station shows \"Link lost\" / \"Continuity broken: auto-vent in M:SS\" and \"Auto-vented\" (GET /api/gse/status auto_vent). Applies in every mode: test fire, flight and HITL run the same firmware.",
         ],
         modes: ALL,
         enforced_in: &[
             "ValveBoard26/Core/Src/vent_countdown.c:vent_countdown_step",
+            "ValveBoard26/Core/Src/post_launch_vent_rule.c:post_launch_vent_remaining_ms",
             "ValveBoard26/Core/Src/main_thread.c:service_vent_countdown",
             "ValveBoard26/Core/Src/safety_thread.c:safety_check_continuity",
             "backend/src/gse/auto_vent.rs:board_warning",
@@ -509,7 +512,7 @@ const IGT_RULES: &[Spec] = &[
     Spec {
         id: "igt-vb-auto-vent",
         title: "Keep the link and continuity wire during the test",
-        summary: "The Valve Board's post-Launch auto-vent does not depend on the FC flight state, so the simulated In flight/Landed has no effect on it. Losing the GS link for 5 s or breaking the continuity wire starts its countdown and vents mid-test: safe, but it ends the test.",
+        summary: "The Valve Board's post-Launch auto-vent runs only while the GS link is lost or the continuity wire is broken; with both intact the simulated In flight/Landed has no effect on it. Losing the GS link for 5 s or breaking the continuity wire starts its countdown and vents mid-test (4 minutes after Launch and at least 150 s after the trigger, or 5 s after a station Landed told after the trigger, never before Launch + 60 s): safe, but it ends the test.",
         details: &[],
         modes: IGT,
         enforced_in: &[
