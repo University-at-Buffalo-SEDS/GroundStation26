@@ -97,8 +97,10 @@ the page shows it and keeps its intent. Nothing more is sent either way
 while the call stays full. When anyone leaves (or is removed) the station
 wakes the waiting connections and admits one on the same socket with the
 usual `joined`: no polling and no second connection. At most
-`max_participants` connections wait, and at most four of one account (a
-phone, a watch, a browser and one spare); past that, and for clients without
+`max_participants` connections wait for a place, and at most four of one
+account (a phone, a watch, a browser and one spare). Connections waiting for
+their account's disable to end wait in a pool of their own (16), so they
+never take places from people waiting for a full call. Past that, and for clients without
 `wait` (watches, older pages), the refusal is unchanged:
 `{"type":"error","code":"full","message":"Voice channel is full (N participants)","participants":N,"max_participants":N}`.
 Waiting connections ping every ten seconds like joined ones.
@@ -123,7 +125,14 @@ disable belong to the account, kick to the session. Mutes, deafens and
 disables (with the disable's absolute end) are kept in the station's auth
 database (`voice_moderation`) and survive a station restart; a disable
 that ended while the station was down is pruned when it starts and does not
-come back. Kick fences are kept in memory only. Administrators are not
+come back. The Pi has no real-time clock, so a stored disable is judged
+against the station's corrected time (`absolute_time`: GPS, NTP, or held
+after either) once it is synced. Until then a restored disable stays in
+force (at most the longest disable, 24 h); its `moderation_list` entry
+carries `"clock_synced": false`, `ends_at_ms` and a `note` ("ends at
+2026-12-27 14:05 UTC (clock not yet synced)") for administrators, who can
+lift it. When the clock syncs, an ended one is lifted and a running one
+keeps its remaining time. Kick fences are kept in memory only. Administrators are not
 moderated: an administrator cannot kick, mute, deafen or disable another
 administrator (403 "Administrators cannot be moderated") or their own
 account (400), and the page shows no controls on administrators' rows
@@ -148,7 +157,12 @@ rejoining, so for the same hour every join from a watch linked to the
 kicked session (the station groups a phone session with its watches) is
 refused with `kicked`, flag or not, even if the watch missed the notice.
 Only a join by hand from the phone or browser of that session ends the
-fence for its watches too. Watches do not retry `kicked` or `disabled`
+fence for its watches too. A client may name its device in `auth`
+(`"device"`: 1–64 letters, digits, `-` or `_`; the app sends one id per run,
+a browser page one per page): a kick then also fences that account on that
+device, so a renewed session (a new token, so a new device group) cannot
+rejoin automatically past it, while the account's other devices are not
+held off. Watches do not retry `kicked` or `disabled`
 refusals (no "full" in the text); they still retry a full call.
 
 Every action is written to the station's messages and the log, like a
@@ -369,8 +383,9 @@ with the same shared account, are unaffected. Code: `backend/src/voice/pairing.r
    `{"type":"auth","token":"SESSION_TOKEN"}` (optionally `"codec":"opus"`;
    the default is `"pcm16"`). Tokens are sent inside the connection,
    not in URL query parameters. Invalid, expired, and anonymous sessions are rejected.
-   Optional: `"rejoin": true` for an automatic rejoin and `"wait": true` to wait
-   for a place (see "Rejoining" and "Full call").
+   Optional: `"rejoin": true` for an automatic rejoin, `"wait": true` to wait
+   for a place (see "Rejoining" and "Full call") and `"device":"<id>"`, the
+   client's device id for the kick fence (see "Kick against rejoin").
 2. Receive `{"type":"joined","id":N,"sample_rate":16000,"codec":"pcm16","frame_samples":320,"device":"web","max_participants":32,"max_talkers":4,"can_moderate":false}`
    (or `waiting` first) and `roster` updates (`peers[]`: `id`, `name`, `transmitting` = on air, `waiting`, `device` = `web|watch`,
    `admin_muted`, `deafened`, `admin` = an administrator, not moderated). Your own moderation state arrives as

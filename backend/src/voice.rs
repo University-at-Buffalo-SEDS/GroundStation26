@@ -235,6 +235,9 @@ struct Peer {
     group: String,
     /// Joined with a watch token.
     watch: bool,
+    /// The kick fence for this account on the client's device, when it
+    /// named one (`moderation::device_fence`).
+    device_fence: Option<String>,
     /// Watch floor claim (see `pairing`); `None` when yielded or not a watch.
     active_since: Option<u64>,
     /// Paused because a watch of the same group holds the floor.
@@ -289,8 +292,13 @@ struct VoiceState {
     /// Woken when a place frees or a disable is lifted: connections waiting
     /// for a place (`"wait": true`) try again. No polling.
     lobby: tokio::sync::Notify,
-    /// Connections waiting in the lobby (at most `max_participants`).
+    /// Connections waiting in the lobby for a place in a full call (at most
+    /// `max_participants`).
     lobby_count: AtomicUsize,
+    /// Connections waiting for their account's disable to end: a pool of
+    /// their own (`DISABLED_LOBBY`), so they never take places from people
+    /// waiting for a full call.
+    disabled_lobby_count: AtomicUsize,
     /// Stored moderation loaded (once it succeeds, before anything is
     /// admitted; a failed load is tried again on the next request).
     loaded: tokio::sync::OnceCell<()>,
@@ -321,6 +329,7 @@ impl VoiceState {
             moderation: std::sync::Mutex::new(moderation::Moderation::default()),
             lobby: tokio::sync::Notify::new(),
             lobby_count: AtomicUsize::new(0),
+            disabled_lobby_count: AtomicUsize::new(0),
             loaded: tokio::sync::OnceCell::new(),
             accounts: std::sync::Mutex::new(moderation::Accounts::default()),
             guard: moderation::Guard::default(),
@@ -343,17 +352,28 @@ impl VoiceState {
 /// Connections one account may keep waiting in the lobby at once (a phone,
 /// a watch, a browser and one spare).
 const LOBBY_PER_ACCOUNT: usize = 4;
+/// Connections that may wait for their account's disable to end, overall.
+const DISABLED_LOBBY: usize = 16;
 
-/// Holds a lobby place, counted overall and for its account; released
-/// however the connection ends.
+/// Holds a lobby place, counted in its pool (a full call or a disable) and
+/// for its account; released however the connection ends.
 struct LobbySeat<'a> {
     state: &'a VoiceState,
     account: String,
+    disabled: bool,
 }
 impl<'a> LobbySeat<'a> {
-    /// A place for `account`, or `None` when the lobby or the account's
-    /// share of it is full.
-    fn take(state: &'a VoiceState, account: &str) -> Option<Self> {
+    fn pool(state: &VoiceState, disabled: bool) -> (&AtomicUsize, usize) {
+        if disabled {
+            (&state.disabled_lobby_count, DISABLED_LOBBY)
+        } else {
+            (&state.lobby_count, state.limits.max_participants)
+        }
+    }
+    /// A place for `account` in the full-call pool or, for a disabled
+    /// account, the disabled pool; `None` when that pool or the account's
+    /// share of the lobby is full.
+    fn take(state: &'a VoiceState, account: &str, disabled: bool) -> Option<Self> {
         let key = moderation::key(account);
         let mut per = state
             .lobby_accounts
@@ -362,20 +382,24 @@ impl<'a> LobbySeat<'a> {
         if per.get(&key).copied().unwrap_or(0) >= LOBBY_PER_ACCOUNT {
             return None;
         }
-        if state.lobby_count.fetch_add(1, Ordering::Relaxed) >= state.limits.max_participants {
-            state.lobby_count.fetch_sub(1, Ordering::Relaxed);
+        let (count, cap) = Self::pool(state, disabled);
+        if count.fetch_add(1, Ordering::Relaxed) >= cap {
+            count.fetch_sub(1, Ordering::Relaxed);
             return None;
         }
         *per.entry(key.clone()).or_insert(0) += 1;
         Some(Self {
             state,
             account: key,
+            disabled,
         })
     }
 }
 impl Drop for LobbySeat<'_> {
     fn drop(&mut self) {
-        self.state.lobby_count.fetch_sub(1, Ordering::Relaxed);
+        Self::pool(self.state, self.disabled)
+            .0
+            .fetch_sub(1, Ordering::Relaxed);
         let mut per = self
             .state
             .lobby_accounts
@@ -668,6 +692,11 @@ enum Control {
         /// disabled, instead of being refused; joined when it frees.
         #[serde(default)]
         wait: bool,
+        /// The client's own device id (the app's, kept for its run, or the
+        /// page's): a kick fences this account on this device, so a renewed
+        /// session (a new token) cannot rejoin past it (`moderation`).
+        #[serde(default)]
+        device: Option<String>,
     },
     Transmitting {
         enabled: bool,
@@ -724,7 +753,7 @@ async fn authorized(state: &VoiceState, token: &str) -> Option<crate::auth::Auth
 
 async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
     // Authenticate in the first frame: login tokens never appear in URLs or proxy logs.
-    let (token, codec, rejoin, wait) =
+    let (token, codec, rejoin, wait, device) =
         match tokio::time::timeout(Duration::from_secs(5), socket.recv()).await {
             Ok(Some(Ok(Message::Text(raw)))) => match serde_json::from_str::<Control>(&raw) {
                 Ok(Control::Auth {
@@ -732,7 +761,8 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     codec,
                     rejoin,
                     wait,
-                }) if !token.is_empty() => (token, codec, rejoin, wait),
+                    device,
+                }) if !token.is_empty() => (token, codec, rejoin, wait, device),
                 _ => {
                     reject(&mut socket, "Sign in before joining voice").await;
                     return;
@@ -768,6 +798,10 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         .username
         .clone()
         .unwrap_or_else(|| "Participant".into());
+    // The kick fence for this account on this device (`moderation`).
+    let device_fence = device
+        .filter(|d| moderation::valid_device(d))
+        .map(|d| moderation::device_fence(&account, &d));
     // Resolved per account, so the watch of an administrator counts too.
     let mut account_admin = principal.is_admin();
     let mut decoder = match codec {
@@ -828,7 +862,13 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     serde_json::json!({"type":"waiting","reason":"disabled","remaining_ms":moderation::millis(left),"message":moderation::disabled_text(left)}),
                     moderation.disabled_until(&account),
                 ))
-            } else if (rejoin || watch) && !exempt && moderation.fenced(&group, now) {
+            } else if (rejoin || watch)
+                && !exempt
+                && (moderation.fenced(&group, now)
+                    || device_fence
+                        .as_deref()
+                        .is_some_and(|fence| moderation.fenced(fence, now)))
+            {
                 // A kick wins over an automatic rejoin that raced it, even
                 // one that asks to wait. A watch is held off whatever it
                 // sends: it may have missed the notice and has no way to say
@@ -847,6 +887,9 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 if !rejoin && !watch {
                     // A join by hand after a kick is allowed.
                     moderation.unfence(&group);
+                    if let Some(fence) = &device_fence {
+                        moderation.unfence(fence);
+                    }
                 }
                 let flags = if exempt {
                     moderation::Flags::default()
@@ -877,6 +920,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                     radio_enabled: false,
                     codec,
                     group: group.clone(),
+                    device_fence: device_fence.clone(),
                     watch,
                     // A watch takes its group's floor when it joins.
                     active_since: watch.then(|| state.claims.fetch_add(1, Ordering::Relaxed)),
@@ -900,8 +944,14 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(text(refused))).await;
             return;
         }
+        // Waiting for a disable to end takes a place in its own pool; the
+        // seat moves when the reason changes.
+        let disabled = waiting["reason"] == "disabled";
+        if seat.as_ref().is_some_and(|s| s.disabled != disabled) {
+            seat = None;
+        }
         if seat.is_none() {
-            match LobbySeat::take(&state, &account) {
+            match LobbySeat::take(&state, &account, disabled) {
                 Some(taken) => seat = Some(taken),
                 None => {
                     let _ =

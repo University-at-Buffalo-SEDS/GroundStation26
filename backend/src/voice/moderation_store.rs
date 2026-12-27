@@ -20,6 +20,15 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The station's corrected UTC in ms once its clock is synced (GPS, NTP,
+/// or held after either); `None` before: the Pi has no real-time clock, so
+/// the host clock at boot cannot judge a stored disable's end.
+pub(crate) fn station_utc_ms() -> Option<i64> {
+    let status = crate::telemetry_task::absolute_time_status();
+    (status.source != crate::absolute_time::AbsoluteSource::Unsynced)
+        .then(|| now_ms().saturating_add(status.correction_us / 1000))
+}
+
 async fn ensure(db: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS voice_moderation (
@@ -58,7 +67,11 @@ pub(crate) async fn load(state: &VoiceState) -> Result<(), sqlx::Error> {
 
 async fn try_load(state: &VoiceState) -> Result<(), sqlx::Error> {
     let db = &state.app.auth_db;
-    let wall = now_ms();
+    let wall = state
+        .moderation
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .wall();
     let present: (i64,) = sqlx::query_as(
         "SELECT count(*) FROM sqlite_master WHERE type IN ('table','view') AND name='voice_moderation'",
     )
@@ -97,8 +110,11 @@ async fn try_load(state: &VoiceState) -> Result<(), sqlx::Error> {
             );
         }
     }
-    if let Err(error) = prune(state, wall).await {
-        log::warn!("voice moderation: stored rows not tidied (they stay ignored): {error}");
+    // Ended disables are judged (and tidied) only with a synced clock.
+    if let Some(wall) = wall {
+        if let Err(error) = prune(state, wall).await {
+            log::warn!("voice moderation: stored rows not tidied (they stay ignored): {error}");
+        }
     }
     Ok(())
 }

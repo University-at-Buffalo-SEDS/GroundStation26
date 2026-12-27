@@ -102,6 +102,8 @@ async fn serve(
         Arc::new(VoiceHub::default()),
         limits,
     ));
+    // The station's clock synced (the test host's).
+    state.moderation.lock().unwrap().clock = moderation::Clock::Host;
     let router = router(state.clone()).with_state(app.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -636,6 +638,132 @@ async fn a_disable_that_ends_while_the_station_is_down_does_not_come_back() {
 }
 
 #[tokio::test]
+async fn without_a_synced_clock_a_stored_disable_holds_until_the_clock_can_judge_it() {
+    let mut m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    for user in ["bot1", "bot2"] {
+        assert_eq!(
+            moderate(
+                &m,
+                0,
+                serde_json::json!({"action":"disable","user":user,"minutes":5})
+            )
+            .await,
+            reqwest::StatusCode::OK
+        );
+    }
+    // By real time both ended while the station was down.
+    sqlx::query("UPDATE voice_moderation SET disabled_until_ms=?")
+        .bind(moderation_store::now_ms() - 1_000)
+        .execute(&m.app.auth_db)
+        .await
+        .unwrap();
+    // The Pi boots with no real-time clock: not synced yet.
+    m.restart().await;
+    m.state.moderation.lock().unwrap().clock = moderation::Clock::Unsynced;
+    let (_, refused) = auth(&m, "bot1-token", serde_json::json!({})).await;
+    assert_eq!(refused["code"], "disabled", "{refused}");
+    // Administrators see why, and the stored end.
+    let (mut admin, _) = joined(&m, 0).await;
+    let list = first_of(&mut admin, &["moderation_list"]).await;
+    let entry = list["disabled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["user"] == "bot1")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["clock_synced"], false);
+    assert!(
+        entry["note"]
+            .as_str()
+            .unwrap()
+            .ends_with("(clock not yet synced)")
+    );
+    // An administrator can lift one meanwhile.
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"enable","user":"bot2"})).await,
+        reqwest::StatusCode::OK
+    );
+    let (_c, carl) = auth(&m, "bot2-token", serde_json::json!({})).await;
+    assert_eq!(carl["type"], "joined", "{carl}");
+    // The clock syncs: the ended disable is judged and gone.
+    m.state.moderation.lock().unwrap().clock = moderation::Clock::Host;
+    let (_b, bob) = auth(&m, "bot1-token", serde_json::json!({})).await;
+    assert_eq!(bob["type"], "joined", "{bob}");
+}
+
+#[tokio::test]
+async fn a_renewed_session_on_the_kicked_device_cannot_rejoin_past_the_kick() {
+    let m = moderated(3, 32).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (_b, joined_bob) = auth(&m, "bot1-token", serde_json::json!({"device":"phone-1"})).await;
+    let bob_id = joined_bob["id"].as_u64().unwrap();
+    assert_eq!(
+        moderate(&m, 0, serde_json::json!({"action":"kick","peer":bob_id})).await,
+        reqwest::StatusCode::OK
+    );
+    // The same device with a renewed session (another token): still kicked.
+    let (_, renewed) = auth(
+        &m,
+        "bot1-second",
+        serde_json::json!({"device":"phone-1","rejoin":true}),
+    )
+    .await;
+    assert_eq!(renewed["code"], "kicked", "{renewed}");
+    // Another device of the account is not held off.
+    let (_l, laptop) = auth(
+        &m,
+        "bot1-second",
+        serde_json::json!({"device":"laptop-1","rejoin":true}),
+    )
+    .await;
+    assert_eq!(laptop["type"], "joined", "{laptop}");
+    // A join by hand on the kicked device lifts it.
+    let (_h, by_hand) = auth(&m, "bot1-second", serde_json::json!({"device":"phone-1"})).await;
+    assert_eq!(by_hand["type"], "joined", "{by_hand}");
+}
+
+#[tokio::test]
+async fn disabled_accounts_waiting_never_take_places_from_full_call_waiters() {
+    // A call of two, full; the lobby for it holds two.
+    let m = moderated(7, 2).await;
+    let (_admin, _) = joined(&m, 0).await;
+    let (_full, _) = joined(&m, 6).await;
+    let mut held = Vec::new();
+    for user in ["bot1", "bot2", "bot3"] {
+        assert_eq!(
+            moderate(
+                &m,
+                0,
+                serde_json::json!({"action":"disable","user":user,"minutes":5})
+            )
+            .await,
+            reqwest::StatusCode::OK
+        );
+        let (ws, reply) = auth(
+            &m,
+            &format!("{user}-token"),
+            serde_json::json!({"wait":true}),
+        )
+        .await;
+        assert_eq!(reply["reason"], "disabled", "{reply}");
+        held.push(ws);
+    }
+    // Both full-call places are still there.
+    for user in ["bot4", "bot5"] {
+        let (ws, reply) = auth(
+            &m,
+            &format!("{user}-token"),
+            serde_json::json!({"wait":true}),
+        )
+        .await;
+        assert_eq!(reply["reason"], "full", "{reply}");
+        held.push(ws);
+    }
+}
+
+#[tokio::test]
 async fn an_account_named_in_any_case_is_the_same_account_and_an_unknown_one_is_refused() {
     let m = moderated(3, 32).await;
     let (_admin, _) = joined(&m, 0).await;
@@ -715,6 +843,7 @@ async fn an_administrators_watch_is_an_administrator_and_moderation_fails_closed
                 radio_enabled: false,
                 codec: Codec::Opus,
                 group: "carl-group".into(),
+                device_fence: None,
                 watch: false,
                 active_since: None,
                 held: false,
@@ -912,7 +1041,9 @@ async fn a_failed_first_load_is_tried_again() {
 async fn a_flood_of_refused_requests_never_fills_the_database_queue_or_delays_launch() {
     let m = moderated(3, 32).await;
     let client = reqwest::Client::new();
-    let floods = (0..200).map(|_| {
+    // 64 at once: past the budget of 10, within a listen backlog of 128
+    // (macOS resets connections past it).
+    let floods = (0..64).map(|_| {
         client
             .post(format!("http://{}/api/voice/moderation", m.address))
             .bearer_auth("bot1-token")
@@ -950,7 +1081,8 @@ async fn a_flood_of_refused_requests_never_fills_the_database_queue_or_delays_la
         .filter(|s| **s == reqwest::StatusCode::TOO_MANY_REQUESTS)
         .count();
     assert!(refused <= 11, "{refused} refused past the burst");
-    assert_eq!(refused + limited, 200);
+    assert_eq!(refused + limited, 64);
+    assert!(limited >= 50, "{limited} rate limited");
     // At most the one collapsed row reached the queue: it never got past
     // half full, and Launch's recorder command goes in at once.
     let max = m.app.db_queue_tx.max_capacity();

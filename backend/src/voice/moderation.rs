@@ -42,6 +42,25 @@ struct Account {
     deafened: bool,
     disabled_until: Option<Instant>,
     disabled_by: String,
+    /// A restored disable's stored end (wall-clock ms) while the station's
+    /// clock is not synced yet: kept in force (at most the longest disable)
+    /// and judged once the clock is synced (`Moderation::resolve_clock`).
+    pending_end_ms: Option<i64>,
+}
+
+/// Where the station's wall-clock time comes from (`Moderation::wall`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Clock {
+    /// The station's corrected UTC once synced (GPS, NTP, or held after
+    /// either); `None` before: the Pi has no real-time clock.
+    #[default]
+    Station,
+    /// The host clock, as if synced (tests).
+    #[cfg(test)]
+    Host,
+    /// Never synced (tests).
+    #[cfg(test)]
+    Unsynced,
 }
 
 /// The key an account is kept under: usernames compare without case, as
@@ -57,6 +76,7 @@ pub(crate) struct Moderation {
     accounts: HashMap<String, Account>,
     /// Device groups whose automatic rejoin is refused after a kick.
     fences: VecDeque<(String, Instant)>,
+    pub(crate) clock: Clock,
 }
 
 /// One account's state as stored (`moderation_store`): the disable's end is
@@ -87,8 +107,51 @@ impl Moderation {
             })
             .unwrap_or_default()
     }
+    /// Station UTC in ms, `None` while the station's clock is not synced.
+    pub(crate) fn wall(&self) -> Option<i64> {
+        match self.clock {
+            Clock::Station => super::moderation_store::station_utc_ms(),
+            #[cfg(test)]
+            Clock::Host => Some(super::moderation_store::now_ms()),
+            #[cfg(test)]
+            Clock::Unsynced => None,
+        }
+    }
+    /// Judges restored disables kept while the clock was not synced, once
+    /// it is: one that has ended is lifted, the rest keep their remaining
+    /// time (at most the longest disable).
+    fn resolve_clock(&mut self, now: Instant) {
+        if !self.accounts.values().any(|a| a.pending_end_ms.is_some()) {
+            return;
+        }
+        let Some(wall) = self.wall() else {
+            return;
+        };
+        let longest = DISABLE_MINUTES.1 * 60_000;
+        let mut ended = Vec::new();
+        for (user, account) in &mut self.accounts {
+            let Some(end) = account.pending_end_ms.take() else {
+                continue;
+            };
+            if account.disabled_until.is_none() {
+                continue;
+            }
+            if end > wall {
+                let left = u64::try_from(end - wall).unwrap_or(0).min(longest);
+                account.disabled_until = Some(now + Duration::from_millis(left));
+            } else {
+                account.disabled_until = None;
+                account.disabled_by.clear();
+                ended.push(user.clone());
+            }
+        }
+        for user in ended {
+            self.forget_if_clear(&user);
+        }
+    }
     /// Remaining disable for `user` at `now`; an expired one is cleared.
     pub(crate) fn disabled_for(&mut self, user: &str, now: Instant) -> Option<Duration> {
+        self.resolve_clock(now);
         let user = &key(user);
         let account = self.accounts.get_mut(user)?;
         let until = account.disabled_until?;
@@ -124,6 +187,7 @@ impl Moderation {
     pub(crate) fn disable(&mut self, user: &str, until: Instant, by: &str) {
         let account = self.entry(user);
         account.disabled_until = Some(until);
+        account.pending_end_ms = None;
         account.disabled_by = by.to_owned();
     }
     /// Lifts a disable; `false` when there was none.
@@ -131,7 +195,10 @@ impl Moderation {
         let lifted = self
             .accounts
             .get_mut(&key(user))
-            .and_then(|a| a.disabled_until.take())
+            .and_then(|a| {
+                a.pending_end_ms = None;
+                a.disabled_until.take()
+            })
             .is_some();
         self.forget_if_clear(user);
         lifted
@@ -150,8 +217,11 @@ impl Moderation {
     /// disable's end as wall-clock ms (`wall` is the wall clock at `now`).
     pub(crate) fn stored(&self, user: &str, wall: i64, now: Instant) -> Option<Stored> {
         let a = self.accounts.get(&key(user))?;
+        // A restored end not judged yet is kept as it was stored.
         let until = a.disabled_until.filter(|until| *until > now).map(|until| {
-            wall.saturating_add(i64::try_from(millis(until - now)).unwrap_or(i64::MAX))
+            a.pending_end_ms.unwrap_or_else(|| {
+                wall.saturating_add(i64::try_from(millis(until - now)).unwrap_or(i64::MAX))
+            })
         });
         (a.muted || a.deafened || until.is_some()).then(|| Stored {
             name: a.name.clone(),
@@ -167,20 +237,24 @@ impl Moderation {
     }
     /// Restores a stored account at start-up; a disable that has ended by
     /// `wall` is dropped, and one that seems to last longer than the longest
-    /// disable (a clock behind at boot) is cut to that. An account already
-    /// changed in this run keeps its current state.
-    pub(crate) fn restore(&mut self, user: &str, stored: Stored, wall: i64, now: Instant) {
+    /// disable (a clock behind at boot) is cut to that. With no synced clock
+    /// yet (`wall` `None`) a stored disable stays in force until the clock
+    /// is synced and judges it (at most the longest disable). An account
+    /// already changed in this run keeps its current state.
+    pub(crate) fn restore(&mut self, user: &str, stored: Stored, wall: Option<i64>, now: Instant) {
         if self.accounts.contains_key(&key(user)) {
             return;
         }
         let longest = DISABLE_MINUTES.1 * 60_000;
-        let disabled_until = stored
-            .disabled_until_ms
-            .filter(|until| *until > wall)
-            .map(|until| {
+        let (disabled_until, pending_end_ms) = match (stored.disabled_until_ms, wall) {
+            (None, _) => (None, None),
+            (Some(until), Some(wall)) if until > wall => {
                 let left = u64::try_from(until - wall).unwrap_or(0).min(longest);
-                now + Duration::from_millis(left)
-            });
+                (Some(now + Duration::from_millis(left)), None)
+            }
+            (Some(_), Some(_)) => (None, None),
+            (Some(until), None) => (Some(now + Duration::from_millis(longest)), Some(until)),
+        };
         let name = if stored.name.is_empty() {
             user.to_owned()
         } else {
@@ -193,6 +267,7 @@ impl Moderation {
                 muted: stored.muted,
                 deafened: stored.deafened,
                 disabled_until,
+                pending_end_ms,
                 disabled_by: if disabled_until.is_some() {
                     stored.disabled_by
                 } else {
@@ -202,7 +277,8 @@ impl Moderation {
         );
         self.forget_if_clear(user);
     }
-    /// After a kick, refuse this device group's automatic rejoin.
+    /// After a kick, refuse this device group's (or account-on-device
+    /// fence's, `device_fence`) automatic rejoin.
     pub(crate) fn fence(&mut self, group: &str, now: Instant) {
         self.fences.retain(|(g, _)| g != group);
         self.fences.push_back((group.to_owned(), now));
@@ -225,12 +301,21 @@ impl Moderation {
         let mut out = Vec::new();
         for user in users {
             if let Some(left) = self.disabled_for(&user, now) {
-                let (name, by) = self
+                let (name, by, pending) = self
                     .accounts
                     .get(&user)
-                    .map(|a| (a.name.clone(), a.disabled_by.clone()))
+                    .map(|a| (a.name.clone(), a.disabled_by.clone(), a.pending_end_ms))
                     .unwrap_or_default();
-                out.push(serde_json::json!({"user":name,"remaining_ms":millis(left),"by":by}));
+                let mut entry =
+                    serde_json::json!({"user":name,"remaining_ms":millis(left),"by":by});
+                if let Some(end) = pending {
+                    // Kept until the station's clock can judge it.
+                    entry["clock_synced"] = false.into();
+                    entry["ends_at_ms"] = end.into();
+                    entry["note"] =
+                        format!("ends at {} (clock not yet synced)", utc_text(end)).into();
+                }
+                out.push(entry);
             }
         }
         out.sort_by(|a, b| a["user"].as_str().cmp(&b["user"].as_str()));
@@ -401,6 +486,29 @@ pub(crate) async fn post(
             refuse(status, &message)
         }
     }
+}
+
+/// A client's device id: 1 to 64 letters, digits, `-` or `_`.
+pub(crate) fn valid_device(device: &str) -> bool {
+    (1..=64).contains(&device.len())
+        && device
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The kick fence of `account` on the client's `device`: it outlives a
+/// renewed session (a new token, so a new device group).
+pub(crate) fn device_fence(account: &str, device: &str) -> String {
+    format!("device:{}|{device}", key(account))
+}
+
+/// `ms` (Unix) as "2026-12-27 14:05 UTC".
+fn utc_text(ms: i64) -> String {
+    let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute] UTC");
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()
+        .and_then(|t| t.format(format).ok())
+        .unwrap_or_else(|| format!("{ms} ms"))
 }
 
 /// What `apply` did.
@@ -607,6 +715,9 @@ pub(crate) async fn apply(
                 .map(|(id, _)| *id)
                 .collect();
             for id in ids {
+                if let Some(fence) = peers.get(&id).and_then(|p| p.device_fence.clone()) {
+                    moderation.fence(&fence, now);
+                }
                 remove(&mut peers, id, kicked_refusal());
             }
             moderation.fence(&group, now);
@@ -681,7 +792,10 @@ pub(crate) async fn persist(state: &VoiceState, user: &str) -> bool {
     let _order = state.persist.lock().await;
     let stored = {
         let moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
-        moderation.stored(user, super::moderation_store::now_ms(), Instant::now())
+        let wall = moderation
+            .wall()
+            .unwrap_or_else(super::moderation_store::now_ms);
+        moderation.stored(user, wall, Instant::now())
     };
     super::moderation_store::save(state, user, stored).await
 }
@@ -723,7 +837,7 @@ pub(crate) struct Guard {
 struct AuditRows {
     queue: std::sync::Mutex<VecDeque<String>>,
     wake: tokio::sync::Notify,
-    started: std::sync::Once,
+    started: std::sync::OnceLock<()>,
 }
 
 impl Guard {
@@ -782,7 +896,7 @@ impl Guard {
         }
         let rows = self.rows.clone();
         let app = app.clone();
-        self.rows.started.call_once(move || {
+        self.rows.started.get_or_init(move || {
             tokio::spawn(write_rows(app, rows));
         });
         self.rows.wake.notify_one();
@@ -835,6 +949,78 @@ fn refused(state: &VoiceState, caller: &str, summary: String) {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    /// Without a synced clock (the Pi has no RTC) a restored disable stays
+    /// in force, shown to administrators with its stored end, and is judged
+    /// once the clock is synced: an ended one is lifted, a running one keeps
+    /// its time. An administrator can lift it meanwhile.
+    #[test]
+    fn a_restored_disable_waits_for_the_synced_clock_to_be_judged() {
+        let now = Instant::now();
+        let end = 1_000_000_000_000;
+        let stored = |by: &str| Stored {
+            name: by.into(),
+            disabled_until_ms: Some(end),
+            disabled_by: "ada".into(),
+            ..Default::default()
+        };
+        let mut m = Moderation {
+            clock: Clock::Unsynced,
+            ..Default::default()
+        };
+        m.restore("bob", stored("bob"), None, now);
+        m.restore("carl", stored("carl"), None, now);
+        m.restore("dan", stored("dan"), None, now);
+        assert_eq!(
+            m.disabled_for("bob", now),
+            Some(Duration::from_secs(DISABLE_MINUTES.1 * 60))
+        );
+        let list = m.disabled_list(now);
+        assert_eq!(list[0]["clock_synced"], false);
+        assert_eq!(list[0]["ends_at_ms"], end);
+        assert_eq!(
+            list[0]["note"],
+            "ends at 2001-09-09 01:46 UTC (clock not yet synced)"
+        );
+        // Stored again as it was, not from the unsynced clock.
+        assert_eq!(
+            m.stored("bob", 5, now).unwrap().disabled_until_ms,
+            Some(end)
+        );
+        assert!(m.enable("dan"), "an administrator can lift it");
+        assert_eq!(m.disabled_for("dan", now), None);
+        // Synced: the host clock is far past `end` (bob, carl ended).
+        m.clock = Clock::Host;
+        assert_eq!(m.disabled_for("bob", now), None);
+        assert!(m.disabled_list(now).is_empty());
+        assert_eq!(m.stored("carl", 5, now), None);
+    }
+
+    #[test]
+    fn a_pending_disable_still_running_when_the_clock_syncs_keeps_its_time() {
+        let now = Instant::now();
+        let mut m = Moderation {
+            clock: Clock::Unsynced,
+            ..Default::default()
+        };
+        let end = super::super::moderation_store::now_ms() + 600_000;
+        m.restore(
+            "bob",
+            Stored {
+                disabled_until_ms: Some(end),
+                ..Default::default()
+            },
+            None,
+            now,
+        );
+        m.clock = Clock::Host;
+        let left = m.disabled_for("bob", now).unwrap();
+        assert!(
+            left <= Duration::from_secs(600) && left > Duration::from_secs(590),
+            "{left:?}"
+        );
+        assert!(m.disabled_list(now)[0].get("note").is_none());
+    }
 
     #[test]
     fn each_caller_gets_a_burst_of_ten_then_one_request_a_second() {
@@ -893,7 +1079,7 @@ mod unit {
                 disabled_by: "ada".into(),
                 ..Default::default()
             },
-            wall,
+            Some(wall),
             now,
         );
         let left = m.disabled_for("bob", now).unwrap();
@@ -915,12 +1101,12 @@ mod unit {
         // Back after 4 minutes: 6 left.
         let mut after = Moderation::default();
         let later = Instant::now();
-        after.restore("bob", stored.clone(), wall + 240_000, later);
+        after.restore("bob", stored.clone(), Some(wall + 240_000), later);
         let left = after.disabled_for("bob", later).unwrap();
         assert_eq!(left, Duration::from_secs(360));
         // Back after 11 minutes: the disable ended while down; the mute stays.
         let mut late = Moderation::default();
-        late.restore("bob", stored, wall + 660_000, later);
+        late.restore("bob", stored, Some(wall + 660_000), later);
         assert_eq!(late.disabled_for("bob", later), None);
         assert!(late.flags("bob").muted);
         assert!(late.disabled_list(later).is_empty());
