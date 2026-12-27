@@ -692,7 +692,37 @@ async fn an_administrators_watch_is_an_administrator_and_moderation_fails_closed
     assert!(!closes_within(&mut wrist, Duration::from_millis(300)).await);
     // The accounts file cannot be read: no moderation at all, not even of
     // a non-administrator (fail closed).
-    let (_c, carl_id) = joined(&m, 2).await;
+    // A participant held in the call map directly: a connected one would
+    // be dropped by its own 1 s re-authorization once the file is broken,
+    // racing this check.
+    let carl_id = 9_999;
+    {
+        let (tx, _) = tokio::sync::mpsc::channel(1);
+        let (ctl, _) = tokio::sync::mpsc::channel(1);
+        m.state.peers.lock().await.insert(
+            carl_id,
+            Peer {
+                name: "bot2".into(),
+                account: "bot2".into(),
+                server_muted: false,
+                deafened: false,
+                wants_since: None,
+                on_air_since: None,
+                priority: false,
+                account_admin: false,
+                last_voiced: std::time::Instant::now(),
+                floor_sent: FloorState::Idle,
+                radio_enabled: false,
+                codec: Codec::Opus,
+                group: "carl-group".into(),
+                watch: false,
+                active_since: None,
+                held: false,
+                tx,
+                ctl,
+            },
+        );
+    }
     std::fs::write(m.app.auth.path(), "{not json").unwrap();
     for request in [
         moderation::Request {
