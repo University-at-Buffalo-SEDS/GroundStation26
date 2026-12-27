@@ -202,11 +202,12 @@ async fn an_old_pre_launch_or_stale_report_seeds_nothing() {
 }
 
 /// The wall clock cannot judge (restarted since, uptime unknown, clock unset
-/// or behind the recording, as fake-hwclock leaves a Pi): a cleanly closed
-/// segment seeds nothing however recent it looks; one left unfinished by a
-/// crash or power loss seeds.
+/// or behind the recording, as fake-hwclock leaves a Pi): a recording that
+/// ends with the FC post-launch seeds whether a crash left it unfinished or a
+/// clean stop or reboot mid-flight closed it (Rylan 2026-12-26). One that ends
+/// with the FC pre-launch seeds nothing either way.
 #[tokio::test]
-async fn an_unjudgeable_clock_seeds_only_from_an_unfinished_segment() {
+async fn an_unjudgeable_clock_seeds_after_a_crash_or_a_clean_stop() {
     crate::mode_suite!(Normal, TestFire, Testing);
     let now = NOW_MS as i64;
     let clocks = [
@@ -228,31 +229,43 @@ async fn an_unjudgeable_clock_seeds_only_from_an_unfinished_segment() {
         },
     ];
     for clock in clocks {
-        for unfinished in [false, true] {
+        for (unfinished, last) in [
+            (false, FlightState::InFlight),
+            (true, FlightState::InFlight),
+            (false, FlightState::Idle),
+            (true, FlightState::Idle),
+        ] {
             let (state, _router, _seen, path) = fixture().await;
             state.set_preexisting_flight_state_for_test(FlightState::Idle);
             let root = temp("clock");
             segment(
                 &root,
                 now - 40 * MIN,
-                &[(now - 2 * MIN, FlightState::InFlight as u8)],
+                &[
+                    (now - 9 * MIN, FlightState::InFlight as u8),
+                    (now - 2 * MIN, last as u8),
+                ],
                 &[now - 2 * MIN + 1_000],
                 unfinished,
             )
             .await;
             let seeded = seed(&state, &root, clock.clone()).await;
-            if unfinished {
+            if last == FlightState::InFlight {
                 assert_eq!(
                     seeded,
                     Seed::Seeded {
                         phase: FlightState::InFlight,
                         age_ms: None
                     },
-                    "{clock:?}"
+                    "{clock:?} unfinished {unfinished}"
                 );
                 assert!(held(&state), "{clock:?}");
             } else {
-                assert_eq!(seeded, Seed::CleanStop, "{clock:?}");
+                assert_eq!(
+                    seeded,
+                    Seed::NotPostLaunch,
+                    "{clock:?} unfinished {unfinished}"
+                );
                 assert!(free(&state), "{clock:?}");
             }
             let _ = std::fs::remove_dir_all(root);
@@ -490,8 +503,8 @@ async fn an_fc_row_within_the_live_hold_of_the_end_seeds() {
 
 /// A start in the row's boot (a service restart) judges the age by time
 /// since boot, whatever the wall clock does (unset, or stepped by NTP or
-/// GPS); a start in another boot cannot judge it, and a clean stop then
-/// seeds nothing.
+/// GPS), and refuses after 30 min; a start in another boot cannot judge it
+/// and seeds.
 #[tokio::test]
 async fn the_age_in_the_same_boot_is_judged_by_time_since_boot() {
     crate::mode_suite!(Normal, TestFire, Testing);
@@ -516,7 +529,8 @@ async fn the_age_in_the_same_boot_is_judged_by_time_since_boot() {
             Some(Some(2 * MIN as u64)),
         ),
         (clock(NOW_MS, 40 * MIN as u64, "b1"), None),
-        (clock(NOW_MS, 2 * MIN as u64, "b2"), None),
+        // Another boot, clean stop: the age is not judged; it seeds.
+        (clock(NOW_MS, 2 * MIN as u64, "b2"), Some(None)),
     ];
     for (clock, expected) in cases {
         let (state, _router, _seen, path) = fixture().await;

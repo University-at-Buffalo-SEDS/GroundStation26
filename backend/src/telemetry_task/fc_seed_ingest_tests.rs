@@ -33,8 +33,8 @@ async fn fc_reports_recorded(db: &str) -> i64 {
 
 /// The station is Aborted (it accepts no FC FLIGHT_STATE) or Idle, and the FC
 /// reports In flight. A crash image of the live segment seeds the hold on
-/// the next start whatever the clock says; after a clean stop the same
-/// recording seeds only by a clock that ran on.
+/// the next start whatever the clock says, and so does the cleanly stopped
+/// recording (Rylan 2026-12-26: a clean stop mid-flight still holds).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_fc_report_ingested_and_recorded_seeds_the_next_start() {
     for station in [FlightState::Aborted, FlightState::Idle] {
@@ -104,7 +104,7 @@ async fn an_fc_report_ingested_and_recorded_seeds_the_next_start() {
         };
         for (root, clock, expected) in [
             (&crashed, restarted.clone(), true),
-            (&root, restarted, false),
+            (&root, restarted, true),
             (&root, ran_on, true),
         ] {
             let next = crate::state::tests::test_app_state().await;

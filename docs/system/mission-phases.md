@@ -124,9 +124,11 @@ state alone (the HITL column above).
     restart) by time since boot, whatever the wall clock does (unset on a Pi without a
     real-time clock, or stepped by NTP or GPS). Without boot ids, by the wall clock if the
     computer has not restarted since that last row (its uptime reaches back past it).
-    Otherwise (another boot, or a clock that cannot judge) it seeds only if the segment was
-    left unfinished (its write-ahead log is still there: a crash or power loss). A reboot
-    after a clean stop seeds nothing (`SEED_AFTER_CLEAN_STOP`).
+    Otherwise (another boot, or a clock that cannot judge) the age is not judged and it
+    seeds after a crash or power loss and after a clean stop or reboot mid-flight alike
+    (`SEED_AFTER_CLEAN_STOP`, Rylan 2026-12-26): the FC's post-launch row at the end of
+    the recording is the evidence. A recording that ends with the FC pre-launch seeds
+    nothing.
 
   A seeded hold has no 60 s expiry: automatic aborts stay refused even with the FC silent
   until the FC reports a pre-launch phase or Reset all boards completes (or Launch is

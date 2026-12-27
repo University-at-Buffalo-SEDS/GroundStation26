@@ -26,10 +26,11 @@
 //!     or stepped by NTP or GPS);
 //!   - no boot id on either side: by the wall clock, if the computer has not
 //!     restarted since (its uptime reaches back past the last row);
-//!   - otherwise (another boot, or the wall clock cannot judge) only if the
-//!     segment was left unfinished (its write-ahead log is still there): a
-//!     crash or a power loss. A clean stop finalizes the segment and seeds
-//!     nothing ([`SEED_AFTER_CLEAN_STOP`]).
+//!   - otherwise (another boot, or the wall clock cannot judge) the age is
+//!     not judged and it seeds whether the segment was left unfinished (a
+//!     crash or power loss) or closed cleanly (a clean stop or reboot
+//!     mid-flight): [`SEED_AFTER_CLEAN_STOP`]. The FC's post-launch row at
+//!     the end of the recording is the evidence.
 //!
 //! A seeded hold lasts until the FC reports a pre-launch phase or Reset all
 //! boards completes (or Launch is unlocked, when a Launch is on record), with
@@ -53,8 +54,10 @@ pub(crate) const END_SLACK_MS: i64 =
     (super::POST_LAUNCH_HOLD.as_millis() + super::RECORD_EVERY.as_millis()) as i64;
 /// Whether an FC post-launch row at the end of a recording seeds even when the
 /// age cannot be judged and the segment was closed cleanly (a reboot or a
-/// clean stop). Off: such a stop seeds nothing.
-const SEED_AFTER_CLEAN_STOP: bool = false;
+/// clean stop mid-flight). On (Rylan, 2026-12-26): a station stopped cleanly
+/// mid-flight still holds automatic aborts off; the way out is the FC's
+/// pre-launch report or Reset all.
+const SEED_AFTER_CLEAN_STOP: bool = true;
 /// The whole read, all segments together.
 const READ_LIMIT: Duration = Duration::from_millis(1500);
 /// The newest segments looked at for the one written last.
@@ -240,7 +243,7 @@ pub(crate) async fn seed_post_launch_hold(
     let label = crate::mission_phase::detailed_label(phase);
     let when = match age {
         Some(age) => format!("{} min ago", age / 60_000),
-        None => "the recording was left unfinished; its age cannot be judged".into(),
+        None => "the station restarted since, so its age cannot be judged".into(),
     };
     let unlock = state
         .launch_history
@@ -252,7 +255,7 @@ pub(crate) async fn seed_post_launch_hold(
         "the FC reports a pre-launch state or Reset all boards completes"
     };
     let message = format!(
-        "Station started after the Flight Computer last reported {label} ({when}, from the recording): automatic aborts stay off until {ends}. A manual Abort always goes through."
+        "Station started after the recording ended with the Flight Computer reporting {label} ({when}): automatic aborts stay off until {ends}. A manual Abort always goes through."
     );
     log::warn!("{message}");
     let _ = state.add_notification_with_persistence(message, true);
