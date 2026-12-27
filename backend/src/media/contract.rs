@@ -503,19 +503,6 @@ pub(super) async fn ticket(
     .await
 }
 
-/// Whether `presented` is the ticket id `stored`. Ticket ids are bearer
-/// credentials, so the bytes are compared in time independent of where they
-/// differ (row 782); only the length, fixed by the id format, is not secret.
-fn ticket_id_matches(stored: &str, presented: &str) -> bool {
-    let (stored, presented) = (stored.as_bytes(), presented.as_bytes());
-    stored.len() == presented.len()
-        && stored
-            .iter()
-            .zip(presented)
-            .fold(0u8, |diff, (a, b)| std::hint::black_box(diff | (a ^ b)))
-            == 0
-}
-
 async fn issue_ticket(
     state: &MediaState,
     authorization: Option<axum::http::HeaderValue>,
@@ -615,7 +602,7 @@ async fn ticket_headers(
             .iter()
             .find(|t| {
                 t.obs_parent.is_none()
-                    && ticket_id_matches(&t.id, id)
+                    && crate::secret_compare::ticket_id_matches(&t.id, id)
                     && t.resource == resource
                     && t.expires > Instant::now()
             })
@@ -631,12 +618,10 @@ async fn ticket_headers(
     }
     authorize(state, &headers, Permission::ViewData).await?;
     if let Some(id) = &query.ticket
-        && let Some(ticket) = state
-            .tickets
-            .lock()
-            .await
-            .iter_mut()
-            .find(|t| ticket_id_matches(&t.id, id) && t.resource == resource)
+        && let Some(ticket) =
+            state.tickets.lock().await.iter_mut().find(|t| {
+                crate::secret_compare::ticket_id_matches(&t.id, id) && t.resource == resource
+            })
     {
         ticket.expires = Instant::now() + Duration::from_secs(3600);
     }

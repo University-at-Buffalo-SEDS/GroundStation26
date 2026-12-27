@@ -220,7 +220,8 @@ are removed), and the FC refuses the bytes.
 Entering arms the pyros, so the entry is the gate:
 
 - **GS:** `IgtEnter` and `IgtThrust` go only through `POST /api/igt/prepare`
-  and `POST /api/igt/confirm`. The ticket is single-use and lasts 15 s, the
+  and `POST /api/igt/confirm`. The ticket is single-use and lasts 15 s (its id is compared in constant
+  time, `secret_compare.rs`), the
   caller must be an **Admin** with the command's permission, and must type
   `LIVE PYRO`. The proximity lock classes both as arming actions. The plain
   command path refuses them, but accepts `IgtExit`.

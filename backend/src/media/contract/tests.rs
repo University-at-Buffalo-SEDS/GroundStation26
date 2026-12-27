@@ -151,31 +151,3 @@ fn dashboard_defaults_have_real_telemetry_channels() {
         crate::loadcell::DERIVED_FILL_PERCENT_DATA_TYPE
     );
 }
-
-/// Media ticket ids are bearer credentials: both lookups (session media
-/// tickets and OBS children) compare them in time independent of where a
-/// presented id differs (row 782), and only a whole match counts.
-#[test]
-fn media_ticket_ids_match_only_whole_and_in_constant_time() {
-    let id = "obsc1.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdEf";
-    assert!(ticket_id_matches(id, id));
-    assert!(ticket_id_matches("", ""));
-    let mut last = id.to_string();
-    last.pop();
-    last.push('g');
-    for presented in [
-        last.as_str(),
-        &id[..id.len() - 1],
-        &format!("{id}x"),
-        "",
-        "xbsc1.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdEf",
-    ] {
-        assert!(!ticket_id_matches(id, presented), "{presented}");
-    }
-    let audience = include_str!("../audience_access.rs");
-    let contract = include_str!("../contract.rs");
-    assert!(audience.contains("ticket_id_matches(&ticket.id, token)"));
-    assert!(!audience.contains("ticket.id == token"));
-    assert!(contract.contains("ticket_id_matches(&t.id, id)"));
-    assert!(!contract.contains(concat!("&t.id ", "== id")));
-}

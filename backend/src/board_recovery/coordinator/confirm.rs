@@ -99,7 +99,7 @@ pub(super) fn admit_confirmation(
     };
     let host = ticket_host_admission(&state, ticket);
     if ticket.created.elapsed() > CONFIRM_TTL
-        || ticket.id != request.ticket
+        || !crate::secret_compare::ticket_id_matches(&ticket.id, &request.ticket)
         || ticket.backend != request.backend_instance
         || ticket.principal != request.principal_context
         || ticket.principal != principal_context(&identity, &headers, &principal)

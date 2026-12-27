@@ -75,7 +75,8 @@ Resync uses the same coordinator as Review recovery (`board_recovery/coordinator
    ticket. The typed confirmation names both, for example
    `RESYNC AB TO NITROUSFILL`. The ticket includes `resync_target_state`,
    `resync_target_label` and `outputs_unchanged: true`.
-2. **CONFIRM** rechecks the ticket, principal, mode, Stop epoch and history
+2. **CONFIRM** rechecks the ticket (its id compared in constant time,
+   `secret_compare.rs`), principal, mode, Stop epoch and history
    snapshot, and that the station is still in the frozen phase. It seals one
    RESYNC request: wire operation 2 with the phase in the desired byte, bound to
    the prepare query's boot generation, recovery epoch and issuer, and to the

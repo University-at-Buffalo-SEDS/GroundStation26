@@ -28,6 +28,7 @@ macro_rules! gs_debug_println {
     };
 }
 
+mod secret_compare;
 mod startup_config;
 mod startup_links;
 mod validation_delivery;

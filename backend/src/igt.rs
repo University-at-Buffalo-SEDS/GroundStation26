@@ -793,7 +793,10 @@ pub(crate) fn confirm(
     // Single use: any attempt naming the ticket consumes it.
     let ticket = {
         let mut inner = state.igt.inner.lock().unwrap();
-        let index = inner.tickets.iter().position(|t| t.id == request.ticket);
+        let index = inner
+            .tickets
+            .iter()
+            .position(|t| crate::secret_compare::ticket_id_matches(&t.id, &request.ticket));
         index.map(|index| inner.tickets.remove(index))
     }
     .ok_or_else(|| {
