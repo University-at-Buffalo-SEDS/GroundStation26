@@ -271,6 +271,8 @@ struct Armed {
     /// When PB's Aborted FLIGHT_STATE copy was last refused (retried at
     /// most once a second).
     pb_refused_ms: Option<u64>,
+    /// When PB's copy was first refused (cleared by a send).
+    pb_refused_since: Option<u64>,
     /// A station-generated Stop (the Launch only partly delivered), not an
     /// operator press: repeated as one before PILOT, dropped when PILOT
     /// opens (no further copy, no FLIGHT_STATE exemption).
@@ -281,11 +283,28 @@ struct Armed {
 #[derive(Debug, PartialEq, Eq)]
 enum PbSend {
     Sent,
-    /// Refused, or a FLIGHT_STATE row is pending (queued after this pass
-    /// looked): tried again, at most once a second.
+    /// A FLIGHT_STATE row is pending (queued after this pass looked): tried
+    /// again, at most once a second, once it clears.
     Retry,
+    /// The send was refused: tried again at most once a second, for at most
+    /// `PB_REFUSED_GIVE_UP_MS`.
+    Refused(String),
     /// No Aborted value of the station's to send.
     Nothing,
+}
+
+/// PB's Aborted FLIGHT_STATE copy refused this long since the first refusal
+/// is given up: the same bound as a board no ABORT is addressed to. About
+/// 30 tries at once a second outlast a briefly busy SDK core or a full
+/// queue; a refusal that lasts this long is not transient, and the press
+/// must end.
+const PB_REFUSED_GIVE_UP_MS: u64 = 30_000;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: refuse PB's FLIGHT_STATE send as the SDK would.
+    pub(crate) static PB_REFUSE_FOR_TEST: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// `result` of `resend_operator_aborted_flight_state`: its Ok(false) also
@@ -305,10 +324,7 @@ fn pb_send_outcome(router: &Router, result: anyhow::Result<bool>) -> PbSend {
                 PbSend::Nothing
             }
         }
-        Err(error) => {
-            log::warn!("Aborted FLIGHT_STATE send refused: {error}");
-            PbSend::Retry
-        }
+        Err(error) => PbSend::Refused(error.to_string()),
     }
 }
 
@@ -605,6 +621,7 @@ impl AbortResend {
             ran_out: 0,
             redelivered: 0,
             pb_refused_ms: None,
+            pb_refused_since: None,
             automatic: false,
         });
     }
@@ -880,6 +897,16 @@ impl AbortResend {
     /// right after the transmit; otherwise the row as it stands now is its
     /// first snapshot. A board that acknowledges before the next pass is
     /// then still seen leaving the row.
+    ///
+    /// Known window (Mac L2): the owners are read just after the transmit,
+    /// and the router takes acknowledgements on other threads, so one that
+    /// lands in between is missed: that board reads as never acknowledged.
+    /// Its readback (or, without one, the bounded further send: once, plus
+    /// at most `NOWHERE_MAX` sends that went nowhere) then decides. It is
+    /// not closed here: SEDSnet reports no owners at transmit, and the
+    /// boards an ABORT would be addressed to are no stand-in (SEDSnet keeps
+    /// at most four ABORT owners), so crediting them could mark a board
+    /// that never got the ABORT as having it.
     fn own_abort(armed: &mut Armed, router: &Router, packet_id: u64, first: Option<u8>) {
         armed.own_ids.push_back(packet_id);
         while armed.own_ids.len() > OWN_IDS_MAX {
@@ -1018,7 +1045,10 @@ impl AbortResend {
         // acknowledged: it is owed once more (sent when it is heard and
         // ready), never again (Rylan: resend only after SEDSnet gave up or
         // the board was away; stop at the ack).
-        let redo = armed.ran_out & armed.extra_sent & !armed.acked & !armed.redelivered & mask;
+        // Not PB: its copy is the Aborted FLIGHT_STATE, at most one per
+        // press; an ABORT row that named it says nothing about that.
+        let redo =
+            armed.ran_out & armed.extra_sent & !armed.acked & !armed.redelivered & mask & !PB_MASK;
         if redo != 0 {
             armed.extra_sent &= !redo;
             armed.redelivered |= redo;
@@ -1119,9 +1149,18 @@ impl AbortResend {
                 seen.owed & mask & PB_MASK & !armed.acked & !armed.extra_sent & !armed.given_up,
             );
             if armed.flight_state_owed || pb != 0 {
-                let result = crate::network_variables::resend_operator_aborted_flight_state(router);
+                #[cfg(test)]
+                let refuse = PB_REFUSE_FOR_TEST.with(|refuse| refuse.get());
+                #[cfg(not(test))]
+                let refuse = false;
+                let result = if refuse {
+                    Err(anyhow::anyhow!("refused (test)"))
+                } else {
+                    crate::network_variables::resend_operator_aborted_flight_state(router)
+                };
                 match pb_send_outcome(router, result) {
                     PbSend::Sent => {
+                        armed.pb_refused_since = None;
                         armed.flight_state_owed = false;
                         // Only a FLIGHT_STATE actually sent is PB's copy.
                         armed.extra_sent |= pb;
@@ -1142,6 +1181,22 @@ impl AbortResend {
                         }
                     }
                     PbSend::Retry => armed.pb_refused_ms = Some(seen.now_ms),
+                    PbSend::Refused(error) => {
+                        armed.pb_refused_ms = Some(seen.now_ms);
+                        let since = *armed.pb_refused_since.get_or_insert_with(|| {
+                            log::warn!("Aborted FLIGHT_STATE send refused: {error}; retrying");
+                            seen.now_ms
+                        });
+                        if seen.now_ms.saturating_sub(since) >= PB_REFUSED_GIVE_UP_MS {
+                            armed.flight_state_owed = false;
+                            armed.given_up |= pb;
+                            log::error!(
+                                "Aborted FLIGHT_STATE refused for 30 s ({error}): PB's copy given up"
+                            );
+                        } else {
+                            log::debug!("Aborted FLIGHT_STATE send refused again: {error}");
+                        }
+                    }
                 }
             }
         }

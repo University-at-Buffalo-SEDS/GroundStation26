@@ -396,6 +396,102 @@ fn a_pending_flight_state_row_is_retried_not_pb_given_up() {
     );
     assert_eq!(
         super::super::pb_send_outcome(&idle, Err(anyhow::anyhow!("refused"))),
-        super::super::PbSend::Retry
+        super::super::PbSend::Refused("refused".to_string())
     );
+}
+
+/// Row 857 / Mac L1: PB's FLIGHT_STATE refused every time is retried at
+/// most once a second and given up 30 s after the first refusal; the press
+/// then ends.
+#[test]
+fn a_pb_copy_refused_for_30_s_is_given_up() {
+    crate::telemetry_schema::initialize().unwrap();
+    super::super::PB_REFUSE_FOR_TEST.with(|refuse| refuse.set(true));
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    // PB is first tried once settled: 6.8 s after the press (100 s).
+    let o = |t| known(t, PB_MASK, 0, true, true);
+    for t in (100_000..135_000).step_by(100) {
+        resender.step(&gs, o(t));
+    }
+    assert!(
+        resender.active_resends().is_some(),
+        "still retried before 30 s"
+    );
+    for t in (135_000..140_000).step_by(100) {
+        resender.step(&gs, o(t));
+    }
+    super::super::PB_REFUSE_FOR_TEST.with(|refuse| refuse.set(false));
+    assert_eq!(resender.active_resends(), None, "given up, press ended");
+}
+
+/// Row 857: the step path with a FLIGHT_STATE row pending. PB's copy waits
+/// while it is pending, then goes exactly once when it clears (its retries
+/// ran out), and never again.
+#[test]
+fn pb_waits_for_a_pending_flight_state_row_then_gets_one_copy() {
+    const NAME: &str = "manual_abort_resend::tests::once::pb_waits_for_a_pending_flight_state_row_then_gets_one_copy";
+    if !crate::abort_after_pilot::tests::in_child(NAME) {
+        return;
+    }
+    crate::abort_after_pilot::set_ended_for_test(true);
+    let (gs, first, pump) = crate::abort_after_pilot::tests::pending_aborted_flight_state();
+    let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+    let id = || gs.own_network_variable(ty).unwrap().packet_id();
+    let pending = || {
+        gs.export_reliable_pending_stats()
+            .iter()
+            .any(|row| row.data_type == ty)
+    };
+    assert!(pending(), "the row is pending");
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    let mut t = 100_000;
+    // PB is ready (settled) from 6.8 s; the row is still pending then.
+    while t < 108_000 {
+        resender.step(&gs, known(t, PB_MASK, 0, true, true));
+        t += 100;
+    }
+    assert!(pending());
+    assert_eq!(id(), first, "nothing sent while the row is pending");
+    // RF stays deaf: the row runs out of retries and clears.
+    let mut cleared = false;
+    for _ in 0..1_000 {
+        pump(1);
+        if !pending() {
+            cleared = true;
+            break;
+        }
+    }
+    assert!(cleared, "the row runs out");
+    let mut ids = std::collections::BTreeSet::from([first]);
+    while t < 130_000 {
+        resender.step(&gs, known(t, PB_MASK, 0, true, true));
+        ids.insert(id());
+        pump(1);
+        t += 100;
+    }
+    assert_eq!(ids.len(), 2, "one copy once the row cleared, never again");
+}
+
+/// Mac L3: PB named by one of the press's ABORT rows that ran out is not
+/// re-delivered: its one copy (the Aborted FLIGHT_STATE) stays its only one.
+#[test]
+fn pb_is_never_re_delivered_after_an_abort_run_out() {
+    crate::telemetry_schema::initialize().unwrap();
+    let gs = Router::new(RouterConfig::new([]).with_sender("GS"));
+    let resender = AbortResend::default();
+    arm_now(&resender, routed_mark());
+    resender.step(&gs, known(100_000, PB_MASK | FC, 0, true, true));
+    let mut guard = resender.armed.lock().unwrap();
+    let armed = guard.as_mut().expect("still armed: FC is owed");
+    assert!(armed.post_pilot);
+    // PB's copy was sent; an ABORT row that named PB and FC ran out.
+    armed.extra_sent |= PB_MASK | FC;
+    armed.ran_out |= PB_MASK | FC;
+    AbortResend::note_presence(armed, &known(100_100, PB_MASK | FC, 0, true, true), 0x7f);
+    assert_eq!(armed.redelivered & PB_MASK, 0, "no re-delivery for PB");
+    assert_ne!(armed.extra_sent & PB_MASK, 0, "its one copy stays counted");
+    assert_ne!(armed.redelivered & FC, 0, "FC is still owed once more");
 }

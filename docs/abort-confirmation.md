@@ -178,9 +178,19 @@ times). Time away does not count, and nothing is given up while presence
 is unknown (a busy status read, or an RRLS, which has no local presence).
 A board heard again after being away starts fresh: a given-up board is
 owed again. PB's copy counts only when the Aborted FLIGHT_STATE was
-actually sent. The Aborted FLIGHT_STATE follows such a send once for
+actually sent. While a FLIGHT_STATE row is pending it waits (that row ends
+within SEDSnet's 4.8 s); a send SEDSnet refuses is tried at most once a
+second, the first refusal logged, and given up 30 s after the first
+refusal. PB is never re-delivered after an ABORT row that named it ran
+out: its one copy is the FLIGHT_STATE, at most one per press. The Aborted FLIGHT_STATE follows such a send once for
 the AV bay. That is at most one further send per board, never a repeat: no
-raw radio copy, no gap or sticky copies. A press made before PILOT that had
+raw radio copy, no gap or sticky copies. One known window remains: the
+owners of each of the press's ABORTs are read just after the transmit, so
+an acknowledgement taken in between is missed and that board reads as
+never acknowledged. Its readback, or the bounded further send, then
+decides (at most one duplicate copy). SEDSnet reports no owners at
+transmit, and the boards an ABORT would be addressed to are no stand-in
+(it keeps at most four ABORT owners), so this is documented, not closed. A press made before PILOT that had
 not reached a board when PILOT opened is handled the same way.
 
 The ground boards (AB, VB, GW, DAQ) have only SEDSnet's delivery otherwise.
