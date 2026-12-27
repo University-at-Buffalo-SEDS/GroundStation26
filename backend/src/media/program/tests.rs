@@ -283,3 +283,65 @@ fn trailing_date_anchor_is_back_propagated() {
     assert!(p.contains("a.mp4"));
     assert!(!p.contains("b.mp4"));
 }
+
+/// The stream's audio follows the listener's voice moderation: a deafened
+/// account gets commentary but no crew audio (`voice`, "Moderation").
+#[tokio::test]
+async fn program_audio_withholds_crew_audio_from_a_deafened_account() {
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let app = crate::contract_fixtures::station(&root.0).await;
+    let hub = Arc::new(crate::voice::VoiceHub::default());
+    // The voice relay the stream follows (kept for the whole test).
+    let voice = crate::voice::routes(app.clone(), hub.clone()).with_state(app.clone());
+    let mut state = media_state(app, String::new(), hub.clone());
+    state.models = root.0.join("models");
+    std::fs::create_dir_all(&state.models).unwrap();
+    let mut presentation = serde_json::to_value(Presentation::default()).unwrap();
+    presentation["broadcast"]["comms_audio_enabled"] = true.into();
+    presentation["broadcast"]["commentary_audio_enabled"] = true.into();
+    std::fs::write(
+        state.models.join("_presentation.json"),
+        serde_json::to_vec(&presentation).unwrap(),
+    )
+    .unwrap();
+    hub.set_mix(true, true).await;
+    let delay = presentation["broadcast"]["delay_seconds"].as_u64().unwrap();
+    let age = Duration::from_millis(delay * 1000 + 2600);
+    hub.push_aged_frame(7, false, age).await;
+    hub.push_aged_frame(9, true, age).await;
+    let routes = routes().with_state(Arc::new(state));
+    let ids = |user: &'static str| {
+        let routes = routes.clone();
+        async move {
+            let (status, body) = crate::contract_fixtures::call(
+                routes,
+                "GET",
+                "/api/media-assets/program/audio?after=0",
+                Some(user),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let ids: Vec<u64> = body["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["id"].as_u64().unwrap())
+                .collect();
+            ids
+        }
+    };
+    assert_eq!(ids("viewer").await, vec![7, 9]);
+    let (status, _) = crate::contract_fixtures::call(
+        voice.clone(),
+        "POST",
+        "/api/voice/moderation",
+        Some("administrator"),
+        Some(serde_json::json!({"action":"deafen","user":"viewer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids("viewer").await, vec![9], "deafened: commentary only");
+    assert_eq!(ids("administrator").await, vec![7, 9]);
+    drop(voice);
+}

@@ -27,24 +27,35 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         _ => return,
     };
     let allowed = |p: &crate::auth::AuthPrincipal| !p.anonymous && p.can_manage_stream();
-    if !matches!(state.app.auth.authorize_token(&state.app.auth_db,Some(&token),Permission::ViewData).await,Ok(p) if allowed(&p))
+    let principal = match state
+        .app
+        .auth
+        .authorize_token(&state.app.auth_db, Some(&token), Permission::ViewData)
+        .await
     {
-        reject(
-            &mut socket,
-            "Stream-management permission required for commentary",
-        )
-        .await;
-        return;
-    }
-    let Ok(_slot) = state.program_slots.clone().try_acquire_owned() else {
-        reject(&mut socket, "Programme commentary is full (4 microphones)").await;
-        return;
+        Ok(p) if allowed(&p) => p,
+        _ => {
+            reject(
+                &mut socket,
+                "Stream-management permission required for commentary",
+            )
+            .await;
+            return;
+        }
     };
+    let account = principal.username.clone().unwrap_or_default();
     let id = state.next.fetch_add(1, Ordering::Relaxed);
-    if socket.send(text(serde_json::json!({"type":"joined","id":id,"sample_rate":16000,"destination":"audience_program"}))).await.is_err(){return;}
+    // Admitted: holds a commentary place and its frames may be heard. A
+    // disabled account waits (`LobbySeat`, the disabled pool) without one.
+    let mut slot: Option<tokio::sync::OwnedSemaphorePermit> = None;
+    let mut seat: Option<LobbySeat<'_>> = None;
+    // Administrators are never moderated (`moderation::commentary`).
+    let mut exempt = false;
+    let mut flags_sent = moderation::Flags::default();
     let mut transmitting = false;
     let mut budget = RateLimit::new();
     let mut last_message = tokio::time::Instant::now();
+    // The first tick is at once: admission is judged there, then every second.
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -53,7 +64,11 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 match message {
                     Message::Binary(bytes)=>{
                         if !budget.accept()||bytes.len()!=FRAME_BYTES {break;}
-                        if transmitting {state.hub.capture_program(id,&bytes).await;}
+                        // Mute and disable apply to every frame, at once.
+                        let heard = slot.is_some() && transmitting && (exempt
+                            || state.moderation.lock().unwrap_or_else(|e| e.into_inner())
+                                .may_speak(&account, std::time::Instant::now()));
+                        if heard {state.hub.capture_program(id,&bytes).await;}
                     },
                     Message::Text(raw)=>{
                         if !budget.accept(){break;}
@@ -63,13 +78,67 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
                 }
             },
             _=interval.tick()=>{
-                if last_message.elapsed()>Duration::from_secs(40)||!matches!(state.app.auth.authorize_token(&state.app.auth_db,Some(&token),Permission::ViewData).await,Ok(p) if allowed(&p)){break;}
+                if last_message.elapsed()>Duration::from_secs(40) {break;}
+                let principal_admin = match state.app.auth.authorize_token(&state.app.auth_db,Some(&token),Permission::ViewData).await {
+                    Ok(p) if allowed(&p) => p.is_admin(),
+                    _ => break,
+                };
+                let (speak, now_exempt, flags) = moderation::commentary(&state, principal_admin, &account).await;
+                exempt = now_exempt;
+                match speak {
+                    moderation::Speak::Unavailable => {
+                        let _ = send(&mut socket, serde_json::json!({"type":"error","code":"moderation_unavailable","message":moderation::UNAVAILABLE_TEXT})).await;
+                        break;
+                    }
+                    moderation::Speak::Disabled(left) => {
+                        // As in the call: out at once, waiting until the
+                        // disable ends or is lifted, then admitted again.
+                        slot = None;
+                        if seat.is_none() {
+                            match LobbySeat::take(&state, &account, true) {
+                                Some(taken) => seat = Some(taken),
+                                None => {
+                                    let _ = send(&mut socket, moderation::disabled_refusal(left)).await;
+                                    break;
+                                }
+                            }
+                            flags_sent = moderation::Flags::default();
+                            if !send(&mut socket, serde_json::json!({"type":"waiting","reason":"disabled","remaining_ms":moderation::millis(left),"message":moderation::disabled_text(left)})).await {break;}
+                        }
+                        continue;
+                    }
+                    moderation::Speak::Allowed | moderation::Speak::Muted => {
+                        seat = None;
+                        if slot.is_none() {
+                            let Ok(taken) = state.program_slots.clone().try_acquire_owned() else {
+                                let _ = send(&mut socket, serde_json::json!({"type":"error","message":"Programme commentary is full (4 microphones)"})).await;
+                                break;
+                            };
+                            slot = Some(taken);
+                            if !send(&mut socket, serde_json::json!({"type":"joined","id":id,"sample_rate":16000,"destination":"audience_program"})).await {break;}
+                        }
+                        // The call's notice, on admission and on change.
+                        if flags != flags_sent {
+                            flags_sent = flags;
+                            if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(moderation::state_message(flags))).await,Ok(Ok(()))) {break;}
+                        }
+                    }
+                }
                 let enabled=state.hub.commentary_enabled().await;
                 if !enabled {transmitting=false;}
                 if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(text(serde_json::json!({"type":"program_state","enabled":enabled})))).await,Ok(Ok(()))){break;}
             }
         }
     }
+    drop(seat);
+}
+
+/// Sends one message within two seconds; `false` when the socket is gone.
+async fn send(socket: &mut WebSocket, value: serde_json::Value) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), socket.send(text(value))).await,
+        Ok(Ok(()))
+    )
 }
 
 #[cfg(test)]
@@ -187,7 +256,7 @@ mod tests {
         assert_eq!(hub.history.lock().await.frames.len(), 1);
         hub.history.lock().await.frames[0].created =
             std::time::Instant::now() - Duration::from_millis(5600);
-        let batch = hub.audience_batch(0, 3).await;
+        let batch = hub.audience_batch(0, 3, true).await;
         assert_eq!(batch["enabled"], true);
         assert_eq!(
             batch["frames"].as_array().unwrap().len(),

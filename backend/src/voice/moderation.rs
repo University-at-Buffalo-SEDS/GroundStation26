@@ -346,6 +346,66 @@ pub(crate) fn disabled_text(left: Duration) -> String {
 
 pub(crate) const KICKED_TEXT: &str = "Removed from the call by an admin";
 
+/// Sent with stream audio held back from a deafened account (crew audio off,
+/// commentary kept; `VoiceHub::crew_audible`).
+pub(crate) const STREAM_DEAFENED_TEXT: &str =
+    "Deafened by an admin · crew audio is off in the stream";
+
+/// Sent when commentary cannot be judged: the stored moderation cannot be
+/// read now (fails closed).
+pub(crate) const UNAVAILABLE_TEXT: &str =
+    "Voice moderation cannot be read now; commentary is off until it can";
+
+/// What an account may do on programme commentary now (`commentary`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Speak {
+    /// Heard (or an administrator: never moderated).
+    Allowed,
+    /// Connected, its audio dropped at the station.
+    Muted,
+    /// Not admitted until the disable ends or is lifted.
+    Disabled(Duration),
+    /// The stored moderation cannot be read: refused (fails closed).
+    Unavailable,
+}
+
+/// Judges `account` for programme commentary: administrators (the signed-in
+/// principal, or the account per the accounts file) are exempt; anyone else
+/// is held to the account's mute and disable, and refused while the stored
+/// moderation cannot be read. Returns the verdict, whether the account is
+/// exempt, and its flags (default when exempt).
+pub(crate) async fn commentary(
+    state: &VoiceState,
+    principal_admin: bool,
+    account: &str,
+) -> (Speak, bool, Flags) {
+    // Without the accounts file the account is not exempt (fails closed).
+    let exempt = principal_admin || account_admin(state, account).await == Some(true);
+    if exempt {
+        return (Speak::Allowed, true, Flags::default());
+    }
+    if !state.ready().await {
+        return (Speak::Unavailable, false, Flags::default());
+    }
+    let mut moderation = state.moderation.lock().unwrap_or_else(|e| e.into_inner());
+    let flags = moderation.flags(account);
+    let speak = match moderation.disabled_for(account, Instant::now()) {
+        Some(left) => Speak::Disabled(left),
+        None if flags.muted => Speak::Muted,
+        None => Speak::Allowed,
+    };
+    (speak, false, flags)
+}
+
+impl Moderation {
+    /// Whether `user`'s audio may be heard at `now`: neither muted nor
+    /// disabled (checked for every commentary frame, so a change applies at
+    /// once).
+    pub(crate) fn may_speak(&mut self, user: &str, now: Instant) -> bool {
+        !self.flags(user).muted && self.disabled_for(user, now).is_none()
+    }
+}
+
 /// The refusal a disabled account gets (watches do not retry it: no "full").
 pub(crate) fn disabled_refusal(left: Duration) -> serde_json::Value {
     serde_json::json!({"type":"error","code":"disabled","message":disabled_text(left),"remaining_ms":millis(left)})

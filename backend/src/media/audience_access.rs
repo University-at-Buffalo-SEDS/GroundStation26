@@ -5,7 +5,9 @@ use crate::media::obs_keys;
 pub(super) const CHILD_PREFIX: &str = "obsc1.";
 
 pub(in crate::media) enum AudienceAccess {
-    Session(HeaderMap),
+    /// A signed-in (or anonymous) viewer: its headers and who it is (the
+    /// stream audio follows its account's voice moderation).
+    Session(HeaderMap, Box<crate::auth::AuthPrincipal>),
     /// The OBS key itself (`child: None`, programme routes only) or one of
     /// the child tickets the programme state handed out for its media.
     Obs {
@@ -18,7 +20,7 @@ impl AudienceAccess {
     /// Request headers to pass on to a file server (ranges and validators).
     pub(in crate::media) fn forwarded_headers(&self, mut request: HeaderMap) -> HeaderMap {
         match self {
-            Self::Session(headers) => headers.clone(),
+            Self::Session(headers, _) => headers.clone(),
             Self::Obs { .. } => {
                 request.remove(header::AUTHORIZATION);
                 request.remove(header::COOKIE);
@@ -29,7 +31,7 @@ impl AudienceAccess {
 
     pub(super) async fn authorize_preview(&self, state: &MediaState) -> ApiResult<()> {
         match self {
-            Self::Session(headers) => super::authorize_preview(state, headers).await,
+            Self::Session(headers, _) => super::authorize_preview(state, headers).await,
             Self::Obs { .. } => Err(obs_keys::refusal(
                 StatusCode::FORBIDDEN,
                 "obs_programme_only",
@@ -47,7 +49,7 @@ impl AudienceAccess {
         obs_resource: &str,
     ) -> ApiResult<String> {
         match self {
-            Self::Session(headers) => ticket(state, headers, resource).await,
+            Self::Session(headers, _) => ticket(state, headers, resource).await,
             Self::Obs { parent_id, .. } => {
                 if !obs_resource.starts_with("hls:") && !obs_resource.starts_with("replay:") {
                     return Err(obs_keys::invalid());
@@ -65,7 +67,7 @@ impl AudienceAccess {
         resource: &str,
     ) -> ApiResult<String> {
         match self {
-            Self::Session(headers) => ticket(state, headers, resource).await,
+            Self::Session(headers, _) => ticket(state, headers, resource).await,
             Self::Obs { child, .. } => child.clone().ok_or_else(obs_keys::invalid),
         }
     }
@@ -128,8 +130,9 @@ pub(in crate::media) async fn audience_access(
         });
     }
     let headers = ticket_headers(state, headers, query, resource).await?;
-    authorize(state, &headers, Permission::ViewData).await?;
-    Ok(AudienceAccess::Session(headers))
+    let principal =
+        crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await?;
+    Ok(AudienceAccess::Session(headers, Box::new(principal)))
 }
 
 #[cfg(test)]

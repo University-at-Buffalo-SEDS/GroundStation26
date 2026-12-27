@@ -43,6 +43,9 @@ const MAX_OPUS_BYTES: usize = 400;
 const OPUS_BITRATE: i32 = 24_000;
 /// Sender id of audio received over the RRLS radio bridge.
 const RADIO_SPEAKER: u32 = 0xffff_fffe;
+/// The refusal of recorded voice chat to a deafened account (`recording_bundle`).
+pub(crate) const STREAM_DEAFENED_BUNDLE_TEXT: &str =
+    "Deafened by an admin: recorded voice chat is not available to this account";
 
 /// Audio encoding of one participant's binary frames, chosen in the `auth`
 /// message. Browsers use PCM16 (640 B per 20 ms); the watch apps use Opus
@@ -103,6 +106,9 @@ struct AudioFrame {
     speaker: u32,
     created: std::time::Instant,
     pcm: Vec<u8>,
+    /// Programme commentary (not crew audio: a deafened listener still
+    /// hears it, `VoiceHub::crew_audible`).
+    commentary: bool,
 }
 #[derive(Default)]
 struct BroadcastHistory {
@@ -115,6 +121,9 @@ struct BroadcastHistory {
 #[derive(Default)]
 pub(crate) struct VoiceHub {
     history: Mutex<BroadcastHistory>,
+    /// The voice relay whose moderation the stream follows (set by
+    /// `router`). Without it no account hears crew audio in the stream.
+    relay: std::sync::OnceLock<std::sync::Weak<VoiceState>>,
 }
 
 impl VoiceHub {
@@ -164,6 +173,7 @@ impl VoiceHub {
             speaker,
             created: std::time::Instant::now(),
             pcm: pcm.to_vec(),
+            commentary,
         });
         while history.frames.len() > 45_000
             || history
@@ -174,8 +184,52 @@ impl VoiceHub {
             history.frames.pop_front();
         }
     }
-    /// Monotonic server-side release gate. A viewer cannot request a shorter delay.
-    pub(crate) async fn audience_batch(&self, after: u64, delay_seconds: u32) -> serde_json::Value {
+    /// A frame `age` old in the mix, crew or commentary (tests).
+    #[cfg(test)]
+    pub(crate) async fn push_aged_frame(&self, speaker: u32, commentary: bool, age: Duration) {
+        self.capture_source(speaker, &[1; FRAME_BYTES], commentary)
+            .await;
+        if let Some(frame) = self.history.lock().await.frames.back_mut() {
+            frame.created = std::time::Instant::now() - age;
+        }
+    }
+    /// Whether `principal` may hear crew audio (crew and radio) in the
+    /// stream: not while its account is deafened (`moderation`), unless it is
+    /// an administrator. Fails closed: without the voice relay or its stored
+    /// moderation the account hears only commentary. A request without an
+    /// account (anonymous viewing) is not moderated.
+    pub(crate) async fn crew_audible(&self, principal: &crate::auth::AuthPrincipal) -> bool {
+        if principal.anonymous || principal.is_admin() {
+            return true;
+        }
+        let Some(account) = principal.username.as_deref() else {
+            return false;
+        };
+        let Some(state) = self.relay.get().and_then(std::sync::Weak::upgrade) else {
+            return false;
+        };
+        if !state.ready().await {
+            return false;
+        }
+        if moderation::account_admin(&state, account).await == Some(true) {
+            return true;
+        }
+        !state
+            .moderation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flags(account)
+            .deafened
+    }
+    /// Monotonic server-side release gate. A viewer cannot request a shorter
+    /// delay. Without `crew` (a deafened listener, `crew_audible`) only
+    /// commentary frames are released; the cursor still advances.
+    pub(crate) async fn audience_batch(
+        &self,
+        after: u64,
+        delay_seconds: u32,
+        crew: bool,
+    ) -> serde_json::Value {
         let mut history = self.history.lock().await;
         while history
             .frames
@@ -197,12 +251,17 @@ impl VoiceHub {
                     break;
                 }
                 cursor = frame.sequence;
-                if age <= delay + Duration::from_millis(250) {
+                if age <= delay + Duration::from_millis(250) && (crew || frame.commentary) {
                     frames.push(serde_json::json!({"id":frame.speaker,"pcm":base64::engine::general_purpose::STANDARD.encode(&frame.pcm)}));
                 }
             }
         }
-        serde_json::json!({"enabled":history.enabled||history.commentary_enabled,"generation":history.generation,"cursor":cursor,"frames":frames})
+        let mut batch = serde_json::json!({"enabled":history.enabled||history.commentary_enabled,"generation":history.generation,"cursor":cursor,"frames":frames});
+        if !crew {
+            batch["moderation"] =
+                serde_json::json!({"deafened":true,"message":moderation::STREAM_DEAFENED_TEXT});
+        }
+        batch
     }
 }
 
@@ -557,6 +616,8 @@ fn routes_with_limits(
 }
 
 fn router(voice_state: Arc<VoiceState>) -> Router<Arc<AppState>> {
+    // The stream (`VoiceHub::crew_audible`) follows this relay's moderation.
+    let _ = voice_state.hub.relay.set(Arc::downgrade(&voice_state));
     if crate::rrls::voice_status().0 {
         let weak = Arc::downgrade(&voice_state);
         let mut audio = crate::radio_voice::subscribe();
@@ -1200,6 +1261,9 @@ impl RateLimit {
     }
 }
 
+#[cfg(test)]
+#[path = "voice/moderation_scope_tests.rs"]
+mod moderation_scope_tests;
 #[cfg(test)]
 #[path = "voice/moderation_tests.rs"]
 mod moderation_tests;

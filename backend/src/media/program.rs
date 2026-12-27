@@ -479,7 +479,7 @@ async fn program_audio(
     Query(cursor): Query<AudioCursor>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    audience_access(&state, &headers, &query, "program", "program").await?;
+    let access = audience_access(&state, &headers, &query, "program", "program").await?;
     let broadcast = read_presentation(&state).await?.broadcast;
     let audio_delay = query
         .playback_ms
@@ -489,7 +489,18 @@ async fn program_audio(
     let batch = if (broadcast.comms_audio_enabled || broadcast.commentary_audio_enabled)
         && broadcast.replay.is_none()
     {
-        state.voice.audience_batch(cursor.after, audio_delay).await
+        // A deafened account hears no crew audio here either (`voice`,
+        // "Moderation"); the OBS programme output is not an account.
+        let crew = match &access {
+            super::audience::AudienceAccess::Session(_, principal) => {
+                state.voice.crew_audible(principal).await
+            }
+            super::audience::AudienceAccess::Obs { .. } => true,
+        };
+        state
+            .voice
+            .audience_batch(cursor.after, audio_delay, crew)
+            .await
     } else {
         serde_json::json!({"enabled":false,"generation":0,"cursor":0,"frames":[]})
     };

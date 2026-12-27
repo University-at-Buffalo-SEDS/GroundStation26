@@ -112,12 +112,17 @@ pub(crate) struct Options {
     pub reports_max_mb: Option<u32>,
 }
 
-pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route("/api/recordings/{id}/bundle", get(download))
+/// `voice`: the stream's voice hub, whose relay's moderation a bundle with
+/// recorded voice chat follows (a deafened account gets none).
+pub(crate) fn routes(voice: Arc<crate::voice::VoiceHub>) -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/recordings/{id}/bundle", get(download))
+        .layer(axum::Extension(voice))
 }
 
 async fn download(
     State(state): State<Arc<AppState>>,
+    voice: Option<axum::Extension<Arc<crate::voice::VoiceHub>>>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(options): Query<Options>,
@@ -142,6 +147,21 @@ async fn download(
             "Voice chat in a bundle requires voice permission",
         )
             .into_response();
+    }
+    // Recorded crew audio is crew audio: not for a deafened account (fails
+    // closed without the voice relay; `docs/backend/crew-voice.md`).
+    if options.voice {
+        let audible = match &voice {
+            Some(axum::Extension(hub)) => hub.crew_audible(&principal).await,
+            None => principal.is_admin(),
+        };
+        if !audible {
+            return (
+                StatusCode::FORBIDDEN,
+                crate::voice::STREAM_DEAFENED_BUNDLE_TEXT,
+            )
+                .into_response();
+        }
     }
     if !crate::recording_export::valid_id(&id) {
         return StatusCode::BAD_REQUEST.into_response();

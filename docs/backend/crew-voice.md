@@ -118,6 +118,37 @@ sees them). The station enforces each action; none is a client flag.
 | **Remove from call** (kick) | Removes that session (and the watch it linked) at once, and refuses that session's *automatic* rejoins, and every join from its watch, until the session joins again by hand (at most an hour). A kick is not a ban. | "Removed from the call by an admin"; the page does not rejoin. |
 | **Disable voice** for 5, 10, 30 or 60 min (1–1440 over the API) | Removes every session of the account and refuses it until the time ends or an administrator lifts it. A page waiting at the station is admitted the moment it ends (a timer at the station, not polling). | "Voice disabled for 10 min by an admin"; the page keeps its intent and rejoins when it ends. |
 
+**Beyond the call.** The same account state also applies where the station
+carries audio outside the call, with the same exemption for administrators,
+the same expiry and the same audit rows (the action's row, as above):
+
+- *Programme commentary* (`/api/program/commentary/ws`, the studio audio
+  desk). A muted account stays connected, but the station drops every frame
+  it sends from the moment of the mute (each frame is checked), and the
+  socket gets the call's `{"type":"moderation","muted":true,...}` notice on
+  admission and within a second of a change. A disabled account is not
+  admitted: the socket gets `{"type":"waiting","reason":"disabled",
+  "remaining_ms":…,"message":"Voice disabled for 10 min by an admin"}`,
+  holds no commentary place (it waits in the disabled pool, as the call's
+  waiting pages do), and gets `joined` again within a second of the disable
+  ending or being lifted. A disable while connected drops frames at once
+  and moves the socket back to waiting. Kick does not reach commentary.
+- *The stream's audio* (`/api/media-assets/program/audio`). A deafened
+  account gets no crew or radio frames in its batches; commentary frames
+  still arrive and the cursor still advances, and the batch carries
+  `"moderation":{"deafened":true,"message":"Deafened by an admin · crew audio
+  is off in the stream"}`. The OBS programme key and anonymous viewing are
+  not accounts and are not moderated.
+- *Recorded voice chat in a replay bundle* (`?voice=1`): refused (403) to a
+  deafened account (`docs/backend/replay-bundle.md`).
+
+Both fail closed: while the stored moderation cannot be read, commentary
+refuses anyone but an administrator (`"code":"moderation_unavailable"`,
+"Voice moderation cannot be read now; commentary is off until it can"), and
+the stream and bundles withhold crew audio from anyone but an administrator.
+If the accounts file cannot be read, an account is treated as not an
+administrator (its state applies).
+
 Administrators in the call see the disabled accounts with their remaining
 time (`moderation_list`, sent on each change and once a second while any
 account is disabled) and **Lift** to end one early. Mute, deafen and
@@ -177,8 +208,8 @@ half full, as confirmed setting changes are. A repeated request that changes
 nothing ("bob already muted") is logged but writes no second row. Each
 caller has a budget of 10 requests at once, then one a second (429 past
 it).
-Moderation only decides which voice frames are relayed; it has no path to
-commands, ABORT or Launch.
+Moderation only decides which voice, commentary and stream audio frames are
+relayed; it has no path to commands, ABORT or Launch.
 
 `POST /api/voice/moderation` (administrators; anonymous callers 401 before
 any work, others 403, both before the body is read; 429 past the request

@@ -195,7 +195,11 @@ phase with no station.
   stream-manager access, as the camera archive does (403 otherwise).
 - `?voice=1` adds recorded voice chat bursts that overlap the recording;
   `voice_max_mb` sets their budget: 8 MiB by default, at most 16. It needs
-  the voice permission (403 otherwise).
+  the voice permission (403 otherwise), and is refused (403 "Deafened by an
+  admin: recorded voice chat is not available to this account") to an
+  account deafened in voice chat, an administrator excepted, and to anyone
+  but an administrator while the stored voice moderation cannot be read
+  (`docs/backend/crew-voice.md`, "Beyond the call").
 
 Flags accept `1`, `true`, `on` or `yes`. Before this change `?tiles=1` was
 refused: the query parser read only `true` and `false`.
