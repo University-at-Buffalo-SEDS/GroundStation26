@@ -41,6 +41,7 @@ fn invalidate_capture_epoch_under_dispatch(
     // The same zero mutex excludes file save/apply. Never take DISPATCH/GSE
     // underneath zeroRuntime in the commit path; lateStartFill takes it later.
     zero.invalidate_captures_for_verified_reset();
+    let held = state.fc_phase.post_launch_hold(current);
     state
         .automatic_generation
         .compare_exchange(
@@ -52,7 +53,7 @@ fn invalidate_capture_epoch_under_dispatch(
         .map_err(|_| "Reset epoch changed during invalidation")?;
     // The FC post-launch hold of the old generation ended: a restart does not
     // seed it again (`fc_phase::seed`). One queued row, no wait.
-    crate::fc_phase::seed::note_hold_ended(state);
+    crate::fc_phase::seed::note_hold_ended(state, held);
     Ok(next)
 }
 

@@ -307,6 +307,13 @@ pub(crate) async fn handle_ws_control_text_with_source(
                 return;
             }
             let received_cmd = cmd.cmd;
+            // Past every admission gate: a confirmed supply open may now be
+            // sent.
+            crate::gse::overpressure::permit_confirmed_supply_open(
+                &state_for_recv,
+                &received_cmd,
+                cmd.confirm.as_deref(),
+            );
             eprintln!("Accepted websocket command: {:?}", received_cmd);
             gs_debug_println!(
                 "\x1b[32mWebsocket command received: {:?}\x1b[0m",

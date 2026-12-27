@@ -862,6 +862,22 @@ impl Drop for TestOwner {
 pub(crate) mod test_hooks {
     use super::*;
     use std::sync::{Mutex, OnceLock, mpsc};
+    static START_FAILS: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    /// The next segments of `state`'s ring fail to write their start rows.
+    pub(crate) fn fail_segment_start(state: &Arc<AppState>) {
+        START_FAILS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(Arc::as_ptr(state) as usize);
+    }
+    pub(crate) fn segment_start_fails(state: &Arc<AppState>) -> bool {
+        START_FAILS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .contains(&(Arc::as_ptr(state) as usize))
+    }
     struct Hook {
         arrived: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,

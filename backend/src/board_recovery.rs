@@ -617,9 +617,12 @@ pub(crate) fn try_release_launch_lock(state: &Arc<AppState>) -> bool {
     if released {
         // An FC still reporting a launch or flight phase (a hang-fire it was
         // not reset from, or a misreport) no longer holds automatic aborts.
+        let held = state
+            .fc_phase
+            .post_launch_hold(crate::gse::automatic_generation(state));
         state.fc_phase.release_hold();
         // A restart does not seed the released hold again (`fc_phase::seed`).
-        crate::fc_phase::seed::note_hold_ended(state);
+        crate::fc_phase::seed::note_hold_ended(state, held);
         state.set_launch_indicator_latched(false);
         state.add_notification(
             "Launch unlocked: every board on the network reads back healthy in Startup or Idle."

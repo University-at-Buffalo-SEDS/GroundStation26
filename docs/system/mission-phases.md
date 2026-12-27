@@ -116,19 +116,25 @@ state alone (the HITL column above).
   restart seeds again; each new segment starts with the FC's phase at once whenever a hold
   lasts (its last report restated, `kind` 2, or the carried phase); once this run has
   written an FC row, an alive row every 5 s while nothing else is written (`kind` 3) says
-  the recording still ran; Reset all and a Launch unlock write an ended marker (`kind` 4,
-  restated as a new segment opens until the FC reports a pre-launch phase), so a restart
-  does not seed the ended hold again. Only the segment written last counts: the one the
+  the recording still ran, and each new segment then starts with one; Reset all and a
+  Launch unlock that end an active hold write an ended marker (`kind` 4, restated as a new
+  segment opens until the FC reports a pre-launch phase), so a restart does not seed the
+  ended hold again. Only the segment written last counts: the one the
   ring pointer `rolling/current-segment` names (rewritten and flushed as each segment
   opens), never chosen by a clock or a file time (a Pi without a real-time clock can start
   behind yesterday). Its rows are taken in the order written. Older segments are never
   judged: if that segment cannot be read (or the read passes 1.5 s), or there is no
   pointer while segments hold FC rows, the station cannot tell how the recording ended and
   holds fail-closed, with the notice saying so (carried forward with the value 255, so a
-  further restart holds again). A pointer that cannot be replaced is removed. Without a
-  pointer (the first start after the update that added it) the ring is scanned once
-  within 15 s; past that it holds fail-closed only if a segment with the FC table was
-  seen, else nothing is seeded. It seeds when:
+  further restart holds again). A pointer that cannot be replaced is removed, and it is
+  not moved to a segment whose start rows could not be written. Once the ring holds FC
+  rows every segment starts with one, so a pointer segment without FC rows while an older
+  segment has them (its start rows lost) holds fail-closed too. Without a pointer (the
+  first start after the update that added it), or when the pointer segment has no FC
+  rows, the ring is scanned within 15 s; past that it holds fail-closed only if a segment
+  with the FC table was seen, else nothing is seeded. This can delay station start by up
+  to 15 s only in those cases (a ring the FC has never reported into is scanned at each
+  start); a pointer segment with FC rows is read in at most 1.5 s. It seeds when:
   - no ended marker is there without a pre-launch FC report after it;
   - the FC's last row there is Launch, a flight phase, Landed or Recovery;
   - it is within 65 s (the live hold plus one recording interval) of that segment's last
@@ -171,7 +177,7 @@ state alone (the HITL column above).
   is admitted and completes with the FC absent or still reporting a flight phase
   (`board_recovery/coordinator/tests/fc_hold_reset_all.rs`). A missing ring, or one
   without FC rows, seeds nothing. The reads are bounded (1.5 s for the segment written
-  last, 15 s for the one-time scan), read-only (no checkpoint), and done before the safety
+  last, 15 s for a ring scan), read-only (no checkpoint), and done before the safety
   and telemetry tasks start. After an ended marker the FC's next report is recorded at
   once.
   Tank overpressure protection follows the same hold for everything it would start: no

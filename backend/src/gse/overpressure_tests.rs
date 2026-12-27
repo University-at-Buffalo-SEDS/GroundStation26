@@ -676,3 +676,156 @@ fn a_lagging_valve_board_clock_keeps_live_tank_pressure_fresh_and_a_stop_still_d
         );
     }
 }
+
+/// The Nitrogen/Nitrous dispatch arm of the command loop: during a seeded FC
+/// hold an open without an admitted confirmation is not sent (a warning says
+/// why); one with it goes on to dispatch and uses the permit up.
+#[tokio::test]
+async fn the_command_loop_sends_a_supply_open_only_with_its_permit() {
+    // Testing can route the press to the flight model, HITL adds its own
+    // button interlock: the dispatch arm is the same code in every mode.
+    crate::mode_suite!(Normal);
+    let mut state = crate::state::tests::test_app_state().await;
+    // The action policy allows the press (the arm, not the policy, is tested).
+    let mut policy = crate::sequences::default_action_policy();
+    policy.software_buttons_enabled = true;
+    for control in &mut policy.controls {
+        if control.cmd == "Nitrogen" {
+            control.enabled = true;
+        }
+    }
+    state.set_action_policy(policy);
+    let (commands, receiver) = tokio::sync::mpsc::channel(8);
+    Arc::get_mut(&mut state).unwrap().cmd_tx = commands.clone();
+    let generation = crate::gse::automatic_generation(&state);
+    state.fc_phase.seed_hold_for_test(generation);
+    // Closed and confirmed: a toggle opens. Nitrous reads closed (the supply
+    // interlock), refreshed before each press.
+    state.set_umbilical_valve_state(9, false);
+    state.set_umbilical_valve_state(10, false);
+    let queue = |command: TelemetryCommand| {
+        commands
+            .try_send(TelemetryCommand::QueuedOperator {
+                launch_hold: None,
+                recovery_origin: None,
+                launch_revision: None,
+                generation,
+                command: Box::new(command),
+                plumbing_origin: None,
+            })
+            .unwrap();
+    };
+    let refusals = |state: &AppState| {
+        state
+            .notifications_snapshot()
+            .iter()
+            .filter(|n| {
+                n.message
+                    .contains("Nitrogen not sent: confirmation required")
+            })
+            .count()
+    };
+    let (_db_tx, db_rx) = tokio::sync::mpsc::channel(8);
+    let router = Arc::new(sedsnet::router::Router::new(
+        sedsnet::router::RouterConfig::new([]),
+    ));
+    let worker = tokio::spawn(crate::telemetry_task::telemetry_task(
+        state.clone(),
+        router,
+        vec![],
+        receiver,
+        db_rx,
+        state.shutdown_subscribe(),
+    ));
+    let processed = |state: Arc<AppState>| async move {
+        // Postinit follows: once it is seen, the press before it was handled.
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while state
+                .last_command_ms
+                .lock()
+                .unwrap()
+                .remove("Postinit")
+                .is_none()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok()
+    };
+    // The loop running first.
+    queue(TelemetryCommand::Postinit);
+    let warm = processed(state.clone()).await;
+    state.set_umbilical_valve_state(10, false);
+    queue(TelemetryCommand::Nitrogen);
+    queue(TelemetryCommand::Postinit);
+    let first = processed(state.clone()).await;
+    let unpermitted = refusals(&state);
+    state.fc_phase.permit_supply_open(0);
+    state.set_umbilical_valve_state(10, false);
+    queue(TelemetryCommand::Nitrogen);
+    queue(TelemetryCommand::Postinit);
+    let second = processed(state.clone()).await;
+    let permitted = refusals(&state);
+    let left = state
+        .fc_phase
+        .take_supply_open_permit(0, crate::gse::overpressure::SUPPLY_OPEN_PERMIT);
+    // A close of that supply drops a leftover permit.
+    state.fc_phase.permit_supply_open(0);
+    queue(TelemetryCommand::NitrogenClose);
+    queue(TelemetryCommand::Postinit);
+    let third = processed(state.clone()).await;
+    let after_close = state
+        .fc_phase
+        .take_supply_open_permit(0, crate::gse::overpressure::SUPPLY_OPEN_PERMIT);
+    state.request_shutdown();
+    worker.await.unwrap();
+    assert!(
+        warm && first && second && third,
+        "the loop handled every press"
+    );
+    assert!(!after_close, "a close drops the permit");
+    let notes: Vec<_> = state
+        .notifications_snapshot()
+        .into_iter()
+        .map(|n| n.message)
+        .collect();
+    assert_eq!(
+        unpermitted, 1,
+        "the unpermitted open is not sent: {notes:?}"
+    );
+    assert_eq!(permitted, 1, "the permitted open went on to dispatch");
+    assert!(!left, "the permit was used up");
+}
+
+/// An admitted confirmation lets its dispatch open for 10 s, once; a close
+/// of that supply drops it.
+#[tokio::test]
+async fn a_supply_open_permit_expires_and_a_close_drops_it() {
+    let state = crate::state::tests::test_app_state().await;
+    assert_eq!(
+        crate::gse::overpressure::SUPPLY_OPEN_PERMIT,
+        std::time::Duration::from_secs(10)
+    );
+    state.fc_phase.permit_supply_open(1);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(
+        !state
+            .fc_phase
+            .take_supply_open_permit(1, std::time::Duration::from_millis(10)),
+        "older than the window: expired"
+    );
+    state.fc_phase.permit_supply_open(1);
+    assert!(
+        state
+            .fc_phase
+            .take_supply_open_permit(1, crate::gse::overpressure::SUPPLY_OPEN_PERMIT)
+    );
+    state.fc_phase.permit_supply_open(1);
+    state.fc_phase.clear_supply_open_permit(1);
+    assert!(
+        !state
+            .fc_phase
+            .take_supply_open_permit(1, crate::gse::overpressure::SUPPLY_OPEN_PERMIT)
+    );
+}

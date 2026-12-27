@@ -639,34 +639,45 @@ pub(crate) fn supply_open_needs_confirmation(state: &AppState, cmd: &TelemetryCo
 }
 const SUPPLY_OPEN_REFUSAL: &str = "confirmation required: overpressure relief and the automatic supply closes are off (FC post-launch hold from the recording). Confirm the open in the app to send it.";
 /// How long an admitted confirmed open may wait for its dispatch.
-const SUPPLY_OPEN_PERMIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const SUPPLY_OPEN_PERMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// At admission: the refusal for a supply open sent without the
 /// confirmation it needs (`supply_open_needs_confirmation`); None when it
-/// needs none, or carries it (then its dispatch may send it). Closes are
-/// never refused.
+/// needs none, or carries it. Closes are never refused.
 pub(crate) fn supply_open_refusal(
     state: &AppState,
     cmd: &TelemetryCommand,
     confirmed: Option<&str>,
 ) -> Option<String> {
-    let supply = supply_open(state, cmd)?;
+    supply_open(state, cmd)?;
     seeded_hold_refuses(state)?;
-    if confirmed == Some(SUPPLY_OPEN_CONFIRM_ID) {
-        state.fc_phase.permit_supply_open(supply);
-        return None;
+    (confirmed != Some(SUPPLY_OPEN_CONFIRM_ID)).then(|| SUPPLY_OPEN_REFUSAL.into())
+}
+/// After the last admission gate, as a confirmed press is queued: its
+/// dispatch may send the open (`supply_open_dispatch_refusal`). Nothing for
+/// a press that needs no confirmation or carries none.
+pub(crate) fn permit_confirmed_supply_open(
+    state: &AppState,
+    cmd: &TelemetryCommand,
+    confirmed: Option<&str>,
+) {
+    if confirmed != Some(SUPPLY_OPEN_CONFIRM_ID) || seeded_hold_refuses(state).is_none() {
+        return;
     }
-    Some(SUPPLY_OPEN_REFUSAL.into())
+    if let Some(supply) = supply_open(state, cmd) {
+        state.fc_phase.permit_supply_open(supply);
+    }
 }
 /// At dispatch, as the press is about to send `supply`'s open (0 Nitrogen,
 /// 1 Nitrous): refused unless a confirmed open was admitted for it, while a
 /// seeded FC hold lasts. Closes a race: a toggle admitted as a close that
 /// became an open meanwhile is not sent.
 pub(crate) fn supply_open_dispatch_refusal(state: &AppState, supply: usize) -> Option<String> {
-    seeded_hold_refuses(state)?;
-    (!state
+    // Taken whether or not a hold lasts: no permit outlives a dispatch.
+    let permitted = state
         .fc_phase
-        .take_supply_open_permit(supply, SUPPLY_OPEN_PERMIT))
-    .then(|| SUPPLY_OPEN_REFUSAL.into())
+        .take_supply_open_permit(supply, SUPPLY_OPEN_PERMIT);
+    seeded_hold_refuses(state)?;
+    (!permitted).then(|| SUPPLY_OPEN_REFUSAL.into())
 }
 /// The action policy's confirmation for that open.
 pub(crate) fn supply_open_confirmation() -> crate::sequences::CommandConfirm {

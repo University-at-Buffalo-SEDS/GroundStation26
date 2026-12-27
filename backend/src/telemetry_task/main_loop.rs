@@ -476,6 +476,10 @@ pub async fn telemetry_task(
                                     emit_notification_warning(&state, format!("Nitrogen not sent: {reason}"));
                                     continue;
                                 }
+                                if is_on {
+                                    // A close leaves no open permit behind.
+                                    state.fc_phase.clear_supply_open_permit(0);
+                                }
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,
@@ -488,6 +492,7 @@ pub async fn telemetry_task(
                                 gs_debug_println!("Nitrogen command sent {:?}", cmd);
                             }
                         TelemetryCommand::NitrogenClose => {
+                                state.fc_phase.clear_supply_open_permit(0);
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,
@@ -519,6 +524,10 @@ pub async fn telemetry_task(
                                     emit_notification_warning(&state, format!("Nitrous not sent: {reason}"));
                                     continue;
                                 }
+                                if is_on {
+                                    // A close leaves no open permit behind.
+                                    state.fc_phase.clear_supply_open_permit(1);
+                                }
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,
@@ -531,6 +540,7 @@ pub async fn telemetry_task(
                                 gs_debug_println!("Nitrous command sent: {:?}", cmd);
                             }
                         TelemetryCommand::NitrousClose => {
+                                state.fc_phase.clear_supply_open_permit(1);
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,

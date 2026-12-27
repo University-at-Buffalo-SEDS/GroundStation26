@@ -78,20 +78,34 @@ impl Rolling {
                         .fc_phase
                         .segment_start_write(crate::gse::automatic_generation(state)),
                 );
-                if let Err(err) = insert_db_batch_with_retry(&pool, &rows).await {
+                let started = insert_db_batch_with_retry(&pool, &rows).await;
+                #[cfg(test)]
+                let started = if super::recording_owner::test_hooks::segment_start_fails(state) {
+                    Err(sqlx::Error::PoolClosed)
+                } else {
+                    started
+                };
+                if let Err(err) = &started {
                     log::error!("failed to write segment start rows: {err}");
                 }
                 // The segment written last, for the FC hold seed at the next
                 // start, by no clock (`recording_store::current_segment`).
-                let (dir, segment) = (self.dir.clone(), PathBuf::from(&path));
-                match tokio::task::spawn_blocking(move || {
-                    recording_store::note_current_segment(&dir, &segment)
-                })
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => log::warn!("rolling segment pointer not written: {error}"),
-                    Err(error) => log::warn!("rolling segment pointer not written: {error}"),
+                // Not when its start rows (the FC's phase among them) were
+                // lost: the pointer keeps naming the segment before, whose
+                // rows still hold that phase.
+                if started.is_ok() {
+                    let (dir, segment) = (self.dir.clone(), PathBuf::from(&path));
+                    match tokio::task::spawn_blocking(move || {
+                        recording_store::note_current_segment(&dir, &segment)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            log::warn!("rolling segment pointer not written: {error}")
+                        }
+                        Err(error) => log::warn!("rolling segment pointer not written: {error}"),
+                    }
                 }
                 state.replace_telemetry_db(pool.clone(), path.clone());
                 state.set_recording_status(RecordingStatusMsg::new(

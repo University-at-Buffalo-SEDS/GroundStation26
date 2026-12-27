@@ -90,6 +90,9 @@ struct Recorder {
     written: Option<std::time::Instant>,
     /// The last live report recorded: when, and its value.
     live: Option<(std::time::Instant, u8)>,
+    /// An ended marker was written this run and the FC has not reported a
+    /// pre-launch phase since: each new segment restates it.
+    ended: bool,
 }
 
 /// One `fc_phase_report` row, stamped now: wall clock, and the computer's
@@ -122,6 +125,8 @@ pub struct Tracker(
     /// Nitrogen and Nitrous opens the operator confirmed during a seeded
     /// hold, admitted and not yet dispatched (`gse::overpressure`).
     Mutex<[Option<std::time::Instant>; 2]>,
+    /// The ring held FC rows at station start (`seed`).
+    std::sync::atomic::AtomicBool,
 );
 
 impl Tracker {
@@ -192,6 +197,9 @@ impl Tracker {
         due.then(|| {
             last.live = Some((now, value));
             last.written = Some(now);
+            if value <= FlightState::Armed as u8 {
+                last.ended = false;
+            }
             report_row(value, RowKind::Live)
         })
     }
@@ -233,12 +241,21 @@ impl Tracker {
                 (None, Some(phase)) => report_row(phase, RowKind::Carried),
                 (None, None) => return None,
             }
-        } else if self.released(generation) && last.written.is_some() {
+        } else if last.ended && self.released(generation) {
             report_row(0, RowKind::Ended)
         } else {
             match last.live {
                 Some((at, value)) if at.elapsed() < RECORD_EVERY => {
                     report_row(value, RowKind::Restated)
+                }
+                // Once FC rows exist (this run, or in the ring at start),
+                // every segment starts with one: a segment the ring pointer
+                // names without the FC table then means its start rows were
+                // lost (`seed`).
+                _ if last.written.is_some()
+                    || self.5.load(std::sync::atomic::Ordering::Acquire) =>
+                {
+                    report_row(0, RowKind::Alive)
                 }
                 _ => return None,
             }
@@ -264,6 +281,7 @@ impl Tracker {
         last.written?;
         last.written = Some(std::time::Instant::now());
         last.live = None;
+        last.ended = true;
         Some(report_row(0, RowKind::Ended))
     }
     /// The hold was released (Launch unlock) or ended by Reset all (another
@@ -357,6 +375,18 @@ impl Tracker {
     pub(crate) fn permit_supply_open(&self, supply: usize) {
         if let Some(slot) = self.4.lock().unwrap().get_mut(supply) {
             *slot = Some(std::time::Instant::now());
+        }
+    }
+    /// The ring held FC rows at station start: every new segment starts
+    /// with an FC row (`segment_start_write`).
+    pub(crate) fn note_ring_has_fc(&self) {
+        self.5.store(true, std::sync::atomic::Ordering::Release);
+    }
+    /// Drops a supply's open permit: a dispatch of that supply that does not
+    /// open it (a close, a toggle that closes) leaves none behind.
+    pub(crate) fn clear_supply_open_permit(&self, supply: usize) {
+        if let Some(slot) = self.4.lock().unwrap().get_mut(supply) {
+            *slot = None;
         }
     }
     /// Takes a supply open's permit if one was admitted within `within`.

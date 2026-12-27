@@ -1158,3 +1158,76 @@ async fn the_fc_report_after_an_ended_marker_is_recorded_at_once() {
     ));
     let _ = std::fs::remove_file(path);
 }
+
+/// The segment the pointer names has no FC rows while an older one has them:
+/// its start rows were lost, held fail-closed. A ring with no FC rows
+/// anywhere (the first starts after the update) seeds nothing.
+#[tokio::test]
+async fn a_pointer_segment_without_fc_rows_holds_only_if_an_older_one_has_them() {
+    crate::mode_suite!(Normal, Testing);
+    let now = NOW_MS as i64;
+    for older_rows in [true, false] {
+        let (state, _router, _seen, path) = fixture().await;
+        state.set_preexisting_flight_state_for_test(FlightState::Idle);
+        let root = temp("pointer-empty");
+        let fc: &[(i64, u8)] = if older_rows {
+            &[(now - 39 * MIN, FlightState::Idle as u8)]
+        } else {
+            &[]
+        };
+        segment(&root, now - 40 * MIN, fc, &[], false).await;
+        // Written after it, named by the pointer, without FC rows.
+        segment(&root, now - 2 * MIN, &[], &[], false).await;
+        let seeded = seed(&state, &root, RESTARTED).await;
+        if older_rows {
+            assert!(matches!(seeded, Seed::Unsure(_)), "{seeded:?}");
+        } else {
+            assert_eq!(seeded, Seed::NoRow);
+        }
+        assert_eq!(held(&state), older_rows);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Once FC rows exist (this run, or in the ring at start) every new segment
+/// starts with an FC row, so a pointer segment without one means lost rows.
+#[tokio::test]
+async fn every_segment_starts_with_an_fc_row_once_the_ring_has_them() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    let generation = crate::gse::automatic_generation(&state);
+    assert!(state.fc_phase.segment_start_write(generation).is_none());
+    state.fc_phase.note_ring_has_fc();
+    assert!(matches!(
+        state.fc_phase.segment_start_write(generation),
+        Some(crate::telemetry_db::DbWrite::FcPhase { kind, .. })
+            if kind == crate::fc_phase::RowKind::Alive as i64
+    ));
+    let _ = std::fs::remove_file(path);
+}
+
+/// The ended marker is written only when a hold was active: a Launch unlock
+/// or Reset all with no hold leaves new segments without one.
+#[tokio::test]
+async fn no_ended_marker_without_an_active_hold() {
+    crate::mode_suite!(Normal, Testing);
+    let (state, _router, _seen, path) = fixture().await;
+    let generation = crate::gse::automatic_generation(&state);
+    let _ = state.fc_phase.live_report_write(FlightState::Idle as u8);
+    crate::fc_phase::seed::note_hold_ended(&state, false);
+    state.fc_phase.release_hold();
+    let kind = |w: Option<crate::telemetry_db::DbWrite>| match w {
+        Some(crate::telemetry_db::DbWrite::FcPhase { kind, .. }) => Some(kind),
+        _ => None,
+    };
+    state
+        .fc_phase
+        .age_records_for_test(std::time::Duration::from_secs(6));
+    assert_eq!(
+        kind(state.fc_phase.segment_start_write(generation)),
+        Some(crate::fc_phase::RowKind::Alive as i64),
+        "no ended marker restated"
+    );
+    let _ = std::fs::remove_file(path);
+}

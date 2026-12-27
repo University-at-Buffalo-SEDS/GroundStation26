@@ -51,7 +51,10 @@
 //! start after the update that added it, or a pointer that could not be
 //! written) the ring is scanned within its own one-time [`SCAN_LIMIT`]; past
 //! it, held fail-closed only if a segment with FC rows was seen (the FC table
-//! anywhere), else nothing is seeded. Both run before the safety and
+//! anywhere), else nothing is seeded. A pointer segment without FC rows is
+//! checked against the older segments within the same budget: FC rows there
+//! mean its start rows were lost (every segment starts with an FC row once
+//! the ring has them), held fail-closed. Both run before the safety and
 //! telemetry tasks start; read-only opens never checkpoint or remove a
 //! write-ahead log.
 use crate::state::AppState;
@@ -264,7 +267,12 @@ pub(crate) async fn seed_post_launch_hold(
     if !fc_in_mode(state) {
         return Seed::NoFcInMode;
     }
-    let last = match last_segment(root).await {
+    let found = last_segment(root).await;
+    if !matches!(found, Found::Nothing) {
+        // FC rows on record: every new segment starts with one.
+        state.fc_phase.note_ring_has_fc();
+    }
+    let last = match found {
         Found::Nothing => return Seed::NoRow,
         Found::Unsure(why) => return seed_unsure(state, why),
         Found::Last(last) => last,
@@ -411,7 +419,24 @@ async fn last_segment(root: &Path) -> Found {
                 released,
                 unfinished,
             }),
-            Ok(Ok(Read::NoTable | Read::Empty)) => Found::Nothing,
+            Ok(Ok(Read::NoTable | Read::Empty)) => {
+                // Once the ring holds FC rows every segment starts with one
+                // (`Tracker::segment_start_write`): none here while an older
+                // segment has them means this segment's start rows were lost.
+                let older = all.into_iter().filter(|other| *other != path).collect();
+                if older_fc_rows(older, SCAN_LIMIT, |path| async move {
+                    read_segment(&path).await
+                })
+                .await
+                {
+                    Found::Unsure(
+                        "the segment written last has no FC rows while an older segment has them"
+                            .into(),
+                    )
+                } else {
+                    Found::Nothing
+                }
+            }
             Ok(Err(error)) => {
                 log::warn!("FC post-launch seed: {}: {error}", path.display());
                 Found::Unsure(format!(
@@ -471,6 +496,29 @@ where
             Found::Nothing
         }
     }
+}
+
+/// Whether any of `paths` holds FC rows: past `budget`, whether one with
+/// the FC table was seen. A segment that cannot be read is not evidence.
+async fn older_fc_rows<F, Fut>(paths: Vec<PathBuf>, budget: Duration, read: F) -> bool
+where
+    F: Fn(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<Read, String>>,
+{
+    let seen = std::sync::atomic::AtomicBool::new(false);
+    let scan = async {
+        for path in paths {
+            match read(path).await {
+                Ok(Read::Rows(..)) => return true,
+                Ok(Read::Empty) => seen.store(true, std::sync::atomic::Ordering::Relaxed),
+                Ok(Read::NoTable) | Err(_) => {}
+            }
+        }
+        false
+    };
+    tokio::time::timeout(budget, scan)
+        .await
+        .unwrap_or_else(|_| seen.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// What one segment holds.
@@ -581,9 +629,12 @@ pub(crate) fn queue(state: &AppState, write: Option<crate::telemetry_db::DbWrite
 }
 
 /// The hold was released (Launch unlock) or ended (Reset all): the ended
-/// marker, so a restart does not seed it again.
-pub(crate) fn note_hold_ended(state: &AppState) {
-    queue(state, state.fc_phase.ended_write());
+/// marker, so a restart does not seed it again. Only when a hold was active
+/// (`held`, read before it ended).
+pub(crate) fn note_hold_ended(state: &AppState, held: bool) {
+    if held {
+        queue(state, state.fc_phase.ended_write());
+    }
 }
 
 /// Writes a carried row (`Tracker::carry_write`) if one is due, else an

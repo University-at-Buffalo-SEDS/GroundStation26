@@ -923,6 +923,13 @@ async fn the_supply_open_gate_follows_the_dispatch_direction() {
         ),
         None
     );
+    // Admission alone grants nothing: the permit comes after the last gate.
+    assert!(supply_open_dispatch_refusal(&fresh, 0).is_some());
+    crate::gse::overpressure::permit_confirmed_supply_open(
+        &fresh,
+        &TelemetryCommand::Nitrogen,
+        Some(SUPPLY_OPEN_CONFIRM_ID),
+    );
     assert!(
         supply_open_dispatch_refusal(&fresh, 1).is_some(),
         "Nitrous not confirmed"

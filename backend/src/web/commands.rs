@@ -717,6 +717,8 @@ pub(super) async fn dispatch_command_inner(
     // Admitted: a fill and dump test Start or Open Dump and Vent carries this
     // request's own operator to the worker (nothing is staged beforehand).
     let cmd = crate::gse::fill_dump::bind_request(cmd, bearer_token, &principal);
+    // Past every admission gate: a confirmed supply open may now be sent.
+    crate::gse::overpressure::permit_confirmed_supply_open(&state, &cmd, confirmed.as_deref());
     if let Some(permit) = permit {
         permit.send(TelemetryCommand::QueuedOperator {
             launch_hold,

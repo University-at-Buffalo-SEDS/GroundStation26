@@ -282,6 +282,53 @@ async fn a_new_segment_starts_with_the_fc_phase() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A new segment whose start rows (the FC's phase among them) could not be
+/// written is not named by the ring pointer: it keeps naming the segment
+/// before, whose rows hold the phase, so a crash now still seeds the hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_segment_whose_start_rows_failed_is_not_named_by_the_pointer() {
+    crate::mode_suite!(Normal, Testing, Hitl);
+    let root = temp("start-fails");
+    let (state, owner) = live(&root, true).await;
+    let first = state.recording_status_snapshot().db_path.unwrap();
+    fc_flight_state(&state, FlightState::InFlight).await;
+    wait_rows(&first, |rows| !rows.is_empty(), "the live FC row").await;
+    recording_owner::test_hooks::fail_segment_start(&state);
+    state
+        .db_queue_tx
+        .send(DbQueueItem::Control(
+            crate::telemetry_db::RecordingCommand::RotateSegment,
+        ))
+        .await
+        .unwrap();
+    wait_for(
+        || state.recording_status_snapshot().db_path.as_deref() != Some(first.as_str()),
+        "rotation",
+    )
+    .await;
+    let name = |path: &std::path::Path| path.file_name().map(|name| name.to_owned());
+    assert_eq!(
+        crate::recording_store::current_segment(&crate::recording_store::rolling_dir(&root))
+            .as_deref()
+            .and_then(name),
+        name(std::path::Path::new(&first))
+    );
+    let next = crate::state::tests::test_app_state().await;
+    let seeded = crate::fc_phase::seed::seed_post_launch_hold(
+        &next,
+        &root,
+        StartClock {
+            now_ms: get_current_timestamp_ms() + 1,
+            uptime_ms: Some(0),
+            boot_id: None,
+        },
+    )
+    .await;
+    assert!(matches!(seeded, Seed::Seeded { .. }), "{seeded:?}");
+    drop(owner);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Second restart: a station started on a seeded hold, with the FC unheard,
 /// records the seeded phase (carried) from its first segment on, so a
 /// further crash and restart seeds again.
