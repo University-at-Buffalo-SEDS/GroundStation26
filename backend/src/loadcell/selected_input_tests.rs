@@ -154,7 +154,13 @@ fn the_served_layout_describes_the_selected_inputs_and_keeps_configured_limits()
     assert_eq!(kg1000["input"]["label"], "P5 differential (x4)");
     assert_eq!(kg1000["input"]["needs_calibration"], true);
     assert_eq!(kg1000["capture_limits"]["refuse_unsteady"], true);
-    assert!(kg1000["capture_limits"]["rail_low"].as_f64().unwrap() < 0.0);
+    // The volt rails describe the DAQ's ADC; the flight model (testing mode)
+    // publishes kg, so it serves none.
+    if daq_rails_apply() {
+        assert!(kg1000["capture_limits"]["rail_low"].as_f64().unwrap() < 0.0);
+    } else {
+        assert!(kg1000["capture_limits"]["rail_low"].is_null());
+    }
     // A limit set in calibration_config.json wins.
     let kg50 = by_id("KG50");
     assert_eq!(kg50["capture_limits"]["max_spread"], 0.5);

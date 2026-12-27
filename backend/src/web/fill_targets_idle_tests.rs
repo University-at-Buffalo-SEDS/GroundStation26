@@ -280,6 +280,9 @@ fn gse_configuration_needs_the_actions_unlock_outside_a_quiet_ground_phase() {
 
 #[tokio::test]
 async fn the_unlock_claim_still_needs_the_software_buttons_when_the_layout_asks() {
+    // HITL keeps the software buttons on (`set_action_policy`): they cannot
+    // be turned off there.
+    crate::mode_suite!(Normal, Testing, TestFire, IntegratedGroundTest);
     let (dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
     crate::fill_targets::TEST_CONFIG_PATH
         .with(|p| *p.borrow_mut() = Some(dir.0.join("fill_targets.json")));

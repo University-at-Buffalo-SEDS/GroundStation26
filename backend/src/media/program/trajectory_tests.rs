@@ -61,8 +61,34 @@ fn row(app: &AppState, t: i64, data_type: &str, sender: &str, values: &[f32]) {
         });
 }
 
+/// Test fire has no flight: a Launch on the stand starts no trajectory.
+#[tokio::test]
+async fn test_fire_records_no_trajectory() {
+    crate::mode_suite!(TestFire);
+    let app = crate::state::tests::test_app_state().await;
+    let presentation = Presentation::default();
+    let mut store = Store::default();
+    for (at, phase, alt) in [
+        (2_000, FlightState::Launch, 200.0),
+        (2_250, FlightState::InFlight, 260.0),
+    ] {
+        observe_with(
+            &mut store,
+            &app,
+            &presentation,
+            at,
+            phase,
+            None,
+            fix(43.0, -78.0, alt, 0),
+        );
+    }
+    assert!(reply(&store, config(&app, &presentation), None, 10_000, None).is_null());
+}
+
 #[tokio::test]
 async fn nothing_before_the_first_liftoff_and_a_new_cycle_at_each_launch() {
+    // Test fire has no flight: no trajectory (`test_fire_records_no_trajectory`).
+    crate::mode_suite!(Normal, Testing, Hitl, IntegratedGroundTest);
     let app = crate::state::tests::test_app_state().await;
     let presentation = Presentation::default();
     let mut store = Store::default();
@@ -133,6 +159,8 @@ async fn nothing_before_the_first_liftoff_and_a_new_cycle_at_each_launch() {
 
 #[tokio::test]
 async fn the_page_gets_only_new_points_up_to_the_programme_delay_and_late_fixes_still_arrive() {
+    // Test fire has no flight: no trajectory (`test_fire_records_no_trajectory`).
+    crate::mode_suite!(Normal, Testing, Hitl, IntegratedGroundTest);
     let app = crate::state::tests::test_app_state().await;
     let presentation = Presentation::default();
     let mut store = Store::default();
@@ -183,6 +211,8 @@ async fn the_page_gets_only_new_points_up_to_the_programme_delay_and_late_fixes_
 
 #[tokio::test]
 async fn events_follow_the_station_and_the_vehicle_geometry() {
+    // Test fire has no flight: no trajectory (`test_fire_records_no_trajectory`).
+    crate::mode_suite!(Normal, Testing, Hitl, IntegratedGroundTest);
     let app = crate::state::tests::test_app_state().await;
     let presentation = Presentation::default();
     let cfg = config(&app, &presentation);
@@ -264,6 +294,8 @@ async fn events_follow_the_station_and_the_vehicle_geometry() {
 
 #[tokio::test]
 async fn a_separated_stage_with_its_own_position_gets_its_own_track() {
+    // Test fire has no flight: no trajectory (`test_fire_records_no_trajectory`).
+    crate::mode_suite!(Normal, Testing, Hitl, IntegratedGroundTest);
     let app = crate::state::tests::test_app_state().await;
     let presentation = two_stages();
     let cfg = config(&app, &presentation);
