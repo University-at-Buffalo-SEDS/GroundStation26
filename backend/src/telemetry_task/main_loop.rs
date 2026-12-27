@@ -467,6 +467,15 @@ pub async fn telemetry_task(
                                 } else {
                                     ActuatorBoardCommands::NitrogenOpen
                                 };
+                                // An open during a seeded FC hold goes only with
+                                // the operator's confirmation admitted for it.
+                                if !is_on
+                                    && let Some(reason) =
+                                        crate::gse::overpressure::supply_open_dispatch_refusal(&state, 0)
+                                {
+                                    emit_notification_warning(&state, format!("Nitrogen not sent: {reason}"));
+                                    continue;
+                                }
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,
@@ -501,6 +510,15 @@ pub async fn telemetry_task(
                                 } else {
                                     ActuatorBoardCommands::NitrousOpen
                                 };
+                                // An open during a seeded FC hold goes only with
+                                // the operator's confirmation admitted for it.
+                                if !is_on
+                                    && let Some(reason) =
+                                        crate::gse::overpressure::supply_open_dispatch_refusal(&state, 1)
+                                {
+                                    emit_notification_warning(&state, format!("Nitrous not sent: {reason}"));
+                                    continue;
+                                }
                                 queue_guarded_fill_command(
                                     &state,
                                     &router,

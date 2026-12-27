@@ -1079,7 +1079,9 @@ Expected behavior:
 - `403 Forbidden` when action policy currently blocks the command.
 - `409 Conflict` with the reason when the control carries `confirm` and the
   request does not send its `id` (a Nitrogen or Nitrous open during a seeded
-  FC post-launch hold). Closes are never gated.
+  FC post-launch hold). Closes are never gated. Open or close is the direction
+  dispatch picks (an open pending, else the confirmed state). On an RRLS such a
+  control is mirrored disabled (the proxy carries no confirmation).
 
 Current frontend use:
 

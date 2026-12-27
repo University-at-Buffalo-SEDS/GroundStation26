@@ -350,6 +350,12 @@ pub(crate) fn configuration_policy(
     })
 }
 
+/// Whether the RRLS shows `control` enabled. A press that needs a
+/// confirmation (`confirm`) shows disabled there: the proxy carries no
+/// confirmation, so the primary would refuse it.
+fn mirrored_enabled(control: &ActionControl) -> bool {
+    control.enabled && control.confirm.is_none()
+}
 pub fn encode_control_observation(state: &AppState, max_bytes: usize) -> Vec<u8> {
     if max_bytes < LEN || crate::rrls::is_rrls() {
         return Vec::new();
@@ -431,7 +437,7 @@ pub fn encode_control_observation(state: &AppState, max_bytes: usize) -> Vec<u8>
         .enumerate()
     {
         if let Some(control) = policy.controls.iter().find(|c| c.cmd == *name) {
-            if control.enabled {
+            if mirrored_enabled(control) {
                 out.enabled |= 1 << i;
             }
             match control.blink {

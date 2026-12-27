@@ -259,7 +259,7 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
             "Nitrous" => TelemetryCommand::Nitrous,
             _ => continue,
         };
-        control.confirm = overpressure::supply_open_needs_confirmation(state, &rt, &cmd)
+        control.confirm = overpressure::supply_open_needs_confirmation(state, &cmd)
             .then(overpressure::supply_open_confirmation);
     }
     drop(rt);

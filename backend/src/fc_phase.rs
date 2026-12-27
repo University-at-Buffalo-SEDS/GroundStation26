@@ -119,6 +119,9 @@ pub struct Tracker(
     /// The current layout names no Flight Computer: a seeded hold does not
     /// count meanwhile (`note_layout`).
     std::sync::atomic::AtomicBool,
+    /// Nitrogen and Nitrous opens the operator confirmed during a seeded
+    /// hold, admitted and not yet dispatched (`gse::overpressure`).
+    Mutex<[Option<std::time::Instant>; 2]>,
 );
 
 impl Tracker {
@@ -349,6 +352,25 @@ impl Tracker {
                     at.elapsed() <= POST_LAUNCH_HOLD
                 }
         })
+    }
+    /// A confirmed supply open was admitted: its dispatch may send it.
+    pub(crate) fn permit_supply_open(&self, supply: usize) {
+        if let Some(slot) = self.4.lock().unwrap().get_mut(supply) {
+            *slot = Some(std::time::Instant::now());
+        }
+    }
+    /// Takes a supply open's permit if one was admitted within `within`.
+    pub(crate) fn take_supply_open_permit(
+        &self,
+        supply: usize,
+        within: std::time::Duration,
+    ) -> bool {
+        self.4
+            .lock()
+            .unwrap()
+            .get_mut(supply)
+            .and_then(Option::take)
+            .is_some_and(|at| at.elapsed() <= within)
     }
     #[cfg(test)]
     pub(crate) fn layout_lacks_fc_for_test(&self) -> bool {

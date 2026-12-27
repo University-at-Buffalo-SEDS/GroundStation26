@@ -879,3 +879,105 @@ async fn a_supply_open_during_a_seeded_fc_hold_needs_the_confirmation() {
     );
     assert_eq!(confirm("NitrogenClose"), None);
 }
+
+/// The supply-open gate decides open or close as dispatch does (a pending
+/// target, else the confirmed state, else closed), never by the last valve
+/// report the GSE runtime admitted; dispatch itself sends an open during a
+/// seeded hold only with a confirmed open admitted for it.
+#[tokio::test]
+async fn the_supply_open_gate_follows_the_dispatch_direction() {
+    crate::mode_suite!(Normal, Testing, Hitl);
+    use crate::gse::overpressure::{SUPPLY_OPEN_CONFIRM_ID, supply_open_dispatch_refusal};
+    let state = crate::state::tests::test_app_state().await;
+    let gated = |state: &AppState, cmd: &TelemetryCommand| {
+        crate::gse::overpressure::supply_open_refusal(state, cmd, None).is_some()
+    };
+    state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&state));
+    // An open pending: the toggle closes it, never gated.
+    state.set_pending_umbilical_valve_state(9, true);
+    assert!(!gated(&state, &TelemetryCommand::Nitrogen));
+    // Open confirmed: the toggle closes it.
+    state.set_umbilical_valve_state(10, true);
+    assert!(!gated(&state, &TelemetryCommand::Nitrous));
+    // The GSE runtime's last report says open, dispatch would open: gated.
+    let fresh = crate::state::tests::test_app_state().await;
+    fresh
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&fresh));
+    {
+        let mut rt = fresh.gse.lock().unwrap();
+        rt.observe_valve(9, true);
+        rt.observe_valve(10, true);
+    }
+    assert!(gated(&fresh, &TelemetryCommand::Nitrogen));
+    assert!(gated(&fresh, &TelemetryCommand::Nitrous));
+    // Dispatch: no open without an admitted confirmation, one per confirmation.
+    assert!(supply_open_dispatch_refusal(&fresh, 0).is_some());
+    assert_eq!(
+        crate::gse::overpressure::supply_open_refusal(
+            &fresh,
+            &TelemetryCommand::Nitrogen,
+            Some(SUPPLY_OPEN_CONFIRM_ID)
+        ),
+        None
+    );
+    assert!(
+        supply_open_dispatch_refusal(&fresh, 1).is_some(),
+        "Nitrous not confirmed"
+    );
+    assert_eq!(supply_open_dispatch_refusal(&fresh, 0), None);
+    assert!(
+        supply_open_dispatch_refusal(&fresh, 0).is_some(),
+        "used once"
+    );
+    // Without a seeded hold, dispatch never refuses.
+    let free = crate::state::tests::test_app_state().await;
+    assert_eq!(supply_open_dispatch_refusal(&free, 0), None);
+}
+
+/// A supply open proxied from an RRLS carries no confirmation: the primary
+/// refuses it with the reason during a seeded hold; a close goes through.
+#[tokio::test]
+async fn a_proxied_supply_open_during_a_seeded_fc_hold_is_refused() {
+    crate::mode_suite!(Normal, Testing, Hitl);
+    let root = TestDirectory::new();
+    let state = export_state(&root.0, false).await;
+    std::fs::write(
+        root.0.join("auth.json"),
+        serde_json::json!({"users":[{
+            "username":"operator", "roles":[], "password":{"salt_b64":"","hash_b64":""},
+            "permissions":{"view_data":true,"send_commands":true}
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('proxy-test','operator','session',1,1,0,9999999999999)")
+        .execute(&state.auth_db).await.unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, "Bearer proxy-test".parse().unwrap());
+    let operator = authorize_headers(&state, &headers, crate::auth::Permission::SendCommands)
+        .await
+        .unwrap();
+    state
+        .fc_phase
+        .seed_hold_for_test(crate::gse::automatic_generation(&state));
+    let (status, body) = dispatch_proxied_command(
+        state.clone(),
+        operator.clone(),
+        TelemetryCommand::Nitrous,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("confirmation required"), "{body}");
+    let (_, body) = dispatch_proxied_command(
+        state.clone(),
+        operator,
+        TelemetryCommand::NitrousClose,
+        None,
+    )
+    .await;
+    assert!(!body.contains("confirmation required"), "{body}");
+}

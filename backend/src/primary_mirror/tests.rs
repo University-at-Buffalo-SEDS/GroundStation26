@@ -895,3 +895,50 @@ async fn an_rrls_policy_shows_the_primarys_warning_and_none_in_takeover() {
     invalidate_control_observation(&rrls);
     assert_eq!(rrls.action_policy_snapshot().hitl_launch_reset, None);
 }
+
+/// A press that needs a confirmation (`confirm`) is mirrored to the RRLS as
+/// disabled: the proxy carries no confirmation and the primary would refuse
+/// it, so the RRLS never shows a dialog that ends in a refusal.
+#[tokio::test]
+async fn a_control_needing_a_confirmation_is_mirrored_disabled() {
+    let state = crate::state::tests::test_app_state().await;
+    let control = |cmd: &str, confirm: bool| ActionControl {
+        attempt_message: None,
+        confirm: confirm.then(crate::gse::overpressure::supply_open_confirmation),
+        disabled_reason: None,
+        requested: None,
+        network_note: None,
+        progress: None,
+        cmd: cmd.into(),
+        enabled: true,
+        blink: BlinkMode::None,
+        actuated: None,
+    };
+    let bits = |confirm: bool| {
+        let mut policy = crate::sequences::default_action_policy();
+        policy
+            .controls
+            .retain(|c| c.cmd != "Nitrogen" && c.cmd != "Nitrous");
+        policy.controls.push(control("Nitrogen", confirm));
+        policy.controls.push(control("Nitrous", false));
+        state.set_action_policy(policy);
+        let enabled = Observation::decode(&encode_control_observation(&state, 96))
+            .unwrap()
+            .enabled;
+        let bit = |name: &str| {
+            let index = crate::command_proxy::command_catalog()
+                .iter()
+                .position(|c| *c == name)
+                .unwrap();
+            enabled & (1 << index) != 0
+        };
+        (bit("Nitrogen"), bit("Nitrous"))
+    };
+    let (nitrogen, nitrous) = bits(false);
+    assert_eq!(nitrogen, nitrous, "the same control, the same bit");
+    // Whatever the station's other gates decide, a confirmation disables it.
+    assert_eq!(bits(true), (false, nitrous));
+    // The rule itself, whatever the other gates decide here.
+    assert!(mirrored_enabled(&control("Nitrogen", false)));
+    assert!(!mirrored_enabled(&control("Nitrogen", true)));
+}

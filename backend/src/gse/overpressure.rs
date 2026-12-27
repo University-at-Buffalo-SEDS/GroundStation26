@@ -615,43 +615,58 @@ fn seeded_hold_refuses(state: &AppState) -> Option<String> {
 /// `POST /api/command`), and the dialog it shows (action policy `confirm`).
 pub(crate) const SUPPLY_OPEN_CONFIRM_ID: &str = "fc_post_launch_hold_supply_open";
 pub(crate) const SUPPLY_OPEN_CONFIRM_MESSAGE: &str = "Overpressure relief and automatic supply closes are off (FC post-launch hold from the recording). Open anyway?";
-/// The supply valve `cmd` opens (Nitrogen or Nitrous, not reported open
-/// now): its index in `Runtime::valves`. A close, or a press that closes an
-/// open supply, is None.
-fn supply_open(rt: &Runtime, cmd: &TelemetryCommand) -> Option<usize> {
-    let index = match cmd {
-        TelemetryCommand::Nitrogen => 3,
-        TelemetryCommand::Nitrous => 4,
+/// The supply `cmd` opens now (0 Nitrogen, 1 Nitrous), by the direction its
+/// dispatch picks (`telemetry_task::fill_output_packet`: a pending target,
+/// else the confirmed state, else closed). A close, or a toggle that closes
+/// (an open pending or confirmed), is None.
+fn supply_open(state: &AppState, cmd: &TelemetryCommand) -> Option<usize> {
+    use crate::rocket_commands::ActuatorBoardCommands as A;
+    let (name, supply, open) = match cmd {
+        TelemetryCommand::Nitrogen => ("Nitrogen", 0, A::NitrogenOpen as u8),
+        TelemetryCommand::Nitrous => ("Nitrous", 1, A::NitrousOpen as u8),
         _ => return None,
     };
-    (!rt.valves[index].is_some_and(|v| v.open)).then_some(index)
+    crate::telemetry_task::fill_output_packet(state, name)
+        .is_some_and(|(_, byte)| byte == open)
+        .then_some(supply)
 }
 /// A manual Nitrogen or Nitrous open while a seeded FC hold lasts (and the
 /// station itself is not past Launch) asks for confirmation: overpressure
-/// relief and the automatic supply closes are off. Called with the GSE lock
-/// held; the FC hold and local flight state are read after it.
-pub(crate) fn supply_open_needs_confirmation(
-    state: &AppState,
-    rt: &Runtime,
-    cmd: &TelemetryCommand,
-) -> bool {
-    supply_open(rt, cmd).is_some() && seeded_hold_refuses(state).is_some()
+/// relief and the automatic supply closes are off. Takes no GSE lock (the
+/// policy calls it under one).
+pub(crate) fn supply_open_needs_confirmation(state: &AppState, cmd: &TelemetryCommand) -> bool {
+    supply_open(state, cmd).is_some() && seeded_hold_refuses(state).is_some()
 }
-/// The refusal for a supply open sent without the confirmation it needs
-/// (`supply_open_needs_confirmation`); None when it needs none or carries
-/// it. Closes are never refused.
+const SUPPLY_OPEN_REFUSAL: &str = "confirmation required: overpressure relief and the automatic supply closes are off (FC post-launch hold from the recording). Confirm the open in the app to send it.";
+/// How long an admitted confirmed open may wait for its dispatch.
+const SUPPLY_OPEN_PERMIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// At admission: the refusal for a supply open sent without the
+/// confirmation it needs (`supply_open_needs_confirmation`); None when it
+/// needs none, or carries it (then its dispatch may send it). Closes are
+/// never refused.
 pub(crate) fn supply_open_refusal(
     state: &AppState,
     cmd: &TelemetryCommand,
     confirmed: Option<&str>,
 ) -> Option<String> {
+    let supply = supply_open(state, cmd)?;
+    seeded_hold_refuses(state)?;
     if confirmed == Some(SUPPLY_OPEN_CONFIRM_ID) {
+        state.fc_phase.permit_supply_open(supply);
         return None;
     }
-    let needs = supply_open_needs_confirmation(state, &state.gse.lock().unwrap(), cmd);
-    needs.then(|| {
-        "confirmation required: overpressure relief and the automatic supply closes are off (FC post-launch hold from the recording). Confirm the open in the app to send it.".into()
-    })
+    Some(SUPPLY_OPEN_REFUSAL.into())
+}
+/// At dispatch, as the press is about to send `supply`'s open (0 Nitrogen,
+/// 1 Nitrous): refused unless a confirmed open was admitted for it, while a
+/// seeded FC hold lasts. Closes a race: a toggle admitted as a close that
+/// became an open meanwhile is not sent.
+pub(crate) fn supply_open_dispatch_refusal(state: &AppState, supply: usize) -> Option<String> {
+    seeded_hold_refuses(state)?;
+    (!state
+        .fc_phase
+        .take_supply_open_permit(supply, SUPPLY_OPEN_PERMIT))
+    .then(|| SUPPLY_OPEN_REFUSAL.into())
 }
 /// The action policy's confirmation for that open.
 pub(crate) fn supply_open_confirmation() -> crate::sequences::CommandConfirm {

@@ -159,8 +159,12 @@ state alone (the HITL column above).
   off (FC post-launch hold from the recording). Open anyway?"): the action policy serves
   the dialog with the control (`confirm`), and the station refuses an open sent without it
   (409 with the reason; the physical panel cannot confirm, so its open press is ignored
-  with that reason; an RRLS does not forward the confirmation). Closes are never gated
-  (`overpressure::supply_open_refusal`). A persistent notification says all of this. No hold
+  with that reason; an RRLS does not forward the confirmation, so it shows the control
+  disabled and the primary refuses a proxied open). Open or close is decided as dispatch
+  decides it (an open pending, else the confirmed state, else closed), and dispatch sends
+  an open during the hold only with a confirmation admitted for it in the last 10 s, so a
+  toggle admitted as a close that became an open is not sent. Closes are never gated
+  (`overpressure::supply_open_refusal`, `supply_open_dispatch_refusal`). A persistent notification says all of this. No hold
   is seeded, and a seeded hold does not count, in a station mode without a Flight Computer
   (test fire, or a current layout without one: noted at the mode switch, checked again each
   second while a hold is seeded, and the hold counts again once the FC is back). Reset all

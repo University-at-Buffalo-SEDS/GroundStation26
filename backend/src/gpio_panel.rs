@@ -806,4 +806,60 @@ mod panel_control_tests {
             }
         }
     }
+
+    /// A Nitrogen panel press that would open the supply during a seeded FC
+    /// hold is ignored with the reason (the panel cannot confirm); one that
+    /// closes it (open confirmed, or an open pending) is sent.
+    #[tokio::test]
+    async fn a_panel_supply_open_during_a_seeded_fc_hold_is_ignored() {
+        crate::mode_suite!(Normal, Testing, Hitl);
+        let state = crate::state::tests::test_app_state().await;
+        *state.state.lock().unwrap() = FlightState::Idle;
+        state.gse.lock().unwrap().engine.config.grouped_panel = false;
+        set(&state, Some(PanelMode::Valves), None).unwrap();
+        state
+            .fc_phase
+            .seed_hold_for_test(crate::gse::automatic_generation(&state));
+        let gpio = crate::gpio::GpioPins::new_isolated();
+        gpio.set_input_for_test(ALL_BUTTONS_ENABLE_PIN, true);
+        let allowed = Arc::new(Mutex::new(AllowedActions {
+            nitrogen: true,
+            ..Default::default()
+        }));
+        let (tx, mut rx) = mpsc::channel(4);
+        gpio.setup_input_pin(NITROGEN_TANK_VALVE_PIN).unwrap();
+        setup_button_callback(
+            state.clone(),
+            gpio.clone(),
+            allowed,
+            tx,
+            NITROGEN_TANK_VALVE_PIN,
+            |a| a.nitrogen,
+            TelemetryCommand::Nitrogen,
+            Duration::from_millis(1),
+        )
+        .unwrap();
+        let ignored = |state: &AppState| {
+            state
+                .notifications_snapshot()
+                .iter()
+                .filter(|n| n.message.contains("button press: confirmation required"))
+                .count()
+        };
+        gpio.trigger_input_for_test(NITROGEN_TANK_VALVE_PIN, true);
+        assert!(sent(&mut rx).is_empty());
+        assert_eq!(ignored(&state), 1);
+        // The pending open first: the GSE runtime has no valve report yet.
+        for (key_state, label) in [(false, "pending open"), (true, "confirmed open")] {
+            if key_state {
+                state.set_umbilical_valve_state(9, true);
+            } else {
+                state.set_pending_umbilical_valve_state(9, true);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            gpio.trigger_input_for_test(NITROGEN_TANK_VALVE_PIN, true);
+            assert_eq!(sent(&mut rx), ["Nitrogen"], "{label}: the close is sent");
+            assert_eq!(ignored(&state), 1, "{label}");
+        }
+    }
 }
