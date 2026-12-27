@@ -756,6 +756,8 @@ fn handle_command_inner(
         );
         return true;
     }
+    // Both refusals run inside this statement's GSE lock guard: GSE, then the
+    // FC hold and local flight state (the order used elsewhere; harmless).
     let degraded = overpressure::degraded_refusal(&state.gse.lock().unwrap(), cmd)
         .or_else(|| overpressure::seeded_hold_refusal(state, cmd));
     if let Some(reason) = degraded {
