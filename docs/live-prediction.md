@@ -314,7 +314,13 @@ mode, and which one is active:
   0.5 s before it, and that median is the tare (on top of any zero the DAQ
   applied). Thrust = (reading − tare)·g₀; the total impulse integrates it from
   ignition; the burn time is the time above 5 % of peak; the burn is
-  `complete` once the thrust has stayed under 5 % for 1 s.
+  `complete` once the thrust has stayed under 5 % for 1 s. Only that ends a
+  burn. When no sample has come for 5 s and the thrust had not fallen (under
+  5 % for at least the last 0.2 s of the data), `data_ended` is true and the
+  first note says "Data ended during the burn" and when: the impulse and the
+  peak are then lower bounds, there is no burn time and no knee, and neither
+  value is held against the prediction. The `label` next to
+  `measured_thrust_source` then ends in ": data ended during the burn".
 - `trajectory_weather`: thrust derived from the rocket's data and the weather
   (below).
 - `measured_thrust_source`: `load_cell` while the cell is live, else
@@ -326,7 +332,7 @@ mode, and which one is active:
   impulse, burn time, liquid burn, vapour burn, liquid→vapour transition from
   ignition, peak thrust.
 
-Each measured burn has `source`, `label`, `complete`, `ignition_ms`,
+Each measured burn has `source`, `label`, `complete`, `data_ended`, `ignition_ms`,
 `curve` (s from ignition, N), `total_impulse_ns`, `peak_thrust_n`,
 `burn_time_s`, `transition_s`, `liquid_burn_s`, `vapour_burn_s` and `notes`.
 The liquid→vapour knee is the burn report's detector

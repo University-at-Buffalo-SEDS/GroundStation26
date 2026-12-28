@@ -17,6 +17,11 @@ const BASELINE_TO_S: f64 = 0.5;
 /// The burn counts as over once thrust has stayed under 5 % of its peak this
 /// long (s).
 pub(crate) const BURNOUT_HOLD_S: f64 = 1.0;
+/// No sample for this long (s): the data has ended.
+const SILENT_S: f64 = 5.0;
+/// Ended data still shows the burn's end when thrust stayed under 5 % for
+/// this long (s) up to the last sample.
+const BURNOUT_AT_END_S: f64 = 0.2;
 /// Curve kept before ignition (s).
 const PRE_S: f64 = 0.5;
 
@@ -159,7 +164,9 @@ pub(crate) fn analyse(
 
 /// The thrust cell's burn from its samples (ms, kg) and the ox tank pressure
 /// (ms, psig): the first ignition in the buffer, tared to the reading before
-/// it. None before an ignition. `now_ms` decides whether the burn is over.
+/// it. None before an ignition. Only a fallen thrust ends a burn: data that
+/// stops under thrust (nothing for [`SILENT_S`] at `now_ms`) is said to have
+/// ended during the burn.
 pub(crate) fn load_cell_burn(
     samples: &[(i64, f64)],
     tank: &[(i64, f64)],
@@ -184,7 +191,9 @@ pub(crate) fn load_cell_burn(
         .unwrap_or(0.0);
     let newest = (b.last()?.0 - t_ign) as f64 / 1000.0;
     let quiet = newest - last_hot >= BURNOUT_HOLD_S;
-    let complete = quiet || (now_ms - b.last()?.0) as f64 / 1000.0 > 5.0;
+    let silent = (now_ms - b.last()?.0) as f64 / 1000.0 > SILENT_S;
+    let complete = quiet || silent && newest - last_hot >= BURNOUT_AT_END_S;
+    let last_n = curve.last()?[1];
     // Trim the tail a little after burnout.
     let end = last_hot + BURNOUT_HOLD_S;
     let curve: Vec<[f64; 2]> = curve.into_iter().filter(|p| p[0] <= end).collect();
@@ -196,6 +205,12 @@ pub(crate) fn load_cell_burn(
     let mut out = analyse(SOURCE_LOAD_CELL, label, curve, &tank, complete);
     out.ignition_ms = Some(t_ign);
     out.tare_kg = Some(compute::round(tare, 2));
+    if silent && !complete {
+        out.data_ended = true;
+        out.notes.push(format!(
+            "Data ended during the burn: the cell's last reading is {newest:.2} s after ignition, at {last_n:.0} N. The total impulse and the peak are at least the values shown; the burn time is not known."
+        ));
+    }
     out.notes.push(format!(
         "Tared to the cell's median of {BASELINE_FROM_S}–{BASELINE_TO_S} s before ignition ({tare:.1} kg), on top of any zero the DAQ applied."
     ));
@@ -231,13 +246,15 @@ pub(crate) fn series_from(
 pub(crate) fn comparison(p: &MotorPrediction, m: &MeasuredBurn) -> Vec<ComparisonRow> {
     let pick = |id: &str| p.motor.iter().find(|s| s.id == id).and_then(|s| s.value);
     let ph = p.phases.as_ref();
+    // A lower bound is no measurement to hold the prediction against.
+    let whole = |v: Option<f64>| v.filter(|_| !m.data_ended);
     let rows = [
         (
             "total_impulse_ns",
             "Total impulse",
             "N·s",
             pick("total_impulse_ns"),
-            m.total_impulse_ns,
+            whole(m.total_impulse_ns),
         ),
         (
             "burn_time_s",
@@ -272,7 +289,7 @@ pub(crate) fn comparison(p: &MotorPrediction, m: &MeasuredBurn) -> Vec<Compariso
             "Peak thrust",
             "N",
             pick("peak_thrust_n"),
-            m.peak_thrust_n,
+            whole(m.peak_thrust_n),
         ),
     ];
     rows.into_iter()

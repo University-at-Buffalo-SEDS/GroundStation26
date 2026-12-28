@@ -296,6 +296,11 @@ pub struct MeasuredBurn {
     /// Derived: `imu` or `kinematic`.
     pub form: Option<String>,
     pub complete: bool,
+    /// The thrust cell's data ended during the burn (`notes` says when,
+    /// first): the impulse and the peak are lower bounds, there is no burn
+    /// time, and the burn is never complete. Absent: false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub data_ended: bool,
     pub ignition_ms: Option<i64>,
     pub liftoff_ms: Option<i64>,
     pub tare_kg: Option<f64>,
@@ -966,8 +971,12 @@ fn block(inner: &Inner, setting: &str, mode: crate::station_mode::Mode, now: i64
     let dv = inner.derived.as_ref();
     let act = active(live.is_some(), lc, dv);
     let source = act.map(|m| m.source.as_str()).unwrap_or(SOURCE_NONE);
+    // The label is what every view shows, so it carries the ended data too.
     let label = act
-        .map(|m| m.label.clone())
+        .map(|m| match m.data_ended {
+            true => format!("{}: data ended during the burn", m.label),
+            false => m.label.clone(),
+        })
         .unwrap_or_else(|| "No measured thrust yet".into());
     let p = inner.prediction.as_ref();
     let comparison = match (p, act) {

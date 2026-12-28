@@ -376,6 +376,48 @@ fn the_recorded_fire_measures_its_impulse_burn_time_and_knee() {
     let live = measured::load_cell_burn(&half, &[], "Measured", t0 + 2_000).unwrap();
     assert!(!live.complete && live.burn_time_s.is_none());
     assert!(live.total_impulse_ns.unwrap() < got);
+    assert!(!live.data_ended, "still coming in");
+}
+
+/// Data that stops under thrust is no finished burn, however long ago it
+/// stopped and however high the thrust was.
+#[test]
+fn data_that_stops_under_thrust_ended_during_the_burn() {
+    let t0 = 1_800_000_000_000;
+    let reading = |t: f64, kg: f64| match t {
+        t if t < 0.0 => 2.0,
+        t if t < 4.0 => 2.0 + kg * (1.0 - 0.05 * t) * (1.0 + 0.01 * (t * 331.0).sin()),
+        _ => 2.0,
+    };
+    let of = |kg: f64, end_s: f64, now_s: f64| {
+        let samples: Vec<(i64, f64)> = (-400..)
+            .map(|i| f64::from(i) / 100.0)
+            .take_while(|t| *t <= end_s)
+            .map(|t| (t0 + (t * 1000.0).round() as i64, reading(t, kg)))
+            .collect();
+        let now = t0 + (now_s * 1000.0) as i64;
+        measured::load_cell_burn(&samples, &[], "Measured", now).unwrap()
+    };
+    for kg in [400.0, 620.0, 900.0] {
+        for end_s in [0.5, 2.0, 3.9] {
+            assert!(!of(kg, end_s, end_s + 1.0).data_ended);
+            for silent_s in [6.0, 3_600.0] {
+                let m = of(kg, end_s, end_s + silent_s);
+                assert!(m.data_ended && !m.complete, "{kg} kg, {end_s} s");
+                assert!(m.burn_time_s.is_none() && m.transition_s.is_none());
+                assert!(m.notes[0].starts_with("Data ended during the burn"));
+                assert!(m.notes[0].contains("at least"), "{}", m.notes[0]);
+                let rows = measured::comparison(&MotorPrediction::default(), &m);
+                assert!(rows.iter().all(|r| r.measured.is_none()), "{rows:?}");
+            }
+        }
+        // The end of the burn is in the data: 0.4 s of it are enough.
+        for (end_s, now_s) in [(4.4, 10.0), (6.0, 6.0), (6.0, 60.0)] {
+            let m = of(kg, end_s, now_s);
+            assert!(m.complete && !m.data_ended, "{kg} kg, {end_s} s");
+            assert!((m.burn_time_s.unwrap() - 4.0).abs() < 0.11);
+        }
+    }
 }
 
 /// A flight of the predictor's own model, sampled as the rocket would send
@@ -515,6 +557,13 @@ fn the_measured_source_switches_and_both_are_published() {
     assert_eq!(m["label"], "Measured: 1000 kg thrust cell (HTFP)");
     assert!(!m["comparison"].as_array().unwrap().is_empty());
     // The cell goes silent: the derived thrust is the measured one.
+    inner.load_cell.as_mut().unwrap().data_ended = true;
+    let cut = block(&inner, RUN_AUTO, Mode::Hitl, t0);
+    assert_eq!(
+        cut["measured"]["label"],
+        "Measured: 1000 kg thrust cell (HTFP): data ended during the burn"
+    );
+    inner.load_cell.as_mut().unwrap().data_ended = false;
     let later = block(&inner, RUN_AUTO, Mode::Hitl, t0 + CELL_LIVE_MS + 1);
     assert_eq!(later["measured"]["measured_thrust_source"], SOURCE_DERIVED);
     assert_eq!(later["measured"]["label"], LABEL_DERIVED);
