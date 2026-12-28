@@ -120,6 +120,9 @@ pub const FILL_DUMP_EMPTY_MASS_KG: &str = "fill_dump_empty_mass_kg";
 pub const FILL_DUMP_EMPTY_PRESSURE_PSI: &str = "fill_dump_empty_pressure_psi";
 pub const FILL_DUMP_EMPTY_HOLD_S: &str = "fill_dump_empty_hold_s";
 pub const FILL_DUMP_FAULT_MASS_KG: &str = "fill_dump_fault_mass_kg";
+pub const STREAM_VOICE_LEVELLING: &str = "stream_voice_levelling";
+pub const STREAM_VOICE_LEVEL_DBFS: &str = "stream_voice_level_dbfs";
+const STREAM_AUDIO_GROUP: &str = "Stream audio";
 const SUPPLY_GROUP: &str = "Fill system supply";
 const FILL_DUMP_GROUP: &str = "Fill and dump test";
 const FILL_DUMP_HELP: &str = "The full fill and dump test counts the tank as empty when the fill mass (against the fill's own tare) and the tank pressure stay at or below these values, with fresh readings, for the hold time. Stale or missing readings never count.\n\nOnly the test's result and the end of its recording use it: no valve is opened or closed by it, and Dump and Vent stay open when the test ends.";
@@ -239,6 +242,38 @@ pub const DEFINITIONS: &[Definition] = &[
         affects: "When every user's fill and dump test reports a load-cell fault.",
     },
     Definition {
+        id: STREAM_VOICE_LEVELLING,
+        label: "Level crew voices in the stream",
+        section: "network",
+        group: STREAM_AUDIO_GROUP,
+        unit: "",
+        kind: Kind::Integer,
+        min: 0.0,
+        max: 1.0,
+        step: 1.0,
+        default: 1.0,
+        help: "On (1): the station brings every voice in the stream's audio (each crew member, the radio and each commentary microphone) to about the same loudness, so a quiet microphone and a loud one land at the same level, and keeps the voices together from clipping. Off (0): the stream carries each voice as its microphone sent it.\n\nOnly the stream's audio changes. The voice chat itself, its recording, commands and the vehicle are not affected (docs/backend/crew-voice.md, \"Stream voice levelling\").",
+        edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "How loud each voice is in the stream every viewer hears; the voice chat itself is unchanged.",
+    },
+    Definition {
+        id: STREAM_VOICE_LEVEL_DBFS,
+        label: "Stream voice level",
+        section: "network",
+        group: STREAM_AUDIO_GROUP,
+        unit: "dBFS",
+        kind: Kind::Number,
+        min: -30.0,
+        max: -12.0,
+        step: 1.0,
+        default: -20.0,
+        help: "The loudness (short-term RMS, dB below full scale) each voice is brought to in the stream while levelling is on. Higher is louder; -20 suits speech next to camera sound.\n\nOnly the stream's audio uses it. The voice chat itself, its recording, commands and the vehicle are not affected.",
+        edit: EditPermission::SendCommands,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "How loud the voices are in the stream every viewer hears; the voice chat itself is unchanged.",
+    },
+    Definition {
         id: FC_HEADING_REFERENCE_DEG,
         label: "FC heading reference",
         section: "flight",
@@ -341,9 +376,59 @@ pub fn current() -> Values {
     }
 }
 
+/// One parameter's current value, read without copying the list (the
+/// stream's audio path reads it for every frame and must not allocate).
+pub fn value(id: &str) -> f64 {
+    #[cfg(not(test))]
+    {
+        match PUBLISHED.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(values) => values.get(id),
+            None => definition(id).map_or(f64::NAN, |d| d.default),
+        }
+    }
+    #[cfg(test)]
+    {
+        PUBLISHED.with(|cell| match cell.borrow().as_ref() {
+            Some(values) => values.get(id),
+            None => definition(id).map_or(f64::NAN, |d| d.default),
+        })
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
     PUBLISHED.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// Sets one value as if saved (tests of the code that reads it).
+#[cfg(test)]
+pub(crate) fn set_for_test(id: &'static str, value: f64) {
+    let mut values = current();
+    values.0.insert(id, value);
+    publish(values);
+}
+
+/// A parameter with named values: an on/off switch (`boolean`, two
+/// choices) or, past three options, a select (`choice`). The UI's settings
+/// rule; plain numbers have none.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Choice {
+    pub value: f64,
+    pub label: &'static str,
+}
+
+fn control(id: &str) -> Option<(&'static str, &'static [Choice])> {
+    const ON_OFF: &[Choice] = &[
+        Choice {
+            value: 1.0,
+            label: "On",
+        },
+        Choice {
+            value: 0.0,
+            label: "Off",
+        },
+    ];
+    (id == STREAM_VOICE_LEVELLING).then_some(("boolean", ON_OFF))
 }
 
 /// The N2 regulator's delivered pressure (psi): its set pressure, never above
@@ -417,6 +502,13 @@ pub struct ParameterView {
     pub editable: bool,
     pub updated_at_ms: Option<i64>,
     pub updated_by: Option<String>,
+    /// `boolean` (an on/off switch) when the parameter has named values;
+    /// absent for a plain number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<&'static str>,
+    /// The named values (`control`), absent for a plain number.
+    #[serde(skip_serializing_if = "<[Choice]>::is_empty")]
+    pub choices: &'static [Choice],
 }
 
 #[derive(Debug, Serialize)]
@@ -484,6 +576,8 @@ impl Store {
                         editable: principal.is_some_and(|p| d.edit.allows(p)),
                         updated_at_ms: saved.map(|s| s.updated_at_ms),
                         updated_by: saved.map(|s| s.updated_by.clone()),
+                        control: control(d.id).map(|(c, _)| c),
+                        choices: control(d.id).map_or(&[], |(_, c)| c),
                     }
                 })
                 .collect(),

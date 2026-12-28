@@ -8,6 +8,8 @@ mod floor;
 mod moderation;
 #[path = "voice/moderation_store.rs"]
 mod moderation_store;
+#[path = "voice/normalize.rs"]
+mod normalize;
 #[path = "voice/pairing.rs"]
 mod pairing;
 #[path = "voice/program.rs"]
@@ -122,6 +124,9 @@ struct BroadcastHistory {
     generation: u64,
     next: u64,
     frames: VecDeque<AudioFrame>,
+    /// Per-speaker levelling of the stream's audio (`normalize`), applied
+    /// as a frame enters the history, before any mix-level stage.
+    levels: normalize::Normalizer,
 }
 #[derive(Default)]
 pub(crate) struct VoiceHub {
@@ -177,11 +182,16 @@ impl VoiceHub {
         }
         history.next += 1;
         let sequence = history.next;
+        let created = std::time::Instant::now();
+        let mut pcm = pcm.to_vec();
+        history
+            .levels
+            .process(speaker, &mut pcm, created, normalize::Settings::current());
         history.frames.push_back(AudioFrame {
             sequence,
             speaker,
-            created: std::time::Instant::now(),
-            pcm: pcm.to_vec(),
+            created,
+            pcm,
             commentary,
         });
         while history.frames.len() > 45_000
@@ -200,6 +210,11 @@ impl VoiceHub {
         if let Some(state) = self.relay.get().and_then(std::sync::Weak::upgrade) {
             assert!(state.ready().await, "voice moderation state loads");
         }
+    }
+    /// The speaker left the call or commentary: its stream levelling state
+    /// is dropped (`normalize`).
+    async fn speaker_left(&self, speaker: u32) {
+        self.history.lock().await.levels.forget(speaker);
     }
     /// A frame `age` old in the mix, crew or commentary (tests).
     #[cfg(test)]
@@ -1321,6 +1336,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
         rebalance(&mut peers, limits.max_talkers, &state.claims);
         gone
     };
+    state.hub.speaker_left(id).await;
     // A place freed: whoever waits for one tries again.
     state.lobby.notify_waiters();
     if removed_by_admin {

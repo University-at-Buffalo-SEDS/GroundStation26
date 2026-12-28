@@ -474,6 +474,10 @@ async fn a_stream_manager_sets_the_voice_levels_in_the_stream_mix() {
         "{rows:?}"
     );
     // Applied as the audio is released: each sample of these frames is 257.
+    // Per-speaker levelling (voice::normalize) runs before this stage, as a
+    // frame enters the buffer; it is off here so the mix gain is measured
+    // alone.
+    crate::station_parameters::set_for_test(crate::station_parameters::STREAM_VOICE_LEVELLING, 0.0);
     let age = Duration::from_millis(saved["delay_seconds"].as_u64().unwrap() * 1000 + 2600);
     hub.push_aged_frame(7, false, age).await;
     hub.push_aged_frame(9, true, age).await;
@@ -481,6 +485,7 @@ async fn a_stream_manager_sets_the_voice_levels_in_the_stream_mix() {
     let frames = batch["frames"].as_array().unwrap();
     assert_eq!(first_sample(&frames[0]), 129, "voice chat at -6 dB");
     assert_eq!(first_sample(&frames[1]), 514, "commentary at +6 dB");
+    crate::station_parameters::reset_for_test();
 }
 
 /// "Deafen the stream" reaches the programme audio endpoint for every

@@ -78,6 +78,8 @@ targets (it does not mirror the primary's GSE settings), with the supercharge st
 | `fill_dump_empty_hold_s` | Empty: held for (integer) | s | 5-120 | 10 | As above |
 | `fill_dump_fault_mass_kg` | Sensor fault: mass below | kg | -5-0 | -0.5 | A fill mass below this is a load-cell fault, never empty; the test holds its state and shows the fault |
 | `fc_heading_reference_deg` | FC heading reference (section `flight`, card Vehicle attitude) | ° | 0-360 | 0 | The vehicle attitude's compass heading: the bearing the FC's +X faces when it calibrates on the pad (the FC has no magnetometer); the maps and watches point the rocket by it ([vehicle-attitude.md](../vehicle-attitude.md)) |
+| `stream_voice_levelling` | Level crew voices in the stream (section `network`, card Stream audio; `"control":"boolean"`, choices On = 1 / Off = 0) | | 0-1 (integer) | 1 | Stream voice levelling ([crew-voice.md](crew-voice.md#stream-voice-levelling)): each voice in the stream's audio brought to the same loudness; the voice chat itself is unchanged |
+| `stream_voice_level_dbfs` | Stream voice level (card Stream audio) | dBFS | -30 to -12 | -20 | The target loudness (short-term RMS) of each voice in the stream while levelling is on |
 
 The defaults reproduce what the diagrams drew before the parameters existed (N2 regulator 1000 psi, N2 bottle
 ≈2200 psi). The N2O default of 750 psi is just above the bottle's 745 psi vapour pressure, so until a lower value is set
@@ -144,6 +146,9 @@ All replies are JSON with `Cache-Control: no-store`. Refusals are `{"error": "..
 - Each parameter's definition also declares whether the UI confirms a change first and what the dialog says it
   affects; they are served with the parameter's `parameter:<id>` row of the settings access list
   ([settings-access.md](settings-access.md)), not in this list.
+- `control` and `choices` are present only for a parameter with named values: `"control":"boolean"` is an on/off
+  switch (an `integer` 0-1 with exactly two `choices`, `{value, label}`), shown as a switch rather than a number
+  field (the settings select rule: more than three options would be a select). Today only `stream_voice_levelling`.
 - `updated_at_ms`/`updated_by` are null for a parameter at its default.
 - `warnings` lists each set point above its regulator ([above](#set-point-above-a-regulator-warning)), empty when
   none: `{id, target, target_psi, regulator, regulator_label, regulator_psi, sections, basis, message}`. `regulator`

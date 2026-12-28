@@ -130,6 +130,7 @@ async fn connection(state: Arc<VoiceState>, mut socket: WebSocket) {
             }
         }
     }
+    state.hub.speaker_left(id).await;
     drop(seat);
 }
 

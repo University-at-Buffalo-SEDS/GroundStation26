@@ -226,11 +226,11 @@
       "sha256": "7378c37a3150ff07b8c97de0586cd2000483a2a10522e07a5b8a99ff1be1a500"
     },
     {
-      "bytes": 6125,
+      "bytes": 7632,
       "media_type": "application/json",
       "path": "config/station/station_parameters.json",
       "route": "/api/station/parameters",
-      "sha256": "e2851d4eeec8c517121f347d1db065e6c30ee1ce4b1247eda873f6c94c665709"
+      "sha256": "5bb6da7ed4a6bd1c8b0b7e0ebc31527e1c0f527aa2561b8023d7054e3bb9ada8"
     },
     {
       "bytes": 2268,

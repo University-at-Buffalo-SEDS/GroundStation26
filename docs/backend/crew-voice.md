@@ -50,6 +50,77 @@ camera MP4 archives or into standalone camera HLS URLs, and does not save a voic
 recording. Audio is held only in a bounded in-memory delay buffer. (Voice chat
 recording is a separate opt-in; see "Recording" below.)
 
+### Stream voice levelling
+
+Microphones differ by 20–30 dB (a headset next to the mouth, a laptop across
+the table, a watch on a wrist), so the station levels each voice in the
+stream's audio to about the same loudness. It is on by default.
+
+- **What is levelled.** Every source that enters the stream's audio is its
+  own speaker with its own level: each crew member, the RRLS radio (one
+  speaker for everything the radio receives) and each programme commentary
+  microphone. Levelling happens as a frame enters the stream's delay buffer
+  (`backend/src/voice/normalize.rs`, called from `VoiceHub::capture_source`),
+  per speaker and before any mix-level stage, so every later stream stage
+  sees levelled voices.
+- **What is not.** The voice chat itself is unchanged: participants hear
+  each other as each microphone sent it (the call relays the frame before
+  the stream copies it), and the radio bridge and the opt-in voice
+  recording (below) get the frames as sent too. Levelling in the call would
+  cost a per-listener processing step and change what operators are used
+  to hearing; the stream is where mixed microphones meet an audience.
+- **How.** Per 20 ms frame: the frame's RMS updates the speaker's level
+  (0.4 s attack, 3 s release; frames under -50 dBFS, or more than 15 dB under
+  the speaker's level, are pauses or noise and do not move it). The gain is
+  the target level over that level, held within ±18 dB. The gain is held
+  through pauses for 250 ms after the last frame above -50 dBFS; after that
+  it is never above 1 until the speaker talks again, so pauses, room noise
+  and silence are not pumped up, and a microphone that only ever sends noise is raised by at most the
+  18 dB cap. A new speaker starts at unity gain until it has spoken. The
+  gain moves in a straight line across each frame (no steps).
+- **No clipping.** A limiter keeps each speaker's peaks within its share of
+  a -1 dBFS ceiling: the ceiling divided by the number of voices heard in
+  the last second, and at most half of it for a single voice so a second
+  voice fits (instant attack, 150 ms release, every sample clamped to the
+  share). The stream page adds the voices' frames together, so their sum
+  stays under full scale. With three or more voices the shares shrink when
+  the newest voice's first frame arrives; the frames already queued from
+  before can add up to more for that moment.
+- **Bounded.** The state is a fixed table of 48 speakers (32 participants,
+  4 commentary microphones, the radio and spares), no heap. A speaker's
+  state is dropped when it leaves the call or commentary, after 30 s
+  without a frame (checked on every frame), or, if the table is full, the longest-silent speaker's
+  is reused. Turning levelling off drops every state. Nothing in the audio
+  path allocates beyond the stream buffer's existing copy of the frame.
+- **Settings.** Two station parameters in **Settings > Ground Station >
+  Network**, card **Stream audio** (command permission, confirmed like the
+  other station settings; [station-parameters.md](station-parameters.md)):
+  `stream_voice_levelling` (on/off, served with `"control":"boolean"` and
+  the choices On = 1 / Off = 0; default On) and `stream_voice_level_dbfs`
+  (the target, -30 to -12 dBFS short-term RMS, default -20, which sits well
+  next to camera sound). A change applies to the next frame. Off: the stream
+  carries each voice exactly as sent.
+- **CPU.** Measured 2026-12-27 on the development workstation (AMD Ryzen 9
+  7900X), release build, `normalize_cost` (below):
+
+  | Speakers at once | Host, per 20 ms | Share of one host core | Pi 5 estimate (×3.5) |
+  | --- | --- | --- | --- |
+  | 1 | 1.1 µs | 0.006 % | ≈ 4 µs (0.02 %) |
+  | 8 | 8.8 µs | 0.04 % | ≈ 31 µs (0.15 %) |
+  | 24 | 27 µs | 0.14 % | ≈ 95 µs (0.5 %) |
+
+  The Pi 5 column uses the same ×3.5 single-core factor as "Bandwidth and
+  CPU" below; it was not measured on a Pi (a Pi 4, about ×8, would need
+  about 0.2 ms per 20 ms for 24 speakers, 1 % of one core). About 1.1 µs per
+  speaker frame, linear in speakers; the figures include copying each frame
+  into the work buffer. The stream normally carries at
+  most four crew talkers (the talk floor), the radio and four commentary
+  microphones, so 24 is well past the real worst case.
+
+  ```sh
+  cargo test -p groundstation_backend --release normalize_cost -- --ignored --nocapture
+  ```
+
 The default is **push to talk**: hold the button or Space while the voice page has
 focus. Space does not activate while typing or using another control. Release,
 window blur, and hiding the page release push-to-talk. **Open mic** allows a
@@ -535,6 +606,17 @@ the floor through waiting, release, override and quiet yield.
 `voice::tests::thirty_two_bots_join_talk_and_leave_within_the_caps` is the
 load test in the normal suite (32 bots, every fourth Opus, 4 s);
 `voice_load_report` is the longer measurement run (see "Bandwidth and CPU").
+
+`voice::normalize::tests` cover the stream voice levelling: a -36 dBFS
+and a -8 dBFS talker land within 1.5 dB of each other and of the -20 dBFS
+target after convergence; pauses with noise under the gate are never raised
+and a noise-only microphone at most by the 18 dB cap; one full-scale voice
+stays under half the ceiling and three full-scale voices together never
+pass -1 dBFS; leaving (`forget`, a crew socket closing), idling and switching
+off free the state, which never exceeds 48 speakers; the call hears a quiet
+microphone byte for byte as sent while the stream gets it at the target;
+the radio and each commentary microphone are levelled as their own
+speakers; and the station parameters switch it off and set the target.
 
 `voice::moderation_tests` cover a full 24-person call (refusal text, a
 waiting client admitted when a place frees, no traffic while it waits),

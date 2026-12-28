@@ -199,7 +199,7 @@ fn rms(pcm: &[u8]) -> f64 {
 pub(super) struct Station {
     _root: crate::recording_export::tests::TestDirectory,
     app: Arc<AppState>,
-    hub: Arc<VoiceHub>,
+    pub(super) hub: Arc<VoiceHub>,
     address: std::net::SocketAddr,
 }
 

@@ -535,6 +535,32 @@
       "section": "mission"
     },
     {
+      "affects": "How loud each voice is in the stream every viewer hears; the voice chat itself is unchanged.",
+      "confirm": "required",
+      "editable": true,
+      "id": "parameter:stream_voice_levelling",
+      "label": "Level crew voices in the stream",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "network"
+    },
+    {
+      "affects": "How loud the voices are in the stream every viewer hears; the voice chat itself is unchanged.",
+      "confirm": "required",
+      "editable": true,
+      "id": "parameter:stream_voice_level_dbfs",
+      "label": "Stream voice level",
+      "requires": [
+        [
+          "send_commands"
+        ]
+      ],
+      "section": "network"
+    },
+    {
       "affects": "The rocket heading every user's maps and watches show.",
       "confirm": "required",
       "editable": true,

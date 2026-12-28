@@ -1267,7 +1267,9 @@ and FlightForge can use (FC launch site, pad, station position, rocket's latest 
 (regulator set pressures, N2 bottle pressure): each with `id`, `label`, `section` (a Settings > Ground
 Station section key), `group` (one card per group), `unit`, `type` (`number`/`integer`), `min`/`max`/`step`,
 `default`, `value`, `configured`, `help`, `edit_permission` (`send_commands`; `admin` reserved), `editable`
-for this account, `updated_at_ms`/`updated_by`, plus the list's `revision` and `warnings` (each fill or GSE
+for this account, `updated_at_ms`/`updated_by`, on a row with named values also `control` (`boolean`: an
+on/off switch) and `choices` (`[{value, label}]`; `stream_voice_levelling`, stream voice levelling in
+`docs/backend/crew-voice.md`), plus the list's `revision` and `warnings` (each fill or GSE
 pressure set point above its regulator's set pressure: `id`, `target`, `target_psi`, `regulator`,
 `regulator_label`, `regulator_psi`, `sections`, `basis`, `message`; the nitrous tank target is checked
 against the N2 regulator when the tank is supercharged (GSE Supercharge configured) or the state is not

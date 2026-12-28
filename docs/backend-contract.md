@@ -737,6 +737,23 @@ the same shape as the fire and flight list previews (thrust in N for a ground te
 for a flight; about 40 points, the peak and the end kept; null below two points) for the Motors
 and Flight grids.
 
+## Station parameters with named values
+
+Full description: [station-parameters.md](backend/station-parameters.md).
+
+- A row of `GET /api/station/parameters` may add `control` and `choices`
+  (absent on plain number rows). `"control":"boolean"`: an on/off switch,
+  an `integer` 0-1 with exactly two `choices` `[{value, label}]`; show a
+  switch, not a number field, and write the chosen `value` as before with
+  `PUT /api/station/parameters`. More than three named values would be a
+  select (the settings select rule).
+- Rows `stream_voice_levelling` (section `network`, group "Stream audio",
+  boolean, default 1 = On) and `stream_voice_level_dbfs` (number, -30 to
+  -12 dBFS, default -20): stream voice levelling
+  ([crew-voice.md](backend/crew-voice.md#stream-voice-levelling)). The
+  stream's audio frames (`/api/media-assets/program/audio`) keep their
+  shape; only their levels change.
+
 ## HITL valve warning on an RRLS
 
 Full description: [backend/rrls.md](backend/rrls.md) ("Requests through the primary station");

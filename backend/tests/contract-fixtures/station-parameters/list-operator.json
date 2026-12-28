@@ -134,6 +134,55 @@
       "value": -0.5
     },
     {
+      "choices": [
+        {
+          "label": "On",
+          "value": 1.0
+        },
+        {
+          "label": "Off",
+          "value": 0.0
+        }
+      ],
+      "configured": false,
+      "control": "boolean",
+      "default": 1.0,
+      "edit_permission": "send_commands",
+      "editable": true,
+      "group": "Stream audio",
+      "help": "On (1): the station brings every voice in the stream's audio (each crew member, the radio and each commentary microphone) to about the same loudness, so a quiet microphone and a loud one land at the same level, and keeps the voices together from clipping. Off (0): the stream carries each voice as its microphone sent it.\n\nOnly the stream's audio changes. The voice chat itself, its recording, commands and the vehicle are not affected (docs/backend/crew-voice.md, \"Stream voice levelling\").",
+      "id": "stream_voice_levelling",
+      "label": "Level crew voices in the stream",
+      "max": 1.0,
+      "min": 0.0,
+      "section": "network",
+      "step": 1.0,
+      "type": "integer",
+      "unit": "",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": 1.0
+    },
+    {
+      "configured": false,
+      "default": -20.0,
+      "edit_permission": "send_commands",
+      "editable": true,
+      "group": "Stream audio",
+      "help": "The loudness (short-term RMS, dB below full scale) each voice is brought to in the stream while levelling is on. Higher is louder; -20 suits speech next to camera sound.\n\nOnly the stream's audio uses it. The voice chat itself, its recording, commands and the vehicle are not affected.",
+      "id": "stream_voice_level_dbfs",
+      "label": "Stream voice level",
+      "max": -12.0,
+      "min": -30.0,
+      "section": "network",
+      "step": 1.0,
+      "type": "number",
+      "unit": "dBFS",
+      "updated_at_ms": null,
+      "updated_by": null,
+      "value": -20.0
+    },
+    {
       "configured": false,
       "default": 0.0,
       "edit_permission": "send_commands",
