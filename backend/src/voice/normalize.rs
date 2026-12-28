@@ -6,24 +6,34 @@
 //! the RRLS radio and each commentary microphone) is its own speaker with
 //! its own state. Per 20 ms frame:
 //!
-//! 1. Level: the frame's RMS. Frames below the absolute gate (-50 dBFS) or
-//!    more than 15 dB under the speaker's level are pauses or noise and do
-//!    not move the level; louder frames move it with a 0.4 s attack and a
-//!    3 s release (short-term RMS, LUFS-like gating).
-//! 2. Gain: target / level, held within ±18 dB. 250 ms after the last frame
-//!    above the gate the gain is at most 1 (never a boost), so silence and
-//!    room noise are not pumped up between phrases; a speaker's first
-//!    frames use unity gain until it has spoken.
-//! 3. Limiter: the frame's peak may not pass the speaker's share of the
+//! 1. Voice or not: a frame is voice when its RMS is at least -50 dBFS and
+//!    6 dB over the speaker's noise floor. The floor follows the quietest
+//!    frames at once and rises 3 dB/s otherwise, so steady room, fan or wind
+//!    noise stops counting as voice within seconds, while speech, with its
+//!    pauses between syllables, keeps the floor low.
+//! 2. Level: voice frames move the speaker's level, in dB (a single pop
+//!    moves it about 1.5 dB): the first ten are averaged (no single frame
+//!    seeds it), then a 0.4 s attack and a 3 s release, so a shouted second
+//!    or a pop fades out of it again.
+//! 3. Gain: target - level, held within ±18 dB. 250 ms after the last voice
+//!    frame the gain is at most 1 (never a boost), so silence and noise are
+//!    not pumped up between phrases or on an open microphone with nobody
+//!    talking; a speaker's first frames use unity gain until it has spoken.
+//! 4. Limiter: the frame's peak may not pass the speaker's share of the
 //!    mix ceiling (-1 dBFS split over the speakers heard in the last
 //!    second, at most half of it for one speaker), with an instant attack
-//!    and a 150 ms release, and every sample is clamped to that share. The
+//!    and a 60 ms release, and every sample is clamped to that share. The
 //!    stream page adds the speakers' frames together, so the shares keep
 //!    their sum within full scale.
 //!
-//! The gain moves in a straight line across each frame (no steps). State is
+//!    In a frame where the limiter cuts the gain, the frame starts at the
+//!    cut gain, so a loud onset is turned down, not clipped.
+//!
+//! Otherwise the gain moves in a straight line across each frame (no
+//! steps), also back to unity when levelling is switched off. State is
 //! a fixed array of `MAX_SPEAKERS` slots, no heap: a speaker's slot is freed
-//! when it leaves (`forget`), after `IDLE` without frames, or, when every
+//! when it leaves (`forget`), after `IDLE` without frames (a speaker back
+//! after that starts afresh), or, when every
 //! slot is taken, the longest-silent speaker's slot is reused. Nothing here
 //! allocates.
 use std::time::{Duration, Instant};
@@ -36,17 +46,23 @@ const CEILING: f32 = 0.891_250_9 * FULL_SCALE;
 /// One speaker alone keeps half the ceiling, so a second voice fits.
 const MIN_SHARES: usize = 2;
 /// Frames under this RMS (-50 dBFS) are silence or noise.
-const ABSOLUTE_GATE: f32 = 0.003_162_278 * FULL_SCALE;
-/// Frames this far under the speaker's level do not move it (15 dB).
-const RELATIVE_GATE: f32 = 0.177_827_9;
+const ABSOLUTE_GATE_DB: f32 = -50.0;
+/// A voice frame is at least this far over the speaker's noise floor.
+const OVER_FLOOR_DB: f32 = 6.0;
+/// The noise floor rises this much per frame (3 dB/s) when not pulled down.
+const FLOOR_RISE_DB: f32 = 0.06;
+/// Voice frames averaged before the level is smoothed.
+const WARMUP: u16 = 10;
 /// Gain limits, ±18 dB.
 pub(super) const MAX_GAIN: f32 = 7.943_282;
-const MIN_GAIN: f32 = 1.0 / MAX_GAIN;
-/// Level smoothing per frame: 0.4 s attack, 3 s release (1 - e^(-20ms/τ)).
+const MAX_GAIN_DB: f32 = 18.0;
+/// Level smoothing per voice frame: 0.4 s attack, 3 s release
+/// (1 - e^(-20ms/τ)).
 const LEVEL_ATTACK: f32 = 0.048_770_6;
 const LEVEL_RELEASE: f32 = 0.006_644_5;
-/// Limiter release per frame (150 ms).
-const LIMITER_RELEASE: f32 = 0.124_826_7;
+/// Limiter release per frame, in dB (60 ms: the cut shrinks to e^(-1/3)
+/// of itself each frame), so a pop ducks the speech after it only briefly.
+const LIMITER_RELEASE: f32 = 0.716_531_3;
 /// After the last voiced frame the gain is held this long (pauses between
 /// syllables and words), then never above 1 until the speaker talks again.
 const HOLD: Duration = Duration::from_millis(250);
@@ -101,14 +117,33 @@ impl Settings {
 struct Slot {
     speaker: u32,
     last_frame: Instant,
-    /// Last frame above the gate (the ceiling's share counts it).
+    /// Last voice frame (the hold and the ceiling's share count it).
     last_voiced: Option<Instant>,
-    /// Smoothed mean square of voiced frames; 0 until it has spoken.
-    level: f32,
+    /// Smoothed level of voice frames, dBFS.
+    level_db: f32,
+    /// Voice frames in the level so far, up to `WARMUP`; 0: not spoken yet.
+    warm: u16,
+    /// Noise floor, dBFS.
+    floor_db: f32,
     /// Gain at the end of the last frame (the next frame starts from it).
     gain: f32,
     /// Limiter gain, ≤ 1.
     limiter: f32,
+}
+
+impl Slot {
+    fn new(speaker: u32, now: Instant) -> Self {
+        Self {
+            speaker,
+            last_frame: now,
+            last_voiced: None,
+            level_db: 0.0,
+            warm: 0,
+            floor_db: ABSOLUTE_GATE_DB,
+            gain: 1.0,
+            limiter: 1.0,
+        }
+    }
 }
 
 /// The per-speaker states of the stream's audio.
@@ -129,9 +164,21 @@ fn sample(pcm: &[u8], i: usize) -> f32 {
     f32::from(i16::from_le_bytes([pcm[2 * i], pcm[2 * i + 1]]))
 }
 
+/// Applies a gain moving in a straight line from `start` to `end` across
+/// the frame, every sample within `limit`.
+fn ramp(pcm: &mut [u8], start: f32, end: f32, limit: f32) {
+    let step = (end - start) / SAMPLES as f32;
+    for i in 0..SAMPLES {
+        let g = start + step * (i + 1) as f32;
+        let y = (sample(pcm, i) * g).clamp(-limit, limit);
+        pcm[2 * i..2 * i + 2].copy_from_slice(&(y.round() as i16).to_le_bytes());
+    }
+}
+
 impl Normalizer {
     /// Levels one frame of `speaker` in place (PCM16 little endian, 320
-    /// samples). Off: the frame is left as sent and every state dropped.
+    /// samples). Off: the speaker's first frame returns to unity, then
+    /// frames are left as sent.
     pub(super) fn process(
         &mut self,
         speaker: u32,
@@ -139,11 +186,11 @@ impl Normalizer {
         now: Instant,
         settings: Settings,
     ) {
-        if !settings.enabled {
-            self.slots = [None; MAX_SPEAKERS];
+        if pcm.len() != SAMPLES * 2 {
             return;
         }
-        if pcm.len() != SAMPLES * 2 {
+        if !settings.enabled {
+            self.release(speaker, pcm, now);
             return;
         }
         // Analysis: RMS and peak of the frame as sent.
@@ -153,8 +200,8 @@ impl Normalizer {
             energy += x * x;
             peak = peak.max(x.abs());
         }
-        let mean_square = energy / SAMPLES as f32;
-        let voiced = mean_square >= ABSOLUTE_GATE * ABSOLUTE_GATE;
+        let mean_square = energy / (SAMPLES as f32 * FULL_SCALE * FULL_SCALE);
+        let frame_db = 10.0 * mean_square.max(1e-12).log10();
 
         // The slot, and how many speakers share the ceiling.
         let index = self.slot(speaker, now);
@@ -172,24 +219,31 @@ impl Normalizer {
             return;
         };
         slot.last_frame = now;
+        let voiced = frame_db >= ABSOLUTE_GATE_DB && frame_db >= slot.floor_db + OVER_FLOOR_DB;
+        slot.floor_db = if frame_db < slot.floor_db {
+            frame_db
+        } else {
+            (slot.floor_db + FLOOR_RISE_DB).min(frame_db)
+        };
         if voiced {
             slot.last_voiced = Some(now);
-            if slot.level <= 0.0 {
-                slot.level = mean_square;
-            } else if mean_square >= slot.level * RELATIVE_GATE * RELATIVE_GATE {
-                let rate = if mean_square > slot.level {
+            if slot.warm < WARMUP {
+                slot.warm += 1;
+                slot.level_db += (frame_db - slot.level_db) / f32::from(slot.warm);
+            } else {
+                let rate = if frame_db > slot.level_db {
                     LEVEL_ATTACK
                 } else {
                     LEVEL_RELEASE
                 };
-                slot.level += (mean_square - slot.level) * rate;
+                slot.level_db += (frame_db - slot.level_db) * rate;
             }
         }
 
-        // Gain: the target over the level, never a boost below the gate.
-        let target = FULL_SCALE * 10f32.powf(settings.target_dbfs / 20.0);
-        let mut gain = if slot.level > 0.0 {
-            (target / slot.level.sqrt()).clamp(MIN_GAIN, MAX_GAIN)
+        // Gain: the target over the level, never a boost after the hold.
+        let mut gain = if slot.warm > 0 {
+            let db = (settings.target_dbfs - slot.level_db).clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+            10f32.powf(db / 20.0)
         } else {
             1.0
         };
@@ -210,20 +264,35 @@ impl Normalizer {
         slot.limiter = if needed < slot.limiter {
             needed
         } else {
-            (slot.limiter + (1.0 - slot.limiter) * LIMITER_RELEASE).min(needed)
+            slot.limiter.powf(LIMITER_RELEASE).min(needed)
         };
         let end = gain * slot.limiter;
-        let start = slot.gain;
+        // A cut takes effect from the frame's first sample (no clipping on
+        // a loud onset); otherwise a straight line from the last gain.
+        let start = if peak * slot.gain > share {
+            end
+        } else {
+            slot.gain
+        };
         slot.gain = end;
+        ramp(pcm, start, end, share);
+    }
 
-        // Apply: a straight line from the last frame's gain, every sample
-        // within the share.
-        let step = (end - start) / SAMPLES as f32;
-        for i in 0..SAMPLES {
-            let g = start + step * (i + 1) as f32;
-            let y = (sample(pcm, i) * g).clamp(-share, share);
-            let out = y.round() as i16;
-            pcm[2 * i..2 * i + 2].copy_from_slice(&out.to_le_bytes());
+    /// Levelling is off: this speaker's frame returns from its gain to unity
+    /// in a straight line and its state is dropped; idle states go too.
+    fn release(&mut self, speaker: u32, pcm: &mut [u8], now: Instant) {
+        for slot in &mut self.slots {
+            match slot {
+                Some(s) if s.speaker == speaker => {
+                    let start = s.gain;
+                    *slot = None;
+                    if start != 1.0 {
+                        ramp(pcm, start, 1.0, FULL_SCALE - 1.0);
+                    }
+                }
+                Some(s) if now.saturating_duration_since(s.last_frame) >= IDLE => *slot = None,
+                _ => {}
+            }
         }
     }
 
@@ -249,7 +318,13 @@ impl Normalizer {
         let mut oldest = (0usize, now);
         for (k, slot) in self.slots.iter_mut().enumerate() {
             match slot {
-                Some(s) if s.speaker == speaker => own = Some(k),
+                Some(s) if s.speaker == speaker => {
+                    // Back after IDLE: starts afresh, no stale level.
+                    if now.saturating_duration_since(s.last_frame) >= IDLE {
+                        *s = Slot::new(speaker, now);
+                    }
+                    own = Some(k);
+                }
                 Some(s) if now.saturating_duration_since(s.last_frame) >= IDLE => {
                     *slot = None;
                     free.get_or_insert(k);
@@ -268,14 +343,7 @@ impl Normalizer {
             return k;
         }
         let k = free.unwrap_or(oldest.0);
-        self.slots[k] = Some(Slot {
-            speaker,
-            last_frame: now,
-            last_voiced: None,
-            level: 0.0,
-            gain: 1.0,
-            limiter: 1.0,
-        });
+        self.slots[k] = Some(Slot::new(speaker, now));
         k
     }
 }

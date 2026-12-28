@@ -117,16 +117,6 @@ fn silence_and_noise_are_never_boosted_past_the_cap() {
         levels.process(3, &mut zeros, now, settings);
         assert!(zeros.iter().all(|b| *b == 0));
     }
-    // A microphone that only ever sends noise above the gate (a fan at
-    // -44 dBFS) is raised at most by the gain cap, +18 dB.
-    let mut fan = Normalizer::default();
-    for i in 0..150 {
-        let sent = noise(-44.0, &mut seed);
-        let mut frame = sent.clone();
-        fan.process(2, &mut frame, start + FRAME * i as u32, settings);
-        let cap = 20.0 * MAX_GAIN.log10();
-        assert!(dbfs(&frame) <= dbfs(&sent) + cap + 0.1);
-    }
     assert!((20.0 * MAX_GAIN.log10() - 18.0).abs() < 0.01);
 }
 
@@ -202,17 +192,162 @@ fn a_speaker_leaving_frees_its_state_and_the_states_stay_bounded() {
         levels.process(speaker, &mut voice(-30.0, 0), start + IDLE, settings);
     }
     assert_eq!(levels.tracked(), MAX_SPEAKERS);
-    // Off drops every state.
-    levels.process(
-        1,
-        &mut voice(-30.0, 0),
-        start + IDLE,
-        Settings {
-            enabled: false,
-            ..settings
-        },
-    );
+    // Off: a speaker's state is dropped with its next frame (ramped back to
+    // unity), the others' by the idle sweep.
+    let off = Settings {
+        enabled: false,
+        ..settings
+    };
+    levels.process(299, &mut voice(-30.0, 0), start + IDLE, off);
+    assert_eq!(levels.tracked(), MAX_SPEAKERS - 1);
+    levels.process(1, &mut voice(-30.0, 0), start + IDLE * 2, off);
     assert_eq!(levels.tracked(), 0);
+}
+
+/// Mean output level (dBFS) of the voiced frames of `talking` in `range`.
+fn voiced_mean(outputs: &[(usize, f32)], range: std::ops::Range<usize>) -> f32 {
+    let picked: Vec<f32> = outputs
+        .iter()
+        .filter(|(i, _)| range.contains(i) && i % 15 < 10)
+        .map(|(_, level)| *level)
+        .collect();
+    picked.iter().sum::<f32>() / picked.len() as f32
+}
+
+#[test]
+fn one_loud_second_or_a_pop_does_not_set_the_level_for_good() {
+    let settings = Settings::default();
+    let start = Instant::now();
+    // One second shouted (-6 dBFS), then 30 s of normal speech (-26 dBFS):
+    // the level follows the speech down again.
+    let mut levels = Normalizer::default();
+    let mut out = Vec::new();
+    for i in 0..1550 {
+        let mut frame = talking(if i < 50 { -6.0 } else { -26.0 }, i);
+        levels.process(1, &mut frame, start + FRAME * i as u32, settings);
+        out.push((i, dbfs(&frame)));
+    }
+    let late = voiced_mean(&out, 1300..1550);
+    assert!(
+        (late + 20.0).abs() <= 1.5,
+        "after the shout: {late:.1} dBFS"
+    );
+    // A single full-scale pop in steady speech: the limiter ducks the
+    // next 200 ms, then the speech is back within 1.5 dB of the target
+    // (the pop moved the level about 1.4 dB, which the release takes out).
+    let mut levels = Normalizer::default();
+    let mut out = Vec::new();
+    for i in 0..300 {
+        let mut frame = if i == 150 {
+            voice(0.0, i)
+        } else {
+            talking(-30.0, i)
+        };
+        levels.process(1, &mut frame, start + FRAME * i as u32, settings);
+        out.push((i, dbfs(&frame)));
+    }
+    let after = voiced_mean(&out, 165..300);
+    assert!(
+        (after + 20.0).abs() <= 1.5,
+        "after the pop: {after:.1} dBFS"
+    );
+}
+
+#[test]
+fn a_loud_onset_is_limited_without_clipping() {
+    let settings = Settings::default();
+    let start = Instant::now();
+    let mut levels = Normalizer::default();
+    // A quiet talker (+16 dB of gain) suddenly speaks 30 dB louder.
+    for i in 0..100 {
+        levels.process(1, &mut voice(-36.0, i), start + FRAME * i as u32, settings);
+    }
+    let mut frame = voice(-6.0, 100);
+    levels.process(1, &mut frame, start + FRAME * 100, settings);
+    let share = CEILING / 2.0;
+    let clamped = samples(&frame).filter(|x| x.abs() >= share - 1.0).count();
+    assert!(clamped <= 2, "{clamped} of {SAMPLES} samples clamped");
+    assert!(peak(&frame) <= share + 1.0);
+}
+
+#[test]
+fn steady_noise_is_not_a_voice() {
+    let settings = Settings::default();
+    let start = Instant::now();
+    let mut seed = 11;
+    // A fan at -44 dBFS on an open microphone: no lasting boost.
+    let mut fan = Normalizer::default();
+    for i in 0..500 {
+        let sent = noise(-44.0, &mut seed);
+        let mut frame = sent.clone();
+        fan.process(2, &mut frame, start + FRAME * i as u32, settings);
+        let cap = 20.0 * MAX_GAIN.log10();
+        assert!(dbfs(&frame) <= dbfs(&sent) + cap + 0.1);
+        if i >= 250 {
+            assert!(dbfs(&frame) <= dbfs(&sent) + 0.1, "frame {i} boosted");
+        }
+    }
+    // Six such open microphones do not shrink a real talker's share.
+    let mut mix = Normalizer::default();
+    let mut out = Vec::new();
+    for i in 0..500 {
+        let now = start + FRAME * i as u32;
+        for mic in 10..16 {
+            mix.process(mic, &mut noise(-44.0, &mut seed), now, settings);
+        }
+        let mut frame = talking(-30.0, i);
+        mix.process(1, &mut frame, now, settings);
+        out.push((i, dbfs(&frame)));
+    }
+    let talker = voiced_mean(&out, 400..500);
+    assert!((talker + 20.0).abs() <= 1.5, "talker {talker:.1} dBFS");
+}
+
+#[test]
+fn a_returning_speaker_starts_fresh_after_idle() {
+    let settings = Settings::default();
+    let start = Instant::now();
+    let mut levels = Normalizer::default();
+    for i in 0..50 {
+        levels.process(1, &mut talking(-6.0, i), start + FRAME * i as u32, settings);
+    }
+    // Back after more than IDLE without a frame, at a normal level.
+    let back = start + FRAME * 50 + IDLE;
+    let mut out = Vec::new();
+    for i in 0..60 {
+        let mut frame = talking(-30.0, i);
+        levels.process(1, &mut frame, back + FRAME * i as u32, settings);
+        out.push((i, dbfs(&frame)));
+    }
+    let level = voiced_mean(&out, 15..60);
+    assert!((level + 20.0).abs() <= 2.0, "{level:.1} dBFS");
+}
+
+#[test]
+fn turning_levelling_off_ramps_back_to_unity() {
+    let settings = Settings::default();
+    let start = Instant::now();
+    let mut levels = Normalizer::default();
+    for i in 0..100 {
+        levels.process(1, &mut voice(-36.0, i), start + FRAME * i as u32, settings);
+    }
+    let off = Settings {
+        enabled: false,
+        ..settings
+    };
+    // The first frame after off moves from the levelled gain to unity...
+    let sent = voice(-36.0, 100);
+    let mut frame = sent.clone();
+    levels.process(1, &mut frame, start + FRAME * 100, off);
+    let head = |pcm: &[u8]| samples(pcm).take(40).map(f32::abs).sum::<f32>();
+    let tail = |pcm: &[u8]| samples(pcm).skip(310).map(f32::abs).sum::<f32>();
+    assert!(head(&frame) > 3.0 * head(&sent), "no ramp: a step to unity");
+    assert!((tail(&frame) / tail(&sent) - 1.0).abs() < 0.25);
+    // ...and from then on the stream carries the frame as sent.
+    let sent = voice(-36.0, 101);
+    let mut frame = sent.clone();
+    levels.process(1, &mut frame, start + FRAME * 101, off);
+    assert_eq!(frame, sent);
 }
 
 #[tokio::test]
@@ -335,7 +470,9 @@ async fn the_station_setting_turns_levelling_off_and_sets_its_target() {
     let last = hub.history.lock().await.frames.back().unwrap().pcm.clone();
     assert!((dbfs(&last) + 14.0).abs() <= 1.5, "{:.1} dBFS", dbfs(&last));
     p::set_for_test(p::STREAM_VOICE_LEVELLING, 0.0);
-    let sent = voice(-34.0, 50);
+    // One frame ramps back to unity, then frames are as sent.
+    hub.capture(1, &voice(-34.0, 50)).await;
+    let sent = voice(-34.0, 51);
     hub.capture(1, &sent).await;
     assert_eq!(hub.history.lock().await.frames.back().unwrap().pcm, sent);
     assert_eq!(hub.history.lock().await.levels.tracked(), 0);

@@ -69,28 +69,42 @@ stream's audio to about the same loudness. It is on by default.
   recording (below) get the frames as sent too. Levelling in the call would
   cost a per-listener processing step and change what operators are used
   to hearing; the stream is where mixed microphones meet an audience.
-- **How.** Per 20 ms frame: the frame's RMS updates the speaker's level
-  (0.4 s attack, 3 s release; frames under -50 dBFS, or more than 15 dB under
-  the speaker's level, are pauses or noise and do not move it). The gain is
-  the target level over that level, held within ±18 dB. The gain is held
-  through pauses for 250 ms after the last frame above -50 dBFS; after that
-  it is never above 1 until the speaker talks again, so pauses, room noise
-  and silence are not pumped up, and a microphone that only ever sends noise is raised by at most the
-  18 dB cap. A new speaker starts at unity gain until it has spoken. The
-  gain moves in a straight line across each frame (no steps).
+- **How.** Per 20 ms frame:
+  - *Voice or noise.* A frame is voice when its RMS is at least -50 dBFS and
+    6 dB over the speaker's noise floor. The floor follows the quietest
+    frames at once and otherwise rises 3 dB/s, so steady room, fan or wind
+    noise on an open microphone stops counting as voice within seconds,
+    while speech, with its pauses between syllables, keeps the floor low.
+  - *Level.* Voice frames move the speaker's level, in dB: the first ten
+    are averaged (no single frame sets it), then a 0.4 s attack and a 3 s
+    release. A pop moves it about 1.5 dB, and a shouted second fades out of
+    it again within a few seconds of normal speech.
+  - *Gain.* The target level minus that level, held within ±18 dB. The
+    gain is held through pauses for 250 ms after the last voice frame;
+    after that it is never above 1 until the speaker talks again, so
+    pauses, silence and noise-only microphones are not pumped up (noise
+    gets at most the 18 dB cap for the few seconds before the floor learns
+    it). A new speaker starts at unity gain until it has spoken. The gain
+    moves in a straight line across each frame (no steps).
 - **No clipping.** A limiter keeps each speaker's peaks within its share of
   a -1 dBFS ceiling: the ceiling divided by the number of voices heard in
   the last second, and at most half of it for a single voice so a second
-  voice fits (instant attack, 150 ms release, every sample clamped to the
-  share). The stream page adds the voices' frames together, so their sum
+  voice fits (instant attack, 60 ms release, every sample clamped to the
+  share). In a frame where the limiter cuts the gain the frame starts at
+  the cut gain, so a loud onset is turned down rather than clipped. Only
+  voice frames count as voices heard, so open microphones with noise do
+  not shrink a talker's share. The stream page adds the voices' frames together, so their sum
   stays under full scale. With three or more voices the shares shrink when
   the newest voice's first frame arrives; the frames already queued from
   before can add up to more for that moment.
 - **Bounded.** The state is a fixed table of 48 speakers (32 participants,
   4 commentary microphones, the radio and spares), no heap. A speaker's
   state is dropped when it leaves the call or commentary, after 30 s
-  without a frame (checked on every frame), or, if the table is full, the longest-silent speaker's
-  is reused. Turning levelling off drops every state. Nothing in the audio
+  without a frame (checked on every frame; a speaker back after that starts
+  afresh), or, if the table is full, the longest-silent speaker's is
+  reused. When levelling is turned off, each speaker's next frame returns
+  from its gain to unity in a straight line and its state is dropped; the
+  rest go with the idle check. Nothing in the audio
   path allocates beyond the stream buffer's existing copy of the frame.
 - **Settings.** Two station parameters in **Settings > Ground Station >
   Network**, card **Stream audio** (command permission, confirmed like the
@@ -101,17 +115,18 @@ stream's audio to about the same loudness. It is on by default.
   next to camera sound). A change applies to the next frame. Off: the stream
   carries each voice exactly as sent.
 - **CPU.** Measured 2026-12-27 on the development workstation (AMD Ryzen 9
-  7900X), release build, `normalize_cost` (below):
+  7900X), release build (thin LTO: the fat-LTO link did not fit the build
+  machine's memory limit that day), `normalize_cost` (below):
 
   | Speakers at once | Host, per 20 ms | Share of one host core | Pi 5 estimate (×3.5) |
   | --- | --- | --- | --- |
   | 1 | 1.1 µs | 0.006 % | ≈ 4 µs (0.02 %) |
-  | 8 | 8.8 µs | 0.04 % | ≈ 31 µs (0.15 %) |
-  | 24 | 27 µs | 0.14 % | ≈ 95 µs (0.5 %) |
+  | 8 | 9.5 µs | 0.05 % | ≈ 33 µs (0.17 %) |
+  | 24 | 28 µs | 0.14 % | ≈ 98 µs (0.5 %) |
 
   The Pi 5 column uses the same ×3.5 single-core factor as "Bandwidth and
   CPU" below; it was not measured on a Pi (a Pi 4, about ×8, would need
-  about 0.2 ms per 20 ms for 24 speakers, 1 % of one core). About 1.1 µs per
+  about 0.2 ms per 20 ms for 24 speakers, 1 % of one core). About 1.2 µs per
   speaker frame, linear in speakers; the figures include copying each frame
   into the work buffer. The stream normally carries at
   most four crew talkers (the talk floor), the radio and four commentary
@@ -609,11 +624,16 @@ load test in the normal suite (32 bots, every fourth Opus, 4 s);
 
 `voice::normalize::tests` cover the stream voice levelling: a -36 dBFS
 and a -8 dBFS talker land within 1.5 dB of each other and of the -20 dBFS
-target after convergence; pauses with noise under the gate are never raised
-and a noise-only microphone at most by the 18 dB cap; one full-scale voice
-stays under half the ceiling and three full-scale voices together never
-pass -1 dBFS; leaving (`forget`, a crew socket closing), idling and switching
-off free the state, which never exceeds 48 speakers; the call hears a quiet
+target after convergence; a shouted second followed by 30 s of normal
+speech, and a single pop, do not hold the level; pauses with noise under
+the gate are never raised; a -44 dBFS fan gets no lasting boost and six such
+open microphones leave a talker at the target; a loud onset after a quiet
+talker is turned down with no clamped samples; one full-scale voice stays
+under half the ceiling and three full-scale voices together never pass
+-1 dBFS; leaving (`forget`, a crew socket closing, a commentary socket
+closing in `voice::program::tests`), idling and switching off free the
+state, which never exceeds 48 speakers; a speaker back after the idle time
+starts afresh; switching off ramps back to unity; the call hears a quiet
 microphone byte for byte as sent while the stream gets it at the target;
 the radio and each commentary microphone are levelled as their own
 speakers; and the station parameters switch it off and set the target.

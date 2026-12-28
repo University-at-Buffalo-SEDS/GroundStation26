@@ -274,7 +274,20 @@ mod tests {
             hub.history.lock().await.frames.is_empty(),
             "disabled mix cannot retain private audio"
         );
+        // The commentator's stream levelling state lives until it leaves.
+        assert_eq!(hub.history.lock().await.levels.tracked(), 1);
         program.close(None).await.unwrap();
+        for _ in 0..200 {
+            if hub.history.lock().await.levels.tracked() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            hub.history.lock().await.levels.tracked(),
+            0,
+            "a commentator leaving frees its stream state"
+        );
 
         crew.close(None).await.unwrap();
         server.abort();
