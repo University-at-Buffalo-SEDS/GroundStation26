@@ -33,6 +33,8 @@ struct Pending {
 pub(crate) struct ManualAbortIntent {
     state: Mutex<Pending>,
     wake: Notify,
+    /// `Pending::epoch` for readers that must not wait (`launch_lock`).
+    presses: std::sync::atomic::AtomicU64,
 }
 impl ManualAbortIntent {
     /// Caller has already authorized this operator. Even epoch exhaustion must
@@ -85,6 +87,8 @@ impl ManualAbortIntent {
         let epoch = {
             let mut state = self.state.lock().unwrap();
             state.epoch = state.epoch.saturating_add(1);
+            self.presses
+                .store(state.epoch, std::sync::atomic::Ordering::SeqCst);
             state.pending = true;
             state.wire = wire;
             state.automatic_epoch = automatic.then_some(state.epoch);
@@ -102,6 +106,10 @@ impl ManualAbortIntent {
     }
     pub(crate) fn epoch(&self) -> u64 {
         self.state.lock().unwrap().epoch
+    }
+    /// The ABORT requests so far (`epoch`). Takes no lock.
+    pub(crate) fn presses(&self) -> u64 {
+        self.presses.load(std::sync::atomic::Ordering::SeqCst)
     }
     pub(crate) fn pending_epoch(&self) -> Option<u64> {
         let state = self.state.lock().unwrap();
@@ -140,6 +148,8 @@ impl ManualAbortIntent {
         let mut state = self.state.lock().unwrap();
         assert!(!state.pending && state.publishing.is_none());
         state.epoch = u64::MAX;
+        self.presses
+            .store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
     }
     pub(crate) fn try_claim(self: &Arc<Self>) -> Option<Claim> {
         let mut state = self.state.lock().unwrap();

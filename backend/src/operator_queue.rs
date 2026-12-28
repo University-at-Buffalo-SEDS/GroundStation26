@@ -38,6 +38,8 @@ pub(crate) struct Control {
     fill_launch_lease: AtomicU64,
     fill_launch_history: Mutex<(crate::gse::ValveCaptureHistory, Option<u64>)>,
     fill_launch_clock: std::time::Instant,
+    /// Valves and igniter by hand during a launch (`crate::launch_lock`).
+    pub(crate) launch_lock: crate::launch_lock::LaunchLock,
     // Capacity-one administration is independent of ordinary serde commands.
     sender: mpsc::Sender<Request>,
     receiver: Mutex<Option<mpsc::Receiver<Request>>>,
@@ -50,6 +52,7 @@ impl Default for Control {
             fill_launch_lease: AtomicU64::new(0),
             fill_launch_history: Mutex::new(Default::default()),
             fill_launch_clock: std::time::Instant::now(),
+            launch_lock: Default::default(),
             sender,
             receiver: Mutex::new(Some(receiver)),
         }

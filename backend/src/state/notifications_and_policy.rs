@@ -136,6 +136,8 @@ impl AppState {
             }
             crate::sequence_access::project_policy(self, &mut local);
             crate::sequences::explain_disabled_policy(&mut local);
+            // After the reasons above: during a launch this one is the reason.
+            crate::launch_lock::project_policy(self, &mut local);
             // After the reasons above: the lock adds its own (proximity_lock).
             crate::proximity_lock::project_policy(self, &mut local);
             if let Some(control) = local
@@ -433,6 +435,15 @@ impl AppState {
     }
     /// Applies the current software-action policy to decide whether a command can run.
     pub fn is_command_allowed(&self, cmd: &TelemetryCommand) -> bool {
+        crate::launch_lock::command_refusal(self, cmd).is_none()
+            && self.is_command_allowed_unlocked(cmd)
+    }
+    /// The station's own supply close (`AutomaticNitrogenClose`,
+    /// `AutomaticNitrousClose`): the launch lock is for commands by hand.
+    pub(crate) fn is_automatic_close_allowed(&self, cmd: &TelemetryCommand) -> bool {
+        self.is_command_allowed_unlocked(cmd)
+    }
+    fn is_command_allowed_unlocked(&self, cmd: &TelemetryCommand) -> bool {
         if crate::sequence_access::refusal(self, cmd).is_some() {
             return false;
         }

@@ -340,9 +340,24 @@ pub(crate) fn pause_fill_for_proximity(state: &Arc<AppState>) -> bool {
     crate::sequences::refresh_action_policy_projection(state);
     paused
 }
+/// A Launch waiting for the quick disconnect keeps valves and igniter by hand
+/// locked (launch_lock); a cancelled wait ends that.
+fn renew_launch_wait(state: &AppState) {
+    let waiting = {
+        let rt = state.gse.lock().unwrap();
+        rt.operational.qd.queued() && rt.operational.qd_launch_admission.is_some()
+    };
+    if waiting {
+        crate::launch_lock::waits(state);
+    } else {
+        crate::launch_lock::waits_no_longer(state);
+    }
+}
 pub fn tick(state: &Arc<AppState>, interlock: bool) {
     let configured = state.fill_targets_snapshot().nitrous.target_pressure_psi;
     state.gse.lock().unwrap().adopt_nitrous_target(configured);
+    renew_launch_wait(state);
+    crate::launch_lock::observe(state);
     // Overpressure precedes cold flow, sequences, pause and hold logic.
     overpressure::evaluate(state);
     overpressure::publish_degraded(state);

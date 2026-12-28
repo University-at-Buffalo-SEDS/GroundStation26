@@ -226,6 +226,8 @@ pub(super) fn apply_captured_status_inner(
             ) {
                 return None;
             }
+            // Its end ends the lock on valves and igniter by hand.
+            crate::launch_lock::report(state, on);
             if on {
                 start_launch_clock_from_valve_sequence_status(state);
             }

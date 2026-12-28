@@ -728,3 +728,28 @@ async fn umbilical_owner_ordering_pre_target_capture_cannot_clear_new_pending() 
     );
     assert_eq!(ingress.state.get_umbilical_valve_state(0), Some(false));
 }
+
+/// The launch lock on valves and igniter by hand ends with the Valve Board's
+/// own report, through the actual SDK ingress: only after it reported its
+/// sequence running and then not running.
+#[tokio::test]
+async fn valve_board_sequence_end_releases_the_launch_lock() {
+    let mut ingress = Ingress::new().await;
+    let state = ingress.state.clone();
+    crate::launch_lock::sent(&state);
+    assert!(crate::launch_lock::active(&state));
+    ingress.send("VB", ValveBoardCommands::Sequence as u8, 0, 4000);
+    assert!(
+        crate::launch_lock::active(&state),
+        "a report from before the board took the Launch ends nothing"
+    );
+    ingress.send("VB", ValveBoardCommands::Sequence as u8, 1, 4001);
+    assert!(crate::launch_lock::active(&state));
+    ingress.send("VB", ValveBoardCommands::Sequence as u8, 0, 4002);
+    assert!(!crate::launch_lock::active(&state), "the sequence ended");
+    // Another board's report can never end it.
+    crate::launch_lock::sent(&state);
+    ingress.send("AB", ValveBoardCommands::Sequence as u8, 1, 4003);
+    ingress.send("AB", ValveBoardCommands::Sequence as u8, 0, 4004);
+    assert!(crate::launch_lock::active(&state));
+}

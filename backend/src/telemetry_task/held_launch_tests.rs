@@ -132,6 +132,7 @@ fn press(rig: &Rig) -> bool {
             queued_generation: Some(crate::gse::automatic_generation(&rig.state)),
             pressed: crate::gse::LaunchAdmission::capture(&rig.state),
             _launch_hold: None,
+            _locked: crate::launch_lock::press(&rig.state),
         },
     )
 }

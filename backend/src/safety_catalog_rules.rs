@@ -435,6 +435,24 @@ const LAUNCH: &[Spec] = &[
         config_keys: &[],
     },
     Spec {
+        id: "launch-valve-lock",
+        title: "Valves and igniter locked during launch",
+        summary: "From the accepted Launch press until the launch ends, every valve and igniter command by hand is refused, closes, Dump and Vent included: only ABORT works.",
+        details: &[
+            "It holds while the press is admitted and handled, while it is held for the loadcell zero or waits for the quick disconnect, and after the Launch was sent until the Valve Board reports that its sequence has ended.",
+            "An ABORT ends it at once (an operator's press, the station's own or a board's), and so do a refused press, a waiting Launch that is cancelled and Reset all boards. Without the Valve Board's report it ends 20 s after the Launch was sent: Vent and Dump are never locked for good.",
+            "After a restart of the station with a Launch on record it holds until the Valve Board reports its sequence not running, at most 20 s.",
+            "The station's own supply closes, Cancel fill, the plumbing retraction a Launch waits for and the Launch itself are not locked. ABORT is never locked.",
+        ],
+        modes: ALL,
+        enforced_in: &[
+            "backend/src/launch_lock.rs:refusal",
+            "backend/src/state/notifications_and_policy.rs:is_command_allowed",
+            "backend/src/operator_queue/safe_manual.rs:dispatch",
+        ],
+        config_keys: &[],
+    },
+    Spec {
         id: "launch-turbocharge",
         title: "No Launch while Supercharge runs",
         summary: "Launch, GroundStationLaunch and the igniter sequence are refused while Supercharge runs.",

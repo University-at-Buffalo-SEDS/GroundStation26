@@ -241,10 +241,22 @@ pub async fn telemetry_task(
                         && let Err(error)=crate::board_abort::validate_launch_revision(&state,launch_revision) {
                             emit_notification_warning(&state,error);continue;
                         }
-                    if !state.is_command_allowed(&cmd) {
+                    // Valves and igniter by hand are locked during a launch;
+                    // the station's own supply closes are not (launch_lock).
+                    let allowed = if automatic_supply_close {
+                        state.is_automatic_close_allowed(&cmd)
+                    } else {
+                        state.is_command_allowed(&cmd)
+                    };
+                    if !allowed {
+                        let locked = crate::launch_lock::command_refusal(&state, &cmd)
+                            .filter(|_| !automatic_supply_close);
                         emit_notification_warning(
                             &state,
-                            format!("Command {cmd:?} blocked by sequence/key interlock"),
+                            match locked {
+                                Some(reason) => format!("{} not sent: {reason}", crate::sequences::command_name(&cmd)),
+                                None => format!("Command {cmd:?} blocked by sequence/key interlock"),
+                            },
                         );
                         continue;
                     }
@@ -321,8 +333,9 @@ pub async fn telemetry_task(
                         let observed_utc=match crate::system_clock::required_control_network_utc_ms(&router){Ok(value)=>value,Err(error)=>{emit_notification_warning(&state,error.to_string());continue;}};
                         // The flight starts from the site configured now.
                         flight_sim::refresh_origin(&state);
-                        if let Err(error) = crate::gse::admit_simulated_launch(&state, ticket, || flight_sim::handle_command_stamped(&cmd,original_utc,observed_utc)) {
-                            emit_notification_warning(&state, error);
+                        match crate::gse::admit_simulated_launch(&state, ticket, || flight_sim::handle_command_stamped(&cmd,original_utc,observed_utc)) {
+                            Ok(_) => crate::launch_lock::sent(&state),
+                            Err(error) => emit_notification_warning(&state, error),
                         }
                         // Even a declined model command cannot fall through
                         // into physical dispatch after durable admission.
@@ -563,10 +576,13 @@ pub async fn telemetry_task(
                                 gs_debug_println!("Postinit command sent to flight computer");
                             }
                         TelemetryCommand::Launch => {
+                                // Valves and igniter by hand stay locked from here.
+                                let _locked = crate::launch_lock::press(&state);
                                 if hold_launch_for_loadcell_zero(&state, &router, HeldLaunch {
                                     command: TelemetryCommand::Launch, launch_revision, recovery_origin, queued_generation,
                                     pressed: crate::gse::LaunchAdmission::capture(&state),
                                     _launch_hold: launch_hold.clone(),
+                                    _locked: crate::launch_lock::press(&state),
                                 }) { continue; }
                                 if !launch_goes_to_flight_computer() {
                                     handle_local_ground_station_launch_command(state.clone(), router.clone(),launch_revision).await;
@@ -575,10 +591,12 @@ pub async fn telemetry_task(
                                 }
                             }
                         TelemetryCommand::GroundStationLaunch if crate::runtime_mode::is_hitl_or_test_fire() => {
+                                let _locked = crate::launch_lock::press(&state);
                                 if hold_launch_for_loadcell_zero(&state, &router, HeldLaunch {
                                     command: TelemetryCommand::GroundStationLaunch, launch_revision, recovery_origin, queued_generation,
                                     pressed: crate::gse::LaunchAdmission::capture(&state),
                                     _launch_hold: launch_hold.clone(),
+                                    _locked: crate::launch_lock::press(&state),
                                 }) { continue; }
                                 handle_local_ground_station_launch_command(state.clone(), router.clone(),launch_revision).await;
                             }

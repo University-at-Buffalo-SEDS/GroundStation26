@@ -689,3 +689,85 @@ async fn manual_origin_duplicate_cannot_retire_the_only_queued_mode_change() {
         "the only authenticated mode change was silently discarded"
     );
 }
+/// `http`, with its body. A request that only expired while a loaded host
+/// was slow to authorize it (nothing was sent) is made again.
+async fn http_answer(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    name: &str,
+) -> (StatusCode, String) {
+    let expired = crate::operator_queue::manual_origin::Rejection::Expired.message();
+    for _ in 0..5 {
+        let response = http(state.clone(), headers.clone(), name).await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body).into_owned();
+        if !body.contains(expired) {
+            return (status, body);
+        }
+    }
+    panic!("{name}: every request expired before it was authorized");
+}
+/// During a launch every valve and igniter command by hand is refused with
+/// the reason, in the safe direction too, and nothing is sent; ABORT goes
+/// through. Before the Launch and after its end the same commands go out.
+#[tokio::test]
+async fn launch_lock_refuses_valves_and_igniter_by_hand_but_never_abort() {
+    let reason = crate::launch_lock::REASON;
+    // (name, channel, state that makes it the safe direction, payload)
+    let safe = [
+        ("NormallyOpen", 1, false, 1),
+        ("Dump", 2, false, 2),
+        ("Pilot", 0, true, 3),
+        ("Igniter", 7, true, 11),
+        ("NitrogenClose", 9, true, 12),
+        ("NitrousClose", 10, true, 13),
+    ];
+    for (name, channel, on, byte) in safe {
+        let (_root, state, headers, observed, mut commands) = fixture().await;
+        state.set_umbilical_valve_state(channel, on);
+        crate::launch_lock::sent(&state);
+        let (status, body) = http_answer(&state, &headers, name).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+        assert!(body.contains(reason), "{name}: {body}");
+        assert!(observed.lock().unwrap().is_empty(), "{name}: nothing sent");
+        assert!(commands.try_recv().is_err(), "{name}: nothing queued");
+        assert!(
+            state
+                .notifications_snapshot()
+                .iter()
+                .any(|n| n.message.contains(reason)),
+            "{name}: the refusal is shown"
+        );
+        // The Valve Board reports the end of its sequence: free again.
+        crate::launch_lock::report(&state, true);
+        crate::launch_lock::report(&state, false);
+        let (status, body) = http_answer(&state, &headers, name).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{name} after: {body}");
+        assert_eq!(observed.lock().unwrap().last().unwrap().payload(), &[byte]);
+    }
+    // The opening directions take the ordinary path and meet the same lock.
+    // (IgniterSequence is a HITL command, refused in the unit tests.)
+    for name in [
+        "NormallyOpen",
+        "Dump",
+        "Pilot",
+        "Igniter",
+        "Nitrogen",
+        "Nitrous",
+    ] {
+        let (_root, state, headers, _observed, mut commands) = fixture().await;
+        crate::launch_lock::sent(&state);
+        let (status, body) = http_answer(&state, &headers, name).await;
+        assert!(status.is_client_error(), "{name}: {status} {body}");
+        assert!(body.contains(reason), "{name}: {body}");
+        assert!(commands.try_recv().is_err(), "{name}: nothing queued");
+    }
+    let (_root, state, headers, _observed, _commands) = fixture().await;
+    crate::launch_lock::sent(&state);
+    let (status, body) = http_answer(&state, &headers, "Abort").await;
+    assert!(status.is_success(), "ABORT goes through: {status} {body}");
+    assert!(!body.contains(reason), "{body}");
+}

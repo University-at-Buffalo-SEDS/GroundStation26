@@ -781,6 +781,19 @@ field in [frontend/api.md](frontend/api.md) (`GET /api/action_policy`).
   warning is on its primary view goes stale (controls disabled, Launch readiness "Update both
   stations"). Fails closed; ABORT does not depend on it.
 
+## Valves and igniter locked during launch
+
+Full description: [backend/gse-sequences.md](backend/gse-sequences.md#locked-during-launch).
+
+- From the accepted Launch press until the launch ends, `GET /api/action_policy` serves the
+  controls `Dump`, `NormallyOpen`, `Pilot`, `Igniter`, `IgniterSequence`, `Nitrogen`,
+  `NitrogenClose`, `Nitrous` and `NitrousClose` with `enabled: false` and `disabled_reason`
+  "Locked during launch: only ABORT works". No new field: the app shows the disabled control
+  with its reason, as for any other state that makes a control unavailable.
+- The station refuses those commands meanwhile (HTTP 403 or 409 with the reason in the body,
+  and a notification); `Abort` is never locked. The policy is broadcast again when the lock
+  begins and when it ends.
+
 ## Clean OBS source
 
 Stream managers and administrators (`can_manage_stream`) manage one durable, read-only source for the current Programme, separate from the signed-in Program and Preview monitors. A fresh station has no source key. The key ID is a public revision identifier; the station keeps only a SHA-256 digest of the credential, in its authentication database (`media_obs_key`), so the key survives a restart and is never readable again.

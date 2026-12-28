@@ -94,6 +94,11 @@ pub(crate) async fn dispatch(
     if !principal.permissions.send_commands || !principal.allows_command_name(intent.command) {
         return (StatusCode::FORBIDDEN, "permission denied".into());
     }
+    if let Some(reason) = crate::launch_lock::refusal(&state, intent.command) {
+        let message = format!("{} not sent: {reason}", intent.command);
+        crate::web::emit_notification_warning(&state, &message);
+        return (StatusCode::CONFLICT, message);
+    }
     if state.operator_queue.fill_launch_active() {
         return (
             StatusCode::CONFLICT,

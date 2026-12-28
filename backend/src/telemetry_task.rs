@@ -13,6 +13,8 @@ mod held_launch_tests;
 #[cfg(test)]
 mod launch_commit_proof_tests;
 #[cfg(test)]
+mod launch_lock_tests;
+#[cfg(test)]
 mod launch_mode_gate_tests;
 mod prelude;
 #[cfg(test)]

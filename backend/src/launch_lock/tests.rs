@@ -1,0 +1,239 @@
+//! The launch lock's start and every end, as the command gate sees them.
+use super::*;
+use crate::types::TelemetryCommand as C;
+
+/// Every igniter and valve command by hand, both directions.
+fn by_hand() -> [TelemetryCommand; 9] {
+    [
+        C::Dump,
+        C::NormallyOpen,
+        C::Pilot,
+        C::Igniter,
+        C::IgniterSequence,
+        C::Nitrogen,
+        C::NitrogenClose,
+        C::Nitrous,
+        C::NitrousClose,
+    ]
+}
+
+#[track_caller]
+fn locked(state: &AppState) {
+    for cmd in by_hand() {
+        assert_eq!(
+            command_refusal(state, &cmd),
+            Some(REASON),
+            "{cmd:?} must be locked"
+        );
+        assert!(!state.is_command_allowed(&cmd), "{cmd:?} must be refused");
+    }
+    // ABORT is never locked, nor is anything that is not a valve or igniter.
+    for cmd in [
+        C::Abort,
+        C::Launch,
+        C::CancelFill,
+        C::RetractPlumbing,
+        C::StartFill,
+    ] {
+        assert_eq!(command_refusal(state, &cmd), None, "{cmd:?}");
+    }
+}
+
+#[track_caller]
+fn released(state: &AppState) {
+    for cmd in by_hand() {
+        assert_eq!(command_refusal(state, &cmd), None, "{cmd:?} must be free");
+    }
+    assert!(!active(state));
+}
+
+#[tokio::test]
+async fn abort_is_allowed_while_locked() {
+    let state = crate::state::tests::test_app_state().await;
+    let abort_before = state.is_command_allowed(&C::Abort);
+    sent(&state);
+    locked(&state);
+    assert_eq!(state.is_command_allowed(&C::Abort), abort_before);
+    assert!(
+        state.is_command_allowed(&C::Abort),
+        "ABORT is always allowed"
+    );
+}
+
+#[tokio::test]
+async fn a_sent_launch_locks_until_the_valve_board_reports_its_end() {
+    let state = crate::state::tests::test_app_state().await;
+    released(&state);
+    sent(&state);
+    locked(&state);
+    // Before it takes the Launch the board still reports "not running".
+    report(&state, false);
+    locked(&state);
+    report(&state, true);
+    locked(&state);
+    report(&state, false);
+    released(&state);
+}
+
+#[tokio::test]
+async fn an_abort_press_ends_the_lock_at_once() {
+    let state = crate::state::tests::test_app_state().await;
+    sent(&state);
+    locked(&state);
+    state.manual_abort_intent.request();
+    released(&state);
+}
+
+#[tokio::test]
+async fn a_latched_abort_or_an_aborted_flight_state_ends_the_lock() {
+    let state = crate::state::tests::test_app_state().await;
+    sent(&state);
+    state.set_abort_indicator_latched(true);
+    released(&state);
+
+    let state = crate::state::tests::test_app_state().await;
+    sent(&state);
+    *state.state.lock().unwrap() = crate::types::FlightState::Aborted;
+    released(&state);
+}
+
+#[tokio::test]
+async fn vent_and_dump_are_never_locked_for_good() {
+    let state = crate::state::tests::test_app_state().await;
+    sent(&state);
+    age_for_test(&state, LONGEST_MS - 1_000);
+    locked(&state);
+    age_for_test(&state, 1_000);
+    released(&state);
+}
+
+#[tokio::test]
+async fn reset_all_boards_ends_the_lock() {
+    let state = crate::state::tests::test_app_state().await;
+    sent(&state);
+    locked(&state);
+    state
+        .automatic_generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    released(&state);
+}
+
+#[tokio::test]
+async fn a_press_in_hand_locks_and_a_refused_press_releases() {
+    let state = crate::state::tests::test_app_state().await;
+    let held = press(&state);
+    locked(&state);
+    drop(held);
+    released(&state);
+    // Sent, but the network took none of its packets: it reached no board.
+    let held = press(&state);
+    sent(&state);
+    unsent(&state);
+    drop(held);
+    released(&state);
+}
+
+#[tokio::test]
+async fn a_press_admitted_at_the_door_locks_until_the_worker_is_done() {
+    let state = crate::state::tests::test_app_state().await;
+    let hold = state.launch_mode_gate.admit().unwrap();
+    locked(&state);
+    drop(hold);
+    released(&state);
+}
+
+#[tokio::test]
+async fn a_launch_waiting_for_the_quick_disconnect_locks_until_cancelled_or_sent() {
+    let state = crate::state::tests::test_app_state().await;
+    waits(&state);
+    locked(&state);
+    // Cancelled: the tick finds no waiting Launch any more.
+    waits_no_longer(&state);
+    released(&state);
+    // Ready: handed to the worker, which takes it and sends it.
+    waits(&state);
+    handed(&state);
+    waits_no_longer(&state);
+    locked(&state);
+    let held = press(&state);
+    locked(&state);
+    sent(&state);
+    drop(held);
+    locked(&state);
+    report(&state, true);
+    report(&state, false);
+    released(&state);
+    // Handed over, but the worker never got it: released after the wait.
+    waits(&state);
+    handed(&state);
+    waits_no_longer(&state);
+    locked(&state);
+    age_for_test(&state, WAIT_MS);
+    released(&state);
+}
+
+#[tokio::test]
+async fn the_buttons_show_the_reason_while_locked() {
+    let state = crate::state::tests::test_app_state().await;
+    let reasons = |state: &AppState| {
+        state
+            .action_policy_snapshot()
+            .controls
+            .into_iter()
+            .map(|c| (c.cmd, c.enabled, c.disabled_reason))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        reasons(&state)
+            .iter()
+            .all(|(_, _, reason)| reason.as_deref() != Some(REASON))
+    );
+    sent(&state);
+    let controls = reasons(&state);
+    let mut seen = 0;
+    for (cmd, enabled, reason) in &controls {
+        if LOCKED.contains(&cmd.as_str()) {
+            seen += 1;
+            assert!(!enabled, "{cmd}");
+            assert_eq!(reason.as_deref(), Some(REASON), "{cmd}");
+        } else {
+            assert_ne!(reason.as_deref(), Some(REASON), "{cmd}");
+        }
+    }
+    assert!(
+        seen >= 5,
+        "the valve and igniter buttons are served: {controls:?}"
+    );
+    report(&state, true);
+    report(&state, false);
+    assert!(
+        reasons(&state)
+            .iter()
+            .all(|(_, _, reason)| reason.as_deref() != Some(REASON))
+    );
+}
+
+#[tokio::test]
+async fn the_stations_own_supply_closes_are_not_locked() {
+    let state = crate::state::tests::test_app_state().await;
+    let before = [C::NitrogenClose, C::NitrousClose].map(|c| state.is_automatic_close_allowed(&c));
+    sent(&state);
+    locked(&state);
+    assert_eq!(
+        [C::NitrogenClose, C::NitrousClose].map(|c| state.is_automatic_close_allowed(&c)),
+        before
+    );
+}
+
+#[tokio::test]
+async fn observe_broadcasts_when_the_lock_begins_and_ends() {
+    let state = crate::state::tests::test_app_state().await;
+    observe(&state);
+    assert!(!lock(&state).shown.load(SeqCst));
+    sent(&state);
+    observe(&state);
+    assert!(lock(&state).shown.load(SeqCst));
+    state.manual_abort_intent.request();
+    observe(&state);
+    assert!(!lock(&state).shown.load(SeqCst));
+}

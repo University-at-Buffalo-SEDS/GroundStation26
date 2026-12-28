@@ -470,6 +470,10 @@ pub(super) fn operational_tick(state: &Arc<AppState>, interlock: bool) -> bool {
         if interlock && operational_launch_allowed(state, &rt) {
             if rt.operational.qd.take_ready_launch(now) {
                 launch = rt.operational.qd_launch_admission.take();
+                // Locked until the command worker has it (launch_lock).
+                if launch.is_some() {
+                    crate::launch_lock::handed(state);
+                }
             }
         } else {
             rt.operational.qd = QdWait::default();
@@ -592,6 +596,8 @@ pub(super) fn handle_operational_command(
                 Ok(()) => {
                     // Repeated requests do not renew an already accepted intent.
                     rt.operational.qd_launch_admission.get_or_insert(ticket);
+                    // Valves and igniter by hand are locked while it waits.
+                    crate::launch_lock::waits(state);
                     let message=match rt.operational.qd.status(now) {
                         QdStatus::Settling{remaining_ms}=>format!("Launch queued: QD settling, {:.1} seconds remaining",remaining_ms as f64/1000.0),
                         _=>"Launch queued: waiting for QD acknowledgement, then five seconds settling".into(),

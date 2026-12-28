@@ -173,6 +173,37 @@ renumbered. HITL does not use this operational qualification policy.
    by a restart. If storage fails, dispatch is refused; if dispatch is incomplete,
    the operator receives a warning and must recover explicitly.
 
+### Locked during launch
+
+From the accepted Launch press until the launch ends, every valve and igniter command
+by hand is refused, open and close, Dump and Vent included, with "Locked during launch:
+only ABORT works" (`backend/src/launch_lock.rs`). The action policy serves `Dump`,
+`NormallyOpen`, `Pilot`, `Igniter`, `IgniterSequence`, `Nitrogen`, `NitrogenClose`,
+`Nitrous` and `NitrousClose` with `enabled: false` and that text as `disabled_reason`.
+Commands from the app, the physical panel, an RRLS and the API meet the same check; a
+refused command is answered with the reason and shown as a notification. `Abort` is
+never locked.
+
+The lock holds while the press is admitted and handled, while it is held for the
+loadcell zero or waits for the quick disconnect, and after the Launch was sent. It ends:
+
+* at once with an ABORT (an operator's press, the station's own or a board's);
+* when the press is refused (also a Launch none of whose packets the network took),
+  or a waiting Launch is cancelled;
+* when the Valve Board reports that its launch sequence has ended (a report of "not
+  running" counts only after it reported the sequence running);
+* with Reset all boards;
+* at the latest 20 s after the Launch was sent. The Valve Board ends its sequence
+  11.5 s after the Launch's stamp; with its clock 1 s off and the SDK's 4.8 s of
+  delivery that is 17.3 s.
+
+After a restart with a Launch on record the station cannot tell how long ago it was:
+it locks until the Valve Board reports its sequence not running, at most 20 s.
+
+The station's own supply closes, Cancel fill, the plumbing retraction that a Launch
+waits for and the Launch itself do not ask the lock. While the Valve Board reports its
+sequence running, the older rule also refuses every fill-system control.
+
 **Override cold-flow requirement** opens a reason dialog. The backend requires a
 signed-in operator authorized for `NitrogenTest`, a passed valve self-test with a
 saved empty-tank baseline, fresh pressure inside that baseline, both supply valves

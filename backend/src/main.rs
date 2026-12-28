@@ -121,6 +121,7 @@ mod kg50_input_sync;
 mod launch_analytics;
 mod launch_clock_sync;
 mod launch_history;
+mod launch_lock;
 mod launch_mode_gate;
 mod launch_site;
 mod launch_weather;
@@ -667,6 +668,7 @@ async fn main() -> anyhow::Result<()> {
     // with no launch or sequence running. Seed it from the restored state
     // before the radio opens, then keep it current.
     crate::sequence_access::restore(&state);
+    crate::launch_lock::restore(&state);
     crate::panel_control::restore(&state);
     comms::rfd_modem::set_gate(comms::rfd_modem::station_block_reason(&state));
     // Radio link statistics: host counters every 10 s, operator or opt-in

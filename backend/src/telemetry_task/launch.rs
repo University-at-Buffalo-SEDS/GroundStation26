@@ -98,12 +98,17 @@ pub(super) async fn send_local_ground_station_launch(
     };
     // Station mode changes stay refused until the countdown starts.
     state.launch_mode_gate.mark_sent();
+    // Valves and igniter by hand stay locked until the launch ends.
+    crate::launch_lock::sent(&state);
     let queued = crate::unpin::blocking(|| {
         crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, vec![packet])
     });
     if let Err(refusal) = queued {
         state.clear_launch_sequence_command_pending();
         state.launch_mode_gate.clear_sent();
+        if refusal.admitted == 0 {
+            crate::launch_lock::unsent(&state);
+        }
         report_refused_launch(&state, attempt, refusal, launch_packet_count(1));
         return;
     }
@@ -285,10 +290,16 @@ pub(super) async fn send_flight_computer_launch(
     // Station mode changes stay refused until the countdown starts. A partly
     // admitted Launch below keeps refusing them: a packet may be on its way.
     state.launch_mode_gate.mark_sent();
+    // Valves and igniter by hand stay locked until the launch ends.
+    crate::launch_lock::sent(&state);
     let queued = crate::unpin::blocking(|| {
         crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, packets)
     });
     if let Err(refusal) = queued {
+        // None taken: it reached no board, the lock ends (a refused press).
+        if refusal.admitted == 0 {
+            crate::launch_lock::unsent(&state);
+        }
         // An accepted first packet remains an honest SDK owner. Only a
         // zero-owner CoreBusy suffix was re-offered (inside the same window);
         // never retry here or undo durable inhibition after partial admission.
@@ -361,6 +372,8 @@ pub(super) struct HeldLaunch {
     pub(super) pressed: crate::gse::LaunchAdmission,
     /// The press keeps holding station mode changes while it is held.
     pub(super) _launch_hold: Option<crate::launch_mode_gate::LaunchHold>,
+    /// Valves and igniter by hand stay locked while it is held (launch_lock).
+    pub(super) _locked: crate::launch_lock::Press,
 }
 /// Refusals a Launch press would meet anyway, checked before the zero so a
 /// refused Launch never changes the tare. All are checked again at send time.

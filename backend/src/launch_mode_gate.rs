@@ -65,6 +65,12 @@ impl LaunchModeGate {
         (inner.admitted > 0 || inner.sent).then_some(LAUNCH_PENDING)
     }
 
+    /// Whether a Launch press is admitted and not yet finished by the worker
+    /// (`launch_lock`: valves and igniter by hand stay locked meanwhile).
+    pub(crate) fn launch_admitted(&self) -> bool {
+        self.lock().admitted > 0
+    }
+
     /// Commits a mode change unless a Launch is admitted or sent. Until
     /// [`end_mode_change`](Self::end_mode_change), every Launch press is refused.
     pub fn begin_mode_change(&self) -> Result<(), &'static str> {

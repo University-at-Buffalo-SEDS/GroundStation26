@@ -1,0 +1,262 @@
+//! No valve and no igniter by hand during a launch: only ABORT works.
+//!
+//! Approved by Rylan (2026-12-10, reconfirmed 2026-12-28): from the accepted
+//! Launch press on, the station refuses every igniter and valve command by
+//! hand, closes, Dump and Vent included. ABORT is never locked.
+//!
+//! The lock holds while a Launch press is admitted and in the command worker's
+//! hands (also while it is held for the loadcell zero), while a Launch waits
+//! for the quick disconnect, and after the Launch was handed to the network.
+//! It ends:
+//!
+//! * at once with an ABORT press, and whenever an ABORT is latched or the
+//!   flight state is Aborted (an operator's, the station's own or a board's);
+//! * when the press is refused, or a waiting Launch is cancelled;
+//! * when the Valve Board reports that its launch sequence has ended (after it
+//!   reported it running);
+//! * with Reset all boards (the reset generation moves on);
+//! * in any case [`LONGEST_MS`] after the Launch was sent, so Vent and Dump are
+//!   never locked for good.
+//!
+//! Only commands by hand are refused. The station's automatic closes, Cancel
+//! fill, the plumbing retraction a Launch waits for and the Launch itself do
+//! not ask here. The Valve Board's own report of a running sequence keeps the
+//! older, wider rule (`operator_queue::fill_launch_active`).
+//!
+//! Atomics and leaf locks only: the Launch waits for nothing here.
+use crate::state::AppState;
+use crate::types::TelemetryCommand;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::time::Instant;
+
+pub(crate) const REASON: &str = "Locked during launch: only ABORT works";
+/// The Valve Board opens PILOT 10 s after the Launch's stamp and ends its
+/// sequence 1.5 s later. It takes a Launch that looks up to 1 s early, and the
+/// SDK offers one for 4.8 s: 17.3 s with the worst clock, and a margin.
+pub(crate) const LONGEST_MS: u64 = 20_000;
+/// A Launch waiting for the quick disconnect is renewed by every GSE tick;
+/// this also covers the hand-over from the tick to the command worker.
+const WAIT_MS: u64 = 2_000;
+
+/// The commands by hand that the lock refuses (action-policy control names).
+pub(crate) const LOCKED: [&str; 9] = [
+    "Dump",
+    "NormallyOpen",
+    "Pilot",
+    "Igniter",
+    "IgniterSequence",
+    "Nitrogen",
+    "NitrogenClose",
+    "Nitrous",
+    "NitrousClose",
+];
+
+#[derive(Default)]
+pub(crate) struct LaunchLock {
+    /// Launch presses in the command worker's hands (held ones included).
+    pressing: AtomicUsize,
+    /// A Launch waits for the quick disconnect until this time; 0: none.
+    waiting_until: AtomicU64,
+    /// The wait handed its Launch to the command worker, which has not
+    /// taken it yet.
+    handed: AtomicBool,
+    /// When the Launch was handed to the network; 0: none, or it has ended.
+    sent_at: AtomicU64,
+    /// The Valve Board has reported its sequence running since `sent_at`.
+    reported: AtomicBool,
+    /// ABORT presses and the reset generation when the lock last began.
+    aborts: AtomicU64,
+    generation: AtomicU64,
+    /// The last state shown to the operators.
+    shown: AtomicBool,
+}
+
+/// Milliseconds on the steady clock, from an hour on: never 0.
+fn now() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 3_600_000
+}
+
+fn lock(state: &AppState) -> &LaunchLock {
+    &state.operator_queue.launch_lock
+}
+
+/// Remembers what ends the lock from here on: a newer ABORT press or reset.
+fn begin(state: &AppState) {
+    let lock = lock(state);
+    lock.aborts
+        .store(state.manual_abort_intent.presses(), SeqCst);
+    lock.generation
+        .store(crate::gse::automatic_generation(state), SeqCst);
+}
+
+/// One Launch press in the command worker's hands. Dropping it ends its part.
+pub(crate) struct Press(Arc<crate::operator_queue::Control>);
+impl Drop for Press {
+    fn drop(&mut self) {
+        self.0.launch_lock.pressing.fetch_sub(1, SeqCst);
+    }
+}
+impl std::fmt::Debug for Press {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("launch_lock::Press")
+    }
+}
+pub(crate) fn press(state: &AppState) -> Press {
+    begin(state);
+    let control = state.operator_queue.clone();
+    control.launch_lock.pressing.fetch_add(1, SeqCst);
+    // A Launch handed over by the quick-disconnect wait is in hand now.
+    if control.launch_lock.handed.swap(false, SeqCst) {
+        control.launch_lock.waiting_until.store(0, SeqCst);
+    }
+    Press(control)
+}
+
+/// A Launch waits for the quick disconnect; renewed by every GSE tick while
+/// it waits.
+pub(crate) fn waits(state: &AppState) {
+    let lock = lock(state);
+    let now = now();
+    if lock.waiting_until.load(SeqCst) <= now {
+        begin(state);
+    }
+    lock.handed.store(false, SeqCst);
+    lock.waiting_until.store(now + WAIT_MS, SeqCst);
+}
+/// The wait is over and its Launch is on the way to the command worker: the
+/// lock holds until the worker has it ([`press`]), at most [`WAIT_MS`].
+pub(crate) fn handed(state: &AppState) {
+    let lock = lock(state);
+    lock.handed.store(true, SeqCst);
+    lock.waiting_until.store(now() + WAIT_MS, SeqCst);
+}
+/// No Launch waits for the quick disconnect (any more): it was cancelled.
+pub(crate) fn waits_no_longer(state: &AppState) {
+    let lock = lock(state);
+    if !lock.handed.load(SeqCst) {
+        lock.waiting_until.store(0, SeqCst);
+    }
+}
+
+/// The Launch is handed to the network now.
+pub(crate) fn sent(state: &AppState) {
+    begin(state);
+    let lock = lock(state);
+    lock.reported.store(false, SeqCst);
+    lock.sent_at.store(now(), SeqCst);
+}
+/// The network took none of the Launch's packets: it reached no board.
+pub(crate) fn unsent(state: &AppState) {
+    lock(state).sent_at.store(0, SeqCst);
+}
+
+/// The Valve Board's report of its launch sequence. A report that it is not
+/// running ends the lock only after one said it was: before the board takes
+/// the Launch it reports "not running".
+pub(crate) fn report(state: &AppState, running: bool) {
+    let lock = lock(state);
+    if running {
+        lock.reported.store(true, SeqCst);
+    } else if lock.reported.swap(false, SeqCst) {
+        lock.sent_at.store(0, SeqCst);
+    }
+}
+
+/// At the station's start: a Launch on record (or a record that cannot be
+/// read) without a reset. How long ago it was is unknown, so the longest time
+/// counts from now, and the Valve Board's first report that its sequence is
+/// not running ends it.
+pub(crate) fn restore(state: &AppState) {
+    let locked = state.launch_history.lock().unwrap().launch_locked();
+    if locked {
+        sent(state);
+        lock(state).reported.store(true, SeqCst);
+    }
+}
+
+/// An ABORT, the station's own or a board's: what may be sent then is the
+/// Abort latch's rule (`gse::abort_latch_output_refusal`).
+fn aborted(state: &AppState) -> bool {
+    state.abort_indicator_latched()
+        || state.local_flight_state_snapshot() == crate::types::FlightState::Aborted
+}
+
+/// Whether the lock holds now.
+pub(crate) fn active(state: &AppState) -> bool {
+    let lock = lock(state);
+    let now = now();
+    let current = lock.aborts.load(SeqCst) == state.manual_abort_intent.presses()
+        && lock.generation.load(SeqCst) == crate::gse::automatic_generation(state);
+    let sent = lock.sent_at.load(SeqCst);
+    // A press admitted at the door and not yet in the worker's hands, or one
+    // in its hands, waiting, or sent.
+    let holds = state.launch_mode_gate.launch_admitted()
+        || (current
+            && (lock.pressing.load(SeqCst) != 0
+                || now < lock.waiting_until.load(SeqCst)
+                || (sent != 0 && now.saturating_sub(sent) < LONGEST_MS)));
+    // Only then the flight state's lock is taken.
+    holds && !aborted(state)
+}
+
+/// Why this command by hand is refused now.
+// Safety catalog (About safety): launch-valve-lock. Keep backend/src/safety_catalog_rules.rs in step.
+pub(crate) fn refusal(state: &AppState, name: &str) -> Option<&'static str> {
+    (LOCKED.contains(&name) && active(state)).then_some(REASON)
+}
+pub(crate) fn command_refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<&'static str> {
+    // The explicit closes share their toggle's control name.
+    let name = match cmd {
+        TelemetryCommand::NitrogenClose => "NitrogenClose",
+        TelemetryCommand::NitrousClose => "NitrousClose",
+        other => crate::sequences::command_name(other),
+    };
+    refusal(state, name)
+}
+
+/// The buttons, as the station serves them.
+pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::ActionPolicyMsg) {
+    if !active(state) {
+        return;
+    }
+    for control in &mut policy.controls {
+        if LOCKED.contains(&control.cmd.as_str()) {
+            control.enabled = false;
+            control.disabled_reason = Some(REASON.into());
+            control.attempt_message = None;
+            control.blink = crate::sequences::BlinkMode::None;
+        }
+    }
+}
+
+/// Every GSE tick: shows the operators when the lock begins or ends.
+pub(crate) fn observe(state: &AppState) {
+    let active = active(state);
+    if lock(state).shown.swap(active, SeqCst) != active {
+        log::info!(
+            "valves and igniter by hand: {}",
+            if active {
+                "locked during launch"
+            } else {
+                "released"
+            }
+        );
+        state.broadcast_action_policy_snapshot();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn age_for_test(state: &AppState, ms: u64) {
+    let lock = lock(state);
+    for slot in [&lock.sent_at, &lock.waiting_until] {
+        let at = slot.load(SeqCst);
+        if at != 0 {
+            slot.store(at.saturating_sub(ms).max(1), SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
