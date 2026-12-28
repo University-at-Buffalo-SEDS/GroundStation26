@@ -611,6 +611,32 @@
         ]
       ],
       "section": "loadcells"
+    },
+    {
+      "affects": "Which short bursts of the 1000 kg cells' readings every burn report drops as spikes.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:kg1000_spike_ratio",
+      "label": "1000 kg cell spike share",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "affects": "Which short bursts of the 1000 kg cells' readings near zero load every burn report drops as spikes.",
+      "confirm": "required",
+      "editable": false,
+      "id": "parameter:kg1000_spike_floor_kg",
+      "label": "1000 kg cell spike floor",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
     }
   ],
   "version": 2

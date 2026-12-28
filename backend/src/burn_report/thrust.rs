@@ -63,6 +63,40 @@ impl Flag {
 /// station parameters' default.
 pub(crate) const KG1000_RATED_DEFAULT_KG: f64 = 1000.0;
 
+/// The spike test's window: a reading and its 3 neighbours on each side.
+/// A change that holds for [`PERSIST_SAMPLES`] readings moves the median, so
+/// it is kept however fast it is; a burst of fewer readings that returns is
+/// a spike. Evidence (GroundStation26 `scripts/burn_outlier_evidence.py`,
+/// the fires of 10-31, 11-16 and 12-13): every bad reading came alone or in
+/// bursts of at most 3 (DAQ SD 1 kHz and telemetry 40 Hz alike), and the
+/// fastest real edge, the 12-13 ignition (0 to 380 kg in 9 ms at 1 kHz, about
+/// 1.4 MN/s), rises monotonically, which a centred median follows exactly.
+pub(crate) const SPIKE_WINDOW: usize = 7;
+/// Readings a change must hold for to be real (half the window, plus one).
+pub(crate) const PERSIST_SAMPLES: usize = SPIKE_WINDOW / 2 + 1;
+/// Default of `kg1000_spike_ratio`. Evidence: on the 12-13 fire (1 kHz) every
+/// reading after the ignition shock lies within 0.43 of its median's load
+/// (99.9 % within 0.38), the stand's ringing included; the bad readings of
+/// 11-16 and 12-13 lie 0.61 to 3.7 away (a 671 kg reading among 290 kg ones,
+/// 2 and 6 kg ones mid-burn, 847 and 924 kg ones among 180-310 kg). 0.5 sits
+/// between them. The old fixed rule (40 kg or 35 %) dropped real ringing.
+pub(crate) const SPIKE_RATIO_DEFAULT: f64 = 0.5;
+/// Default of `kg1000_spike_floor_kg`: near zero load a reading counts as a
+/// spike only beyond 0.5 x 50 = 25 kg (the cell's noise at rest was 0.1 to
+/// 0.45 kg on the recorded fires; the stand's ringing at low load stays
+/// within that share of 50 kg).
+pub(crate) const SPIKE_FLOOR_DEFAULT_KG: f64 = 50.0;
+/// Readings this many places or fewer from a rail or clamp (in the cell's
+/// own sequence) are not trusted. Evidence: on 12-13 (1 kHz) the readings
+/// disturbed around the two impossible ones (-256 and -232 kg: 524, 398, 517,
+/// 157, 438 kg among 220-360 kg) lie 1 or 2 readings from them, the 671 kg one
+/// 3 readings away is a spike the spike test drops; on 11-16 (40 Hz) the open
+/// lead's garbage (6 to 28 kg mid-burn) lies 1 or 2 readings from clamp
+/// readings, while readings 3 away (281 kg at 0.891 s, 205 kg at 1.051 s) fit
+/// their neighbours. The old 60 ms took the whole 12-13 ignition rise (124
+/// readings) out at 1 kHz.
+pub(crate) const RAIL_NEIGHBOURS: usize = 2;
+
 /// A valve that opened without a burn.
 pub(crate) const NO_THRUST: &str = "no thrust in the window";
 
@@ -74,8 +108,13 @@ pub(crate) struct Config {
     /// The thrust cell is only pressed: far below its rest it is no reading;
     /// above its rated load it is not trusted (see the module notes).
     pub kg1000_valid: (f64, f64),
-    /// Valid samples this close to a railed one are not trusted (s).
-    pub rail_neighbour_s: f64,
+    /// A KG1000 reading is a spike when it is further than this share of
+    /// its 7-sample median (at least of `spike_floor_kg`) from that median
+    /// (station parameter `kg1000_spike_ratio`, [`SPIKE_RATIO_DEFAULT`]).
+    pub spike_ratio: f64,
+    /// The load the spike test measures the share of at least (kg; station
+    /// parameter `kg1000_spike_floor_kg`, [`SPIKE_FLOOR_DEFAULT_KG`]).
+    pub spike_floor_kg: f64,
     /// Assumed ignition delay after the reference and the startup ramp used
     /// to bridge a KG1000 that is not readable at the start (s).
     pub ignition_delay_s: f64,
@@ -94,7 +133,8 @@ impl Default for Config {
         Self {
             dt: 0.05,
             kg1000_valid: (-50.0, KG1000_RATED_DEFAULT_KG),
-            rail_neighbour_s: 0.06,
+            spike_ratio: SPIKE_RATIO_DEFAULT,
+            spike_floor_kg: SPIKE_FLOOR_DEFAULT_KG,
             ignition_delay_s: 0.10,
             startup_ramp_s: 0.20,
             pre_window: (-3.0, -0.2),
@@ -254,34 +294,57 @@ fn max_gap(series: &[(f64, f64)], w: (f64, f64)) -> f64 {
     gap
 }
 
+/// The KG1000 readings the curve uses and the ones it leaves out, each with
+/// its reason.
+pub(crate) struct Screen {
+    pub good: Vec<(f64, f64)>,
+    /// (t s, kg, reason): `rail` (outside the valid range: below the cell's
+    /// rest, or above its rating), `near_rail` (within [`RAIL_NEIGHBOURS`]
+    /// readings of one), `spike` (a burst of fewer than [`PERSIST_SAMPLES`] readings off
+    /// its median by more than `spike_ratio`).
+    pub dropped: Vec<(f64, f64, &'static str)>,
+}
+
+impl Screen {
+    pub(crate) fn count(&self, reason: &str) -> usize {
+        self.dropped.iter().filter(|d| d.2 == reason).count()
+    }
+}
+
 /// KG1000 samples marked trustworthy: inside the valid range, not next to a
-/// rail (open lead / supply-dip clamp), not an isolated outlier.
-fn kg1000_good(raw: &[(f64, f64)], cfg: &Config) -> (Vec<(f64, f64)>, usize, usize) {
+/// rail (open lead / supply-dip clamp), not a spike that returns.
+pub(crate) fn screen_kg1000(raw: &[(f64, f64)], cfg: &Config) -> Screen {
     let (lo, hi) = cfg.kg1000_valid;
-    let railed: Vec<f64> = raw
+    let ok = |v: f64| v > lo && v < hi;
+    let rails: Vec<usize> = (0..raw.len()).filter(|&i| !ok(raw[i].1)).collect();
+    let near_rail = |i: usize| {
+        let at = rails.partition_point(|&r| r + RAIL_NEIGHBOURS < i);
+        rails.get(at).is_some_and(|&r| r <= i + RAIL_NEIGHBOURS)
+    };
+    let mut dropped: Vec<(f64, f64, &'static str)> = rails
         .iter()
-        .filter(|(_, v)| !(*v > lo && *v < hi))
-        .map(|p| p.0)
+        .map(|&i| (raw[i].0, raw[i].1, "rail"))
         .collect();
-    let valid: Vec<(f64, f64)> = raw
+    let valid: Vec<(usize, (f64, f64))> = raw
         .iter()
         .copied()
-        .filter(|(_, v)| *v > lo && *v < hi)
+        .enumerate()
+        .filter(|(_, p)| ok(p.1))
         .collect();
-    let near_rail = |t: f64| railed.iter().any(|r| (r - t).abs() <= cfg.rail_neighbour_s);
-    let medians = rolling_median(&valid, 7);
-    let mut suspect = 0;
-    let good = valid
-        .iter()
-        .zip(&medians)
-        .filter(|((t, v), (_, m))| {
-            let bad = near_rail(*t) || (v - m).abs() > 40f64.max(0.35 * m.abs());
-            suspect += usize::from(bad);
-            !bad
-        })
-        .map(|(p, _)| *p)
-        .collect();
-    (good, railed.len(), suspect)
+    let series: Vec<(f64, f64)> = valid.iter().map(|p| p.1).collect();
+    let medians = rolling_median(&series, SPIKE_WINDOW);
+    let mut good = Vec::new();
+    for (&(i, (t, v)), &(_, m)) in valid.iter().zip(&medians) {
+        if near_rail(i) {
+            dropped.push((t, v, "near_rail"));
+        } else if (v - m).abs() > cfg.spike_ratio * m.abs().max(cfg.spike_floor_kg) {
+            dropped.push((t, v, "spike"));
+        } else {
+            good.push((t, v));
+        }
+    }
+    dropped.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Screen { good, dropped }
 }
 
 /// KG50's floor during the burn and how long it sat flat there: the mode of
@@ -358,7 +421,15 @@ pub(crate) fn extract(
         .copied()
         .filter(|(t, _)| *t >= -1.0 && *t <= cfg.end_s)
         .collect();
-    let (good, railed, suspect) = kg1000_good(&k1k_window, cfg);
+    let screen = screen_kg1000(&k1k_window, cfg);
+    let (railed, near) = (screen.count("rail"), screen.count("near_rail"));
+    let spikes: Vec<(f64, f64)> = screen
+        .dropped
+        .iter()
+        .filter(|d| d.2 == "spike")
+        .map(|d| (d.0, d.1))
+        .collect();
+    let good = screen.good;
     let zero_before = median(in_window(&good, (-1.0, cfg.pre_window.1)));
     // The last reading of the cell that carries the thrust: KG1000 when it
     // has readings in the burn, else KG50.
@@ -611,7 +682,25 @@ pub(crate) fn extract(
         flags.push(Flag::new(
             "kg1000_clamp",
             if rails_in_burn > 20 { "bad" } else { "warn" },
-            format!("{rails_in_burn} KG1000 samples at a rail/clamp during the burn (open lead or DAQ supply dip, docs/loadcell-investigation-2026-11.md); {suspect} more next to them or isolated outliers were dropped ({railed} rail samples in the whole window)"),
+            format!("{rails_in_burn} KG1000 samples at a rail/clamp during the burn (open lead or DAQ supply dip, docs/loadcell-investigation-2026-11.md); {near} more within {RAIL_NEIGHBOURS} readings of them were dropped ({railed} rail samples in the whole window)"),
+        ));
+    }
+    let spikes_in_burn: Vec<(f64, f64)> = spikes
+        .iter()
+        .copied()
+        .filter(|(t, _)| *t >= burn_window.0 && *t <= burn_window.1)
+        .collect();
+    if let (Some(first), Some(last)) = (spikes_in_burn.first(), spikes_in_burn.last()) {
+        flags.push(Flag::new(
+            "kg1000_spikes",
+            "info",
+            format!(
+                "{} KG1000 reading(s) during the burn were spikes and were dropped (T{:+.3} to T{:+.3} s): each lay further than {:.0} % of the load from the median of its 7 readings and held for fewer than {PERSIST_SAMPLES}, so the cell cannot have followed it. Changes that hold are kept however fast",
+                spikes_in_burn.len(),
+                first.0,
+                last.0,
+                cfg.spike_ratio * 100.0,
+            ),
         ));
     }
     if let Some(until) = fill_until {

@@ -60,6 +60,8 @@ pub(crate) mod channels;
 #[cfg(test)]
 mod channels_tests;
 #[cfg(test)]
+mod evidence;
+#[cfg(test)]
 mod htfp_only_tests;
 mod ignition;
 #[cfg(test)]
@@ -70,6 +72,8 @@ pub(crate) mod phases;
 #[cfg(test)]
 pub(crate) mod phases_tests;
 mod routes;
+#[cfg(test)]
+mod screen_tests;
 #[cfg(test)]
 mod setup_tests;
 mod store;
@@ -585,6 +589,11 @@ pub(crate) struct Inputs {
     /// known, no reading is left out for its height.
     pub kg1000_rated_kg: Option<f64>,
     pub htfp_kg1000_rated_kg: Option<f64>,
+    /// The KG1000 spike test's share and floor (station parameters
+    /// `kg1000_spike_ratio`, `kg1000_spike_floor_kg`); None: the defaults in
+    /// [`thrust::Config`].
+    pub kg1000_spike_ratio: Option<f64>,
+    pub kg1000_spike_floor_kg: Option<f64>,
 }
 
 impl Inputs {
@@ -600,6 +609,20 @@ impl Inputs {
         let rated = |id| Some(sp::value(id)).filter(|v| v.is_finite() && *v > 0.0);
         self.kg1000_rated_kg = rated(sp::KG1000_RATED_KG);
         self.htfp_kg1000_rated_kg = rated(sp::HTFP_KG1000_RATED_KG);
+        self.kg1000_spike_ratio = rated(sp::KG1000_SPIKE_RATIO);
+        self.kg1000_spike_floor_kg = rated(sp::KG1000_SPIKE_FLOOR_KG);
+    }
+    /// The thrust extraction's settings for these inputs: no upper end (the
+    /// readings above a rating come marked +∞), the spike test's share and
+    /// floor from the station's parameters.
+    pub(crate) fn thrust_config(&self) -> thrust::Config {
+        let d = thrust::Config::default();
+        thrust::Config {
+            kg1000_valid: (d.kg1000_valid.0, f64::INFINITY),
+            spike_ratio: self.kg1000_spike_ratio.unwrap_or(d.spike_ratio),
+            spike_floor_kg: self.kg1000_spike_floor_kg.unwrap_or(d.spike_floor_kg),
+            ..d
+        }
     }
     /// The rated load of the 1000 kg cell a reading came from.
     pub(crate) fn kg1000_rating(&self, source: Source) -> Option<f64> {
@@ -879,10 +902,7 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
     if kg50.is_empty() && kg1000.is_empty() {
         return Err(missing::NO_LOAD_CELLS.into());
     }
-    let cfg = thrust::Config {
-        kg1000_valid: (thrust::Config::default().kg1000_valid.0, f64::INFINITY),
-        ..thrust::Config::default()
-    };
+    let cfg = inputs.thrust_config();
     let thrust = thrust::extract(&kg1000, &kg50, &cfg)?;
     let incomplete = (!thrust.incomplete.is_empty()).then(|| {
         format!(

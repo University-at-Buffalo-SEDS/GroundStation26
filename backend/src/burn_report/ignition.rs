@@ -136,26 +136,38 @@ fn load_answers(k50: &[Sample], k1k: &[Sample], t: i64) -> bool {
             .any(|s| s.t_ms > t && s.t_ms <= t + 3_000 && s.value > 20.0)
 }
 
-/// A load share of the rating the reading before a stretch above it must
-/// reach for the load to have risen through the rating.
-const OVERLOAD_APPROACH: f64 = 0.85;
+/// A stretch above the rating whose readings spread less than this (kg) is
+/// a converter pinned at one code, not load. Evidence: the 11-16 clamp read
+/// 1725.9968 kg, the same value to the last bit, 125 times in a row; a real
+/// load varies by kilograms (the stand rings) at any rate.
+const PINNED_SPREAD_KG: f64 = 0.01;
 
 /// The KG1000 readings above their cell's rating that the load rose to
-/// (time s, kg, rating kg): the stretches whose reading before is at least
-/// [`OVERLOAD_APPROACH`] of the rating. A stretch that jumps there from far
-/// below is a clamp (a DAQ supply dip, docs/loadcell-investigation-2026-11.md),
-/// counted with the cell's rails (`kg1000_clamp`).
+/// (time s, kg, rating kg): the stretches of consecutive readings above the
+/// rating that hold for at least [`thrust::PERSIST_SAMPLES`] readings and are
+/// not pinned at one value. A shorter stretch is a spike, and a pinned one a
+/// clamp (a DAQ supply dip, docs/loadcell-investigation-2026-11.md): both are
+/// left out with the cell's rails (`kg1000_clamp`) and make no lower bound.
 pub(super) fn overloads(readings: &[(f64, f64, Option<f64>)]) -> Vec<(f64, f64, f64)> {
     let mut out = Vec::new();
-    let mut rose = false;
-    for (i, &(t, v, above)) in readings.iter().enumerate() {
-        let Some(rated) = above else { continue };
-        if i == 0 || readings[i - 1].2.is_none() {
-            rose = i > 0 && readings[i - 1].1 >= OVERLOAD_APPROACH * rated;
+    let mut i = 0;
+    while i < readings.len() {
+        let Some(rated) = readings[i].2 else {
+            i += 1;
+            continue;
+        };
+        let end = readings[i..]
+            .iter()
+            .position(|p| p.2.is_none())
+            .map_or(readings.len(), |n| i + n);
+        let run = &readings[i..end];
+        let (lo, hi) = run.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.1), hi.max(p.1))
+        });
+        if run.len() >= thrust::PERSIST_SAMPLES && hi - lo > PINNED_SPREAD_KG {
+            out.extend(run.iter().map(|p| (p.0, p.1, rated)));
         }
-        if rose {
-            out.push((t, v, rated));
-        }
+        i = end;
     }
     out
 }

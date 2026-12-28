@@ -118,6 +118,8 @@ pub const FC_HEADING_REFERENCE_DEG: &str = "fc_heading_reference_deg";
 pub const RECALIBRATE_OFFSET_KG: &str = "recalibrate_offset_kg";
 pub const KG1000_RATED_KG: &str = "kg1000_rated_kg";
 pub const HTFP_KG1000_RATED_KG: &str = "htfp_kg1000_rated_kg";
+pub const KG1000_SPIKE_RATIO: &str = "kg1000_spike_ratio";
+pub const KG1000_SPIKE_FLOOR_KG: &str = "kg1000_spike_floor_kg";
 pub const FILL_DUMP_EMPTY_MASS_KG: &str = "fill_dump_empty_mass_kg";
 pub const FILL_DUMP_EMPTY_PRESSURE_PSI: &str = "fill_dump_empty_pressure_psi";
 pub const FILL_DUMP_EMPTY_HOLD_S: &str = "fill_dump_empty_hold_s";
@@ -127,8 +129,9 @@ pub const STREAM_VOICE_LEVEL_DBFS: &str = "stream_voice_level_dbfs";
 const STREAM_AUDIO_GROUP: &str = "Stream audio";
 const SUPPLY_GROUP: &str = "Fill system supply";
 const FILL_DUMP_GROUP: &str = "Fill and dump test";
-const THRUST_CELL_GROUP: &str = "Thrust cell rating";
-const RATED_HELP: &str = "The load this 1000 kg (thrust) cell is rated for, from its data sheet. The burn report keeps every reading of the cell up to this load as thrust. Above it the cell's reading is not trusted: such readings are left out like a clamp, and when the load rose through the rating the report says how many, how high and that the impulse and peak are lower bounds. Readings at the ends of the converter's range are left out whatever this says.\n\nOnly the burn report and the motor review read it, also when a recording is calculated again. No reading, fill, vent, dump, abort or Launch decision uses it.";
+const THRUST_CELL_GROUP: &str = "Thrust cell readings";
+const RATED_HELP: &str = "The load this 1000 kg (thrust) cell is rated for, from its data sheet. The burn report keeps every reading of the cell up to this load as thrust. Above it the cell's reading is not trusted and is left out. When readings stay above it (at least 4 in a row, not pinned at one value) the report says how many, how high and that the impulse and peak are lower bounds; shorter bursts are spikes and a pinned value is a clamp. Readings at the ends of the converter's range are left out whatever this says.\n\nOnly the burn report and the motor review read it, also when a recording is calculated again. No reading, fill, vent, dump, abort or Launch decision uses it.";
+const SPIKE_HELP: &str = "How the burn report tells a spike from a real change on the 1000 kg (thrust) cells. A reading is a spike, and is left out, when it lies further than the share times the load (at least times the floor) from the median of its 7 readings. A change that holds for 4 readings moves that median and is kept however fast it is; so only bursts of 1 to 3 readings that come back are dropped. The report says how many and when (flag kg1000_spikes).\n\nThe defaults come from the recorded fires: the stand's real ringing stayed within 0.43 of the load, the bad readings were 0.61 to 3.7 away. Raise the share if a stand rings harder. Only the burn report and the motor review read them, also when a recording is calculated again. No reading, fill, vent, dump, abort or Launch decision uses them.";
 const FILL_DUMP_HELP: &str = "The full fill and dump test counts the tank as empty when the fill mass (against the fill's own tare) and the tank pressure stay at or below these values, with fresh readings, for the hold time. Stale or missing readings never count.\n\nOnly the test's result and the end of its recording use it: no valve is opened or closed by it, and Dump and Vent stay open when the test ends.";
 
 /// Every parameter, in display order.
@@ -340,6 +343,38 @@ pub const DEFINITIONS: &[Definition] = &[
         edit: EditPermission::CalibrationEdit,
         confirm: crate::settings_access::Confirm::Required,
         affects: "Which readings of the HTFP's 1000 kg cell every burn report keeps as thrust.",
+    },
+    Definition {
+        id: KG1000_SPIKE_RATIO,
+        label: "1000 kg cell spike share",
+        section: "loadcells",
+        group: THRUST_CELL_GROUP,
+        unit: "",
+        kind: Kind::Number,
+        min: 0.1,
+        max: 5.0,
+        step: 0.05,
+        default: crate::burn_report::thrust::SPIKE_RATIO_DEFAULT,
+        help: SPIKE_HELP,
+        edit: EditPermission::CalibrationEdit,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "Which short bursts of the 1000 kg cells' readings every burn report drops as spikes.",
+    },
+    Definition {
+        id: KG1000_SPIKE_FLOOR_KG,
+        label: "1000 kg cell spike floor",
+        section: "loadcells",
+        group: THRUST_CELL_GROUP,
+        unit: "kg",
+        kind: Kind::Number,
+        min: 1.0,
+        max: 500.0,
+        step: 1.0,
+        default: crate::burn_report::thrust::SPIKE_FLOOR_DEFAULT_KG,
+        help: SPIKE_HELP,
+        edit: EditPermission::CalibrationEdit,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "Which short bursts of the 1000 kg cells' readings near zero load every burn report drops as spikes.",
     },
 ];
 

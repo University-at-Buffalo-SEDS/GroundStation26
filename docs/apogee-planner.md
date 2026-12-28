@@ -733,17 +733,53 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
   for the HTFP's (SD file and live stream), both 1000 kg by default (Settings > Ground
   Station, load cells; docs/backend/station-parameters.md). Before, every reading from
   600 kg up was dropped. A reading above the rating is not trusted and is dropped like
-  a rail (below). When the load rose through the rating (the reading before the
-  stretch is at least 85 % of it), the flag `kg1000_above_rating` says how many, the
-  highest and the first time; inside the burn it is `bad` and the total impulse and
-  peak thrust are lower bounds (`impulse_lower_bound`, so the fire stays out of the
-  motor fit). A stretch that jumps above the rating from far below is a supply-dip
-  clamp and counts with the rails. A recompute uses the parameters as they are then.
-  Readings at the ends of the converter's range arrive as over-range markers (above)
-  and are reported as gaps. The ignition search uses the readings up to the rating.
-  KG1000 samples at a rail (more than 50 kg below zero, since the thrust cell is only
-  pressed, or above the rating), within 60 ms of one, or more than max(40 kg, 35 %)
-  from their 7-sample median are dropped (flag `kg1000_clamp`). If the first trusted sample
+  a rail (below). When readings stay above the rating, at least 4 in a row and not
+  pinned at one value, the load held there: the flag `kg1000_above_rating` says how
+  many, the highest and the first time; inside the burn it is `bad` and the total
+  impulse and peak thrust are lower bounds (`impulse_lower_bound`, so the fire stays
+  out of the motor fit). A shorter burst above the rating is a spike, and a stretch
+  pinned at one value (11-16: 1725.9968 kg, 125 times in a row) is a supply-dip clamp;
+  both count with the rails and make no lower bound. A recompute uses the parameters
+  as they are then. Readings at the ends of the converter's range arrive as
+  over-range markers (above) and are reported as gaps. The ignition search uses the
+  readings up to the rating.
+- **The KG1000 reading screen** (`thrust::screen_kg1000`). Fast real changes are kept,
+  spikes are dropped, each with its reason:
+  - `rail`: more than 50 kg below zero (the thrust cell is only pressed; an open lead
+    reads about −96 kg), or above the rating.
+  - `near_rail`: within 2 readings of a rail in the cell's own sequence (at 1 kHz 2 ms,
+    at 40 Hz 50 ms). Before, 60 ms, which took the whole 12-13 ignition rise out at
+    1 kHz.
+  - `spike`: further than `kg1000_spike_ratio` (default 0.5) times the load, at least
+    times `kg1000_spike_floor_kg` (default 50 kg), from the median of its 7 readings.
+    A change that holds for 4 readings moves that median and is kept however fast it
+    is (a centred median follows a monotonic rise exactly); only bursts of 1 to 3
+    readings that come back are dropped. Before, 40 kg or 35 %, which dropped the
+    stand's real ringing. Spikes in the burn add the flag `kg1000_spikes` (`info`).
+  - Rails in the burn add `kg1000_clamp`.
+  - The evidence (`scripts/burn_outlier_evidence.py`, run on the recorded fires; no
+    data in the repository). 12-13, DAQ SD at 1 kHz: the ignition rose 0 to 380 kg in
+    9 ms (about 1.4 MN/s, monotonic); after the ignition shock every reading lies within
+    0.43 of its median's load (99.9 % within 0.38), ringing included; noise at rest
+    0.45 kg; the bad readings were single (671 kg among 290 kg ones, −255 and −232 kg),
+    with the readings 1 or 2 places from them disturbed. 11-16, telemetry at 40 Hz: the
+    bad readings came alone or in bursts of up to 3 (847 and 924 kg among 180-310 kg,
+    2 and 6 kg mid-burn, the 1725.9968 kg clamp), 0.61 to 3.7 off their median, and
+    the open lead's garbage lay 1 to 2 readings from clamp readings. The chamber PT
+    and the 50 kg cell could not corroborate a change on any recorded fire (the
+    chamber PT was disconnected or without signal; the 50 kg cell has its own supply
+    spikes), so persistence decides.
+  - Against dev before the ratings (40 kg / 35 %, 60 ms, 600 kg) this changed:
+    12-13 impulse 14.36 to 14.45 kN·s (+0.6 %) and burn time 7.30 to 7.35 s: the
+    ignition rise (0.13-0.15 s, 0 to 380 kg in 9 ms) is measured, not bridged, and the
+    stand's ringing is kept. 11-16 impulse 9.06 to 9.24 kN·s (+2.0 %), peak 3.01 to
+    3.21 kN, burn time 5.75 to 5.65 s: the same readings are dropped except three the
+    35 % rule took out (390 kg at 0.783 s, 278 kg at 1.971 s, 246 kg at 2.551 s), each
+    within 0.26 of its median's load, inside the 12-13 ringing (up to 0.43); the peak
+    rests on the 0.783 s reading, in the first second that the 2026-11 investigation
+    found unreliable. 10-31 unchanged (4 more taps of 27-37 kg on its zero baseline
+    are spikes).
+- If the first trusted sample If the first trusted sample
   comes after 0.15 s, the start is bridged with a ramp (0.10-0.30 s) to that level and
   flagged. The KG50 floor is the mode of the readings below both the pre- and
   post-burn levels when it is held within ±1 kg for 0.5 s; the rocket counts as lifted
