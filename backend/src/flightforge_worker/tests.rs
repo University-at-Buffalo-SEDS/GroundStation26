@@ -639,3 +639,96 @@ fn launch_and_abort_pause_every_task_even_with_simulated_data() {
     assert_eq!(super::allowance_for(N::Fill, false, false).0, 0);
     assert_eq!(super::allowance_for(N::Idle, false, false), (1, None));
 }
+
+/// API 1.21 (`flight_data`): a flight's result adds figures and events, and
+/// its track may carry `series` (only in flight.json; task.get leaves it out).
+/// The station keeps FlightForge's figures and events as they come, each with
+/// its own label, and never the series.
+#[test]
+fn a_flight_data_result_keeps_new_figures_and_events_and_no_series() {
+    let result = json!({
+        "flight": {
+            "pad": {"lat": 31.0, "lon": -102.0},
+            "figures": [
+                {"key": "apogee_agl_m", "label": "Apogee above the pad", "value": 3000.0, "unit": "m"},
+                {"key": "ground_hit_velocity_m_s", "label": "Ground hit speed", "value": 6.0, "unit": "m/s"},
+            ],
+            "events": [
+                {"name": "ignition", "label": "Ignition", "time_s": 0.0},
+                {"name": "liftoff", "label": "Liftoff", "time_s": 0.1},
+                {"name": "simulation_end", "label": "Simulation end", "time_s": 120.0},
+            ],
+            "track": {
+                "time_s": [0.0, 10.0, 20.0],
+                "east_m": [0.0, 1.0, 2.0],
+                "north_m": [0.0, 1.0, 2.0],
+                "up_m": [0.0, 600.0, 400.0],
+                "series": {"dynamic_pressure_pa": [0.0, 50000.0, null]},
+            },
+        },
+        "model": {"id": "simple", "label": "Simple model", "simulated": true},
+    });
+    let basis = coupled::Basis::PadCurve {
+        reason: "made up".into(),
+    };
+    let s = coupled::summary(&result, &basis);
+    assert_eq!(s["apogee_m"], 600.0);
+    assert_eq!(s["figures"], result["flight"]["figures"]);
+    assert_eq!(s["events"], result["flight"]["events"]);
+    assert!(!s.to_string().contains("dynamic_pressure_pa"), "{s}");
+    assert_eq!(s["ground_track"].as_array().map(Vec::len), Some(3));
+}
+
+/// The worker of FlightForge dev d0c5bd9 (API 1.21): its station profile's
+/// `system.hello` capabilities turn every feature on (docs/flightforge-worker.md,
+/// "FlightForge versions").
+#[test]
+fn an_api_1_21_worker_turns_every_feature_on() {
+    const CAPABILITIES: &[&str] = &[
+        "blobs",
+        "motors",
+        "runs",
+        "sweeps",
+        "ranges",
+        "setup",
+        "conditions",
+        "describe_archive",
+        "exports",
+        "compare",
+        "grain",
+        "rockets",
+        "flight",
+        "tasks",
+        "run_bundles",
+        "flight_track",
+        "flight_simple",
+        "flight_data",
+        "coupled_flight",
+        "motor_details",
+        "run_until",
+        "data_import",
+        "motor_edit",
+        "fires",
+        "fire_filter",
+        "fire_export",
+        "fire_bundles",
+        "fire_exclude",
+        "fire_spectrum",
+        "fire_explore",
+        "fire_tools",
+        "adapt",
+        "targets",
+        "target_vary",
+        "fill_model",
+        "openrocket_install",
+        "flight_refine",
+    ];
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    set_starter(Some(Arc::new(|| connected(fake("1.21", CAPABILITIES).0))));
+    let doc = status_doc();
+    assert_eq!(doc["api"], "1.21");
+    let features = doc["features"].as_array().unwrap();
+    assert_eq!(features.len(), FEATURES.len());
+    assert!(features.iter().all(|f| f["available"] == true), "{doc}");
+    set_starter(None);
+}

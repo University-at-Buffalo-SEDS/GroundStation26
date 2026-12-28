@@ -20,6 +20,30 @@ feature with the API it needs and, when off, why (`reason`). Without
 FlightForge, or with an older one, the features are off with the reason and
 the rest of the Simulator works as before.
 
+### FlightForge versions
+
+The station pins no FlightForge commit: `./build.py` installs the newest
+release (docs/motor-provider.md, "Installing FlightForge") and every feature
+is switched by the worker's `api` and `capabilities` at run time. Checked
+against FlightForge dev `d0c5bd9` (2026-12-27):
+
+- The station API (`flightforge station`, motor provider) is still version 1,
+  as in release v1.6.0.
+- The worker speaks API 1.21 and every feature below is on.
+- Release v1.6.0 (`cfb535a`), the newest release, has worker API 1.5. With it
+  the motor provider works and every worker feature is off with the reason,
+  until FlightForge tags a release with worker API 1.14 or newer. To try the
+  dev worker on a station: `./build.py flightforge flightforge_ref=<commit>`.
+- API 1.15 to 1.20 (run bundles, fire spectra and FFT tools, motor editing)
+  add calls for FlightForge's own app. The station makes none of them.
+- API 1.21 (`flight_data`) adds figures (ground hit speed, speed at
+  deployment, optimum delay, time of max q, most stability) and events
+  (ignition, liftoff, ejection charge, stage separation, tumble, simulation
+  end). They come with their own labels, and a record keeps them in
+  `figures` and `events` as they come. The new `track.series` and
+  `flight.csv` stay in FlightForge: `task.get` leaves the series out, and
+  the station does not call `flights.data`.
+
 | Feature | Needs | Calls |
 | --- | --- | --- |
 | `progress`: FlightForge task progress in `/api/sim/progress` | API 1.6, `tasks` | `task.watch` (events), `task.get` |
