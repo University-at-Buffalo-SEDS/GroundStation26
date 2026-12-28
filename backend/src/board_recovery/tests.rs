@@ -9,13 +9,12 @@ impl Drop for HttpFixture {
     }
 }
 pub(super) async fn http_fixture() -> HttpFixture {
+    // Random, not the clock: two fixtures made at the same instant on
+    // parallel test threads got the same name and the second failed.
     let directory = std::env::temp_dir().join(format!(
-        "board-query-http-{}-{}",
+        "board-query-http-{}-{:032x}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        rand::random::<u128>()
     ));
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("auth.json");

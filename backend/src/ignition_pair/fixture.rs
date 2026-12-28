@@ -298,7 +298,13 @@ impl Peers {
     }
     pub(crate) fn pump(&mut self) {
         for _ in 0..20 {
-            self.host.process_all_queues_with_timeout(0).unwrap();
+            // Another thread of the test (an observer, a query service) can
+            // hold the host's receive queue for a moment: like the router
+            // worker, try again on the next pass.
+            match self.host.process_all_queues_with_timeout(0) {
+                Err(error) if crate::comms::ingress_hold::transient(&error) => {}
+                result => result.unwrap(),
+            }
             for peer in &mut self.peers {
                 while let Some(wire) = peer.to_peer.lock().unwrap().pop_front() {
                     peer.router.rx_packed_from_side(&wire, peer.side).unwrap();

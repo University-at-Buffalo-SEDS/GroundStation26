@@ -26,6 +26,23 @@ fn read_back_aborted(state: &AppState, board: Board) {
         .observe_abort(board, std::time::Instant::now(), 1);
 }
 
+/// Router passes until an AV-bay query is on the wire. One pass has a
+/// wall-clock TX budget, so on a loaded host the query can wait for the next
+/// pass, as it would in the router worker's loop; a query that never leaves
+/// still fails the test however many passes run.
+fn pump_until_av_bay_query_in_flight(
+    service: &mut crate::telemetry_task::RouterServiceForTest,
+    host: &Router,
+) -> bool {
+    for _ in 0..1000 {
+        service.pump(host);
+        if av_bay_query_in_flight(host) {
+            return true;
+        }
+    }
+    false
+}
+
 /// An AV-bay head that starts 2.5 s after the press and lives the whole
 /// delivery span (4.8 s) retires at 7.3 s; the umbilical queries behind
 /// it still get their CONFIRM_WINDOW tail (to 10.3 s). A fixed 10 s cap
@@ -339,8 +356,7 @@ async fn av_bay_boards_are_asked_together_with_the_umbilical_readback() {
         0b111,
         "FC, PB and RF together, alongside the umbilical readback"
     );
-    service.pump(&host);
-    assert!(av_bay_query_in_flight(&host));
+    assert!(pump_until_av_bay_query_in_flight(&mut service, &host));
     assert_eq!(
         confirm.poll_av_bay(&state),
         0,
@@ -581,9 +597,8 @@ async fn an_av_bay_background_query_in_flight_does_not_hold_the_readback() {
         .unwrap(),
     )
     .unwrap();
-    service.pump(&host);
     assert!(
-        av_bay_query_in_flight(&host),
+        pump_until_av_bay_query_in_flight(&mut service, &host),
         "the background RF query is in flight"
     );
     let mut confirm = AbortConfirmRefresh::default();
@@ -865,9 +880,8 @@ async fn umbilical_readback_goes_at_once_while_an_av_bay_query_is_in_flight() {
         .unwrap(),
     )
     .unwrap();
-    service.pump(&host);
     assert!(
-        av_bay_query_in_flight(&host),
+        pump_until_av_bay_query_in_flight(&mut service, &host),
         "the RF query is in flight (nothing comes back)"
     );
     let mut confirm = AbortConfirmRefresh::default();

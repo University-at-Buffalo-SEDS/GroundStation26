@@ -165,6 +165,19 @@ async fn press(rig: &Rig) {
     }
 }
 
+/// The router worker's next pass after the first press. The Launch handlers
+/// end with one pass of a 3 ms wall-clock budget; whatever did not fit (on a
+/// loaded host, the FLIGHT_STATE write after the Launch commands) the worker
+/// writes a moment later. This rig has no worker, so the trace showed such a
+/// write or not depending on CPU load. Only then, when nothing is due for
+/// retransmission yet: a later pass writes the SDK's retransmissions due by
+/// then, whose order among themselves is not fixed (one after the second
+/// press swapped FLIGHT_STATE and VALVE_COMMAND between two runs). No
+/// discovery or time sync is polled.
+fn flush(rig: &Rig) {
+    let _ = rig.router.process_tx_queue_with_timeout(0);
+}
+
 fn mark_seen(state: &AppState, boards: &[Board]) {
     let now = get_current_timestamp_ms();
     for board in boards {
@@ -195,6 +208,8 @@ struct Trace {
     case: Case,
     mode: String,
     pressed: Instant,
+    /// The press on the station's wall clock, which stamps notifications.
+    pressed_ms: u64,
     notes_seen: usize,
 }
 impl Trace {
@@ -224,8 +239,12 @@ impl Trace {
     }
     fn notes(&mut self, state: &AppState) {
         let notes = state.notifications_snapshot();
+        // A note's time is when it was made, not when this loop (one pass
+        // per 50 ms, longer on a loaded host) next looked: the 50 ms
+        // tolerance was smaller than that lag.
         for note in notes.iter().skip(self.notes_seen) {
-            self.line("NOTE", format!("{}|{}", self.at(), note.message));
+            let at = (note.timestamp_ms.max(0) as u64).saturating_sub(self.pressed_ms);
+            self.line("NOTE", format!("{at}|{}", note.message));
         }
         self.notes_seen = self.notes_seen.max(notes.len());
     }
@@ -306,12 +325,15 @@ async fn trace(case: Case) {
         case,
         mode: format!("{:?}", crate::runtime_mode::current()),
         pressed: Instant::now(),
+        pressed_ms: get_current_timestamp_ms(),
         notes_seen: state.notifications_snapshot().len(),
     };
     trace.state("before", &state);
     trace.pressed = Instant::now();
+    trace.pressed_ms = get_current_timestamp_ms();
     press(&rig).await;
     trace.line("PRESS", format!("first|{}", trace.at()));
+    flush(&rig);
     trace.notes(&state);
     trace.state("after_press", &state);
     let run_ms: u128 = match case {

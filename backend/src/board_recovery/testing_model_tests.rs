@@ -4,6 +4,8 @@ use crate::comms::{CommsDevice, DummyComms};
 use sedsnet::router::{EndpointHandler, Router, RouterConfig};
 use std::collections::VecDeque;
 type MeshOutput = Arc<Mutex<VecDeque<(usize, Vec<u8>)>>>;
+/// Upper bound on waiting for one model reply; only a broken test reaches it.
+const PUMP_BOUND: Duration = Duration::from_secs(30);
 
 struct Mesh {
     state: Arc<AppState>,
@@ -12,6 +14,8 @@ struct Mesh {
     sides: Vec<usize>,
     out: MeshOutput,
     received: Arc<Mutex<Vec<Packet>>>,
+    /// Receive errors the station's comms worker would log and pass over.
+    recv_errors: Vec<String>,
 }
 impl Mesh {
     fn new(state: Arc<AppState>, actual: u8, unknown: u8) -> Self {
@@ -94,10 +98,11 @@ impl Mesh {
             sides,
             out,
             received,
+            recv_errors: Vec::new(),
         }
     }
     async fn observe_routes(&mut self) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(PUMP_BOUND, async {
             loop {
                 self.pump();
                 if crate::ignition_pair::require_routes(&self.state).is_ok() {
@@ -109,23 +114,18 @@ impl Mesh {
         .await
         .expect("actual selected virtual command routes must be observed");
     }
-    /// One host frame to its virtual link. A link whose bridge queue is full
-    /// (a loaded host let retransmits pile up) is served first, as its own
-    /// polling would, and the same frame is offered again; nothing is dropped.
+    /// One host frame to its virtual link. A link whose bridge refuses it (a
+    /// loaded host let retransmits pile up: queue saturated, or memory
+    /// pressure) is served first, as its own polling would, and the same
+    /// frame is offered again, as the comms worker keeps a refused write and
+    /// retries it; nothing is dropped.
     fn deliver(&mut self, index: usize, bytes: &[u8]) {
-        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let until = std::time::Instant::now() + PUMP_BOUND;
         loop {
             match self.links[index].send_data(bytes) {
                 Ok(()) => return,
-                Err(error)
-                    if error
-                        .to_string()
-                        .contains("shared priority queue saturated")
-                        && std::time::Instant::now() < until =>
-                {
-                    self.links[index]
-                        .recv_packet(&self.host, &mut |_| {})
-                        .unwrap();
+                Err(_) if std::time::Instant::now() < until => {
+                    self.poll_links();
                     self.host.process_all_queues().unwrap();
                 }
                 Err(error) => panic!("virtual link refused a host frame: {error}"),
@@ -142,10 +142,51 @@ impl Mesh {
                 };
                 self.deliver(index, &bytes);
             }
-            for link in &mut self.links {
-                link.recv_packet(&self.host, &mut |_| {}).unwrap();
+            self.poll_links();
+        }
+    }
+    /// One receive pass over both virtual links, as the station's comms
+    /// worker makes it. On a loaded host the model's reliable retransmits
+    /// pile up: its bridge queue refuses one as busy or saturated, or a hop
+    /// runs out of retries. The worker logs such an error and keeps polling
+    /// (testing mode stops only for a missing device), so this does too; a
+    /// reply that then never comes fails the wait, which names the errors.
+    fn poll_links(&mut self) {
+        for link in &mut self.links {
+            match link.recv_packet(&self.host, &mut |_| {}) {
+                Ok(()) => {}
+                Err(error) if crate::comms::ingress_hold::transient(&error) => {}
+                Err(error) => self.recv_errors.push(format!("{error:?}")),
             }
         }
+    }
+    /// Pumps until `done` holds. A fixed number of passes is not enough on a
+    /// loaded host: the model's replies and retransmits follow wall time, so
+    /// a reply can still be on its way after the passes end. The bound only
+    /// ends a test that would otherwise wait forever.
+    fn pump_until(&mut self, what: &str, mut done: impl FnMut(&Self) -> bool) {
+        let until = std::time::Instant::now() + PUMP_BOUND;
+        loop {
+            self.pump();
+            if done(self) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "{what}: not seen within {PUMP_BOUND:?} of pumping (receive errors: {:?})",
+                self.recv_errors
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// A reply from `board` carrying `nonce` arrived after row `start`.
+    fn replied(&self, start: usize, board: Board, nonce: u64, final_only: bool) -> bool {
+        self.received.lock().unwrap()[start..].iter().any(|p| {
+            p.sender() == board.sender_id()
+                && p.data_type() == crate::telemetry_schema::data_type("BOARD_STATE_STATUS")
+                && p.payload()[4..12] == nonce.to_le_bytes()
+                && (!final_only || Readback::decode(p.payload()).is_some_and(|r| r.result != 1))
+        })
     }
     fn pump_wire_once(&mut self) {
         loop {
@@ -155,9 +196,7 @@ impl Mesh {
             };
             self.deliver(index, &bytes);
         }
-        for link in &mut self.links {
-            link.recv_packet(&self.host, &mut |_| {}).unwrap();
-        }
+        self.poll_links();
     }
     fn churn_sdk_dedup(&mut self) {
         let count = sedsnet::config::RuntimeMemoryConfig::default().max_recent_rx_ids + 32;
@@ -185,8 +224,17 @@ impl Mesh {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK, "HTTP query {board:?}");
-        self.pump();
-        self.state.board_recovery.inner.lock().unwrap().values[index(board).unwrap()]
+        let at = index(board).unwrap();
+        let nonce = self.state.board_recovery.inner.lock().unwrap().queries[at]
+            .as_ref()
+            .expect("the query is outstanding")
+            .nonce;
+        self.pump_until("the nonce-correlated QUERY reply", |mesh| {
+            mesh.state.board_recovery.inner.lock().unwrap().values[at]
+                .as_ref()
+                .is_some_and(|observation| observation.value.nonce == nonce)
+        });
+        self.state.board_recovery.inner.lock().unwrap().values[at]
             .clone()
             .expect("actual nonce-correlated status")
     }
@@ -210,7 +258,10 @@ impl Mesh {
         let original = rpc.packet(Stamp::now()).unwrap().clone();
         let start = self.received.lock().unwrap().len();
         self.host.tx_queue(original.clone()).unwrap();
-        self.pump();
+        let nonce = rpc.nonce;
+        self.pump_until("the RECOVER outcome after Pending", |mesh| {
+            mesh.replied(start, board, nonce, true)
+        });
         let rows = self.received.lock().unwrap()[start..].to_vec();
         let mut outcomes = Vec::new();
         for packet in rows {
@@ -262,7 +313,9 @@ impl Mesh {
             .unwrap();
             let start = self.received.lock().unwrap().len();
             self.host.tx_queue(retry).unwrap();
-            self.pump();
+            self.pump_until("the application duplicate reply", |mesh| {
+                mesh.replied(start, board, nonce, false)
+            });
             let rows = self.received.lock().unwrap();
             let reply = rows[start..]
                 .iter()
@@ -590,7 +643,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
         .unwrap()
     }
     for board in crate::testing_board_lifecycle::BOARDS {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(PUMP_BOUND, async {
             loop {
                 if endpoint_verified(
                     &state,
@@ -613,7 +666,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(PUMP_BOUND, async {
             loop {
                 if state.board_recovery.inner.lock().unwrap().values[index(board).unwrap()]
                     .as_ref()
@@ -635,7 +688,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
     let status = response.status();
     let accepted = body(response).await;
     assert_eq!(status, StatusCode::OK, "{accepted}");
-    let operation = tokio::time::timeout(Duration::from_secs(10), async {
+    let operation = tokio::time::timeout(PUMP_BOUND, async {
         loop {
             assert!(!pump.is_finished() && !receiver.is_finished());
             if let Some(op) = state.board_recovery.coordinator.operation()
@@ -681,7 +734,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
             .as_ref()
             .unwrap()
             .nonce;
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(PUMP_BOUND, async {
             loop {
                 if state.board_recovery.inner.lock().unwrap().values[index(board).unwrap()]
                     .as_ref()
@@ -725,7 +778,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
             .filter(|p| p.packet_id() == id)
             .count();
         host.rx_queue_from_side(packet, side).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(PUMP_BOUND, async {
             loop {
                 if mesh
                     .lock()
@@ -765,7 +818,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
     )
     .unwrap();
     host.rx_queue_from_side(manual, side).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(PUMP_BOUND, async {
         loop {
             if state.deferred_abort.manual_epoch() > manual_epoch && state.abort_indicator_latched()
             {
@@ -781,7 +834,7 @@ async fn actual_http_confirm_uses_deployed_dummy_and_receiver_owned_journal() {
     pump.abort();
     let _ = observations_stop.send(());
     assert!(
-        tokio::time::timeout(Duration::from_secs(3), observations)
+        tokio::time::timeout(PUMP_BOUND, observations)
             .await
             .unwrap()
             .unwrap()
@@ -876,7 +929,7 @@ async fn actual_virtual_selection_loss_after_capture_never_acquires_ignition_own
         .unwrap();
     pause
         .observed
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(PUMP_BOUND)
         .expect("actual route token captured before selection loss");
     crate::testing_board_lifecycle::bind_selected(false, false);
     pause.resume.send(()).unwrap();
