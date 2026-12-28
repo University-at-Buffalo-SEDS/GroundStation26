@@ -164,7 +164,7 @@ impl VoiceHub {
     }
     async fn capture_source(&self, speaker: u32, pcm: &[u8], commentary: bool) {
         // A deafened stream keeps crew and radio audio out of the buffer.
-        if !commentary && self.crew_cut().await {
+        if !commentary && self.crew_cut() {
             return;
         }
         let mut history = self.history.lock().await;
@@ -193,6 +193,14 @@ impl VoiceHub {
             history.frames.pop_front();
         }
     }
+    /// Loads the relay's stored state now (tests: the audio paths only
+    /// start a load in the background).
+    #[cfg(test)]
+    pub(crate) async fn load_for_test(&self) {
+        if let Some(state) = self.relay.get().and_then(std::sync::Weak::upgrade) {
+            assert!(state.ready().await, "voice moderation state loads");
+        }
+    }
     /// A frame `age` old in the mix, crew or commentary (tests).
     #[cfg(test)]
     pub(crate) async fn push_aged_frame(&self, speaker: u32, commentary: bool, age: Duration) {
@@ -217,7 +225,8 @@ impl VoiceHub {
         let Some(state) = self.relay.get().and_then(std::sync::Weak::upgrade) else {
             return false;
         };
-        if !state.ready().await {
+        // Never waits on a load (polled ten times a second per viewer).
+        if !loaded_or_kick(&state) {
             return false;
         }
         if moderation::account_admin(&state, account).await == Some(true) {
@@ -242,7 +251,7 @@ impl VoiceHub {
         crew: bool,
         gain: stream_gain::MixGain,
     ) -> serde_json::Value {
-        let cut = self.crew_cut().await;
+        let cut = self.crew_cut();
         let account_crew = crew;
         let crew = crew && !cut;
         let mut history = self.history.lock().await;
@@ -381,6 +390,16 @@ struct VoiceState {
     /// Stored moderation loaded (once it succeeds, before anything is
     /// admitted; a failed load is tried again on the next request).
     loaded: tokio::sync::OnceCell<()>,
+    /// Orders load attempts and holds the last failed one's time: at most
+    /// one attempt per `LOAD_RETRY` while the stored state cannot be read.
+    load_attempt: Mutex<Option<std::time::Instant>>,
+    /// When the audio path last asked for a load in the background.
+    load_kicked: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Load attempts made (each one reads the auth database).
+    load_attempts: AtomicUsize,
+    /// Held before each load attempt (tests: a slow database).
+    #[cfg(test)]
+    load_delay: std::sync::Mutex<Duration>,
     /// The station's accounts (`moderation::Accounts`), re-read when the
     /// accounts file changes. Never locked across the file read.
     accounts: std::sync::Mutex<moderation::Accounts>,
@@ -396,6 +415,8 @@ struct VoiceState {
     /// The stream deafened by an administrator (`stream_cut`), loaded with
     /// the moderation.
     stream_cut: std::sync::Mutex<Option<stream_cut::Cut>>,
+    /// Whether the station stored the last change of `stream_cut`.
+    stream_cut_saved: std::sync::atomic::AtomicBool,
 }
 
 impl VoiceState {
@@ -413,23 +434,85 @@ impl VoiceState {
             lobby_count: AtomicUsize::new(0),
             disabled_lobby_count: AtomicUsize::new(0),
             loaded: tokio::sync::OnceCell::new(),
+            load_attempt: Mutex::new(None),
+            load_kicked: std::sync::Mutex::new(None),
+            load_attempts: AtomicUsize::new(0),
+            #[cfg(test)]
+            load_delay: std::sync::Mutex::new(Duration::ZERO),
             accounts: std::sync::Mutex::new(moderation::Accounts::default()),
             guard: moderation::Guard::default(),
             lobby_accounts: std::sync::Mutex::new(std::collections::HashMap::new()),
             persist: Mutex::new(()),
             store_ready: tokio::sync::OnceCell::new(),
             stream_cut: std::sync::Mutex::new(None),
+            stream_cut_saved: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
     /// Loads the stored moderation state the first time it is needed;
-    /// `false` while it cannot be read (tried again on the next call).
+    /// `false` while it cannot be read. Attempts are ordered (a caller
+    /// arriving during one waits for it) and, after a failure, made at most
+    /// once per `LOAD_RETRY` whoever asks: the others get `false` at once,
+    /// so a broken or locked auth database is not read by every request.
     async fn ready(&self) -> bool {
-        self.loaded
-            .get_or_try_init(|| moderation_store::load(self))
-            .await
-            .is_ok()
+        if self.loaded_now() {
+            return true;
+        }
+        let mut last_failure = self.load_attempt.lock().await;
+        if self.loaded_now() {
+            return true;
+        }
+        if last_failure.is_some_and(|at| at.elapsed() < LOAD_RETRY) {
+            return false;
+        }
+        self.load_attempts.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            let delay = *self.load_delay.lock().unwrap();
+            tokio::time::sleep(delay).await;
+        }
+        match moderation_store::load(self).await {
+            Ok(()) => {
+                let _ = self.loaded.set(());
+                *last_failure = None;
+                true
+            }
+            Err(_) => {
+                *last_failure = Some(std::time::Instant::now());
+                false
+            }
+        }
     }
+    /// Whether the stored state is loaded, without waiting for anything.
+    fn loaded_now(&self) -> bool {
+        self.loaded.initialized()
+    }
+}
+
+/// After a failed load, the next attempt waits this long.
+const LOAD_RETRY: Duration = Duration::from_secs(1);
+
+/// For the audio paths, which never wait on the database: whether the
+/// stored state is loaded now; when it is not, a load is started in the
+/// background (at most once per `LOAD_RETRY`).
+fn loaded_or_kick(state: &Arc<VoiceState>) -> bool {
+    if state.loaded_now() {
+        return true;
+    }
+    {
+        let mut kicked = state.load_kicked.lock().unwrap_or_else(|e| e.into_inner());
+        if kicked.is_some_and(|at| at.elapsed() < LOAD_RETRY) {
+            return false;
+        }
+        *kicked = Some(std::time::Instant::now());
+    }
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let state = state.clone();
+        runtime.spawn(async move {
+            state.ready().await;
+        });
+    }
+    false
 }
 
 /// Connections one account may keep waiting in the lobby at once (a phone,
@@ -749,7 +832,7 @@ async fn capabilities(
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let mut response = match crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await {
-        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"can_moderate":p.is_admin(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status(),"stream_deafened":state.hub.crew_cut().await,"can_deafen_stream":p.is_admin()})).into_response(),
+        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"can_moderate":p.is_admin(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status(),"stream_deafened":state.hub.crew_cut(),"can_deafen_stream":p.is_admin()})).into_response(),
         Err(response) => response,
     };
     response.headers_mut().insert(

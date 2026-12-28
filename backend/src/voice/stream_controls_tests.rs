@@ -30,6 +30,7 @@ async fn station() -> Station {
             .bind(format!("{name}-token")).bind(name).execute(&app.auth_db).await.unwrap();
     }
     let (address, state) = serve(&app).await;
+    assert!(state.ready().await);
     Station {
         _root: root,
         app,
@@ -160,7 +161,7 @@ async fn only_an_administrator_deafens_the_stream_and_each_toggle_is_audited() {
         refusal.contains("caster is not an administrator"),
         "{refusal}"
     );
-    assert!(!s.state.hub.crew_cut().await);
+    assert!(!s.state.hub.crew_cut());
     let (status, body) = s.deafen(Some("boss"), true).await;
     assert_eq!(status, 200);
     assert_eq!(body["saved"], true);
@@ -193,7 +194,7 @@ async fn only_an_administrator_deafens_the_stream_and_each_toggle_is_audited() {
         s.audit_row().await.unwrap(),
         "Voice moderation: boss restored crew audio to the stream"
     );
-    assert!(!s.state.hub.crew_cut().await);
+    assert!(!s.state.hub.crew_cut());
 }
 
 #[tokio::test]
@@ -201,7 +202,10 @@ async fn a_deafened_stream_stays_deafened_after_a_station_restart() {
     let s = station().await;
     assert_eq!(s.deafen(Some("boss"), true).await.0, 200);
     let (_, restarted) = serve(&s.app).await;
-    assert!(restarted.hub.crew_cut().await, "kept across a restart");
+    // Cut while the stored state is still loading, and after it loads.
+    assert!(restarted.hub.crew_cut(), "cut until loaded");
+    assert!(restarted.ready().await);
+    assert!(restarted.hub.crew_cut(), "kept across a restart");
     restarted.hub.push_aged_frame(7, false, RELEASED).await;
     assert!(restarted.hub.history.lock().await.frames.is_empty());
 }
@@ -210,12 +214,20 @@ async fn a_deafened_stream_stays_deafened_after_a_station_restart() {
 async fn crew_audio_is_cut_while_the_state_cannot_be_read() {
     let s = station().await;
     // A hub with no voice relay carries no crew audio of its own.
-    assert!(!VoiceHub::default().crew_cut().await);
+    assert!(!VoiceHub::default().crew_cut());
     sqlx::query("CREATE VIEW voice_stream_cut AS SELECT 1 AS x")
         .execute(&s.app.auth_db)
         .await
         .unwrap();
-    assert!(s.state.hub.crew_cut().await, "fails closed");
+    // A station started on that database cannot load it.
+    let (address, state) = serve(&s.app).await;
+    assert!(!state.ready().await);
+    assert!(state.hub.crew_cut(), "fails closed");
+    let s = Station {
+        address,
+        state,
+        ..s
+    };
     let seen = s.status("caster").await;
     assert_eq!(seen["deafened"], true);
     assert_eq!(seen["readable"], false);
@@ -230,7 +242,7 @@ async fn crew_audio_is_cut_while_the_state_cannot_be_read() {
         ));
         let _router = router(state);
     }
-    assert!(hub.crew_cut().await);
+    assert!(hub.crew_cut());
 }
 
 #[tokio::test]
@@ -259,4 +271,142 @@ async fn a_deafened_stream_refuses_recorded_voice_chat_in_bundles_to_everyone() 
     assert!(bundle("crew").await);
     assert_eq!(s.deafen(Some("boss"), false).await.0, 200);
     assert!(!bundle("crew").await);
+}
+
+/// Makes the stored stream state refuse every write (a read-only or locked
+/// database).
+async fn refuse_writes(app: &AppState) {
+    for statement in [
+        "CREATE TABLE IF NOT EXISTS voice_stream_cut (id INTEGER PRIMARY KEY CHECK (id = 1), by_user TEXT NOT NULL, since_ms INTEGER NOT NULL)",
+        "CREATE TRIGGER cut_no_insert BEFORE INSERT ON voice_stream_cut BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+        "CREATE TRIGGER cut_no_update BEFORE UPDATE ON voice_stream_cut BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+        "CREATE TRIGGER cut_no_delete BEFORE DELETE ON voice_stream_cut BEGIN SELECT RAISE(ABORT, 'read-only'); END",
+    ] {
+        sqlx::query(statement).execute(&app.auth_db).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_deafen_the_station_could_not_save_is_in_force_and_reported_as_an_error() {
+    let s = station().await;
+    assert_eq!(s.deafen(Some("boss"), true).await.0, 200);
+    assert!(s.audit_row().await.unwrap().contains("deafened the stream"));
+    refuse_writes(&s.app).await;
+    // A restore it could not save: in force (fails safe: a restart would cut
+    // again), and said.
+    let (status, body) = s.deafen(Some("boss"), false).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"], stream_cut::UNSAVED_RESTORE_TEXT);
+    assert!(!s.state.hub.crew_cut());
+    assert_eq!(
+        s.status("caster").await["unsaved"],
+        stream_cut::UNSAVED_RESTORE_TEXT
+    );
+    assert!(s.audit_row().await.unwrap().contains("not saved"));
+    // A deafen it could not save: in force now, an error, not a success.
+    let (status, body) = s.deafen(Some("boss"), true).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["saved"], false);
+    assert_eq!(body["error"], stream_cut::UNSAVED_CUT_TEXT);
+    assert!(s.state.hub.crew_cut(), "in force now");
+    let row = s.audit_row().await.unwrap();
+    assert!(
+        row.contains("deafened the stream") && row.contains("not saved"),
+        "{row}"
+    );
+    // Every stream manager sees that it will not survive a restart.
+    let seen = s.status("caster").await;
+    assert_eq!(seen["deafened"], true);
+    assert_eq!(seen["saved"], false);
+    assert_eq!(seen["unsaved"], stream_cut::UNSAVED_CUT_TEXT);
+    // The same request again retries the write; still refused, still said.
+    let (status, body) = s.deafen(Some("boss"), true).await;
+    assert_eq!((status, body["saved"].clone()), (503, false.into()));
+    // Writable again: the retry saves it, and a restart keeps it.
+    for statement in [
+        "DROP TRIGGER cut_no_insert",
+        "DROP TRIGGER cut_no_update",
+        "DROP TRIGGER cut_no_delete",
+    ] {
+        sqlx::query(statement)
+            .execute(&s.app.auth_db)
+            .await
+            .unwrap();
+    }
+    let (status, body) = s.deafen(Some("boss"), true).await;
+    assert_eq!((status, body["saved"].clone()), (200, true.into()));
+    assert_eq!(s.status("caster").await["saved"], true);
+    let (_, restarted) = serve(&s.app).await;
+    assert!(restarted.ready().await);
+    assert!(restarted.hub.crew_cut());
+}
+
+#[tokio::test]
+async fn a_repeated_deafen_does_not_drop_the_buffer_again() {
+    let s = station().await;
+    assert_eq!(s.deafen(Some("boss"), true).await.0, 200);
+    // A crew frame that is in the buffer (raced the cut): the repeat keeps it
+    // (and release still withholds it).
+    {
+        let mut history = s.state.hub.history.lock().await;
+        history.next += 1;
+        let sequence = history.next;
+        history.frames.push_back(AudioFrame {
+            sequence,
+            speaker: 12,
+            created: std::time::Instant::now(),
+            pcm: vec![1; FRAME_BYTES],
+            commentary: false,
+        });
+    }
+    let (status, body) = s.deafen(Some("boss"), true).await;
+    assert_eq!((status, body["changed"].clone()), (200, false.into()));
+    assert_eq!(s.state.hub.history.lock().await.frames.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failing_load_is_tried_at_most_once_a_second_and_the_audio_path_never_waits() {
+    let s = station().await;
+    sqlx::query("CREATE VIEW voice_stream_cut AS SELECT 1 AS x")
+        .execute(&s.app.auth_db)
+        .await
+        .unwrap();
+    let (_, state) = serve(&s.app).await;
+    // A slow database: every attempt takes 400 ms.
+    *state.load_delay.lock().unwrap() = Duration::from_millis(400);
+    let listener = s
+        .app
+        .auth
+        .authorize_token(&s.app.auth_db, Some("crew-token"), Permission::ViewData)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let mut frames = Duration::ZERO;
+    while started.elapsed() < Duration::from_millis(2_500) {
+        // A frame and a poll storm: crew frames, programme polls, status.
+        let frame = std::time::Instant::now();
+        for _ in 0..20 {
+            state.hub.capture(7, &[1; FRAME_BYTES]).await;
+        }
+        frames = frames.max(frame.elapsed());
+        let _ = state.hub.crew_audible(&listener).await;
+        let _ = state
+            .hub
+            .audience_batch(0, 3, true, Default::default())
+            .await;
+        let _ = tokio::join!(state.ready(), state.ready());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let attempts = state.load_attempts.load(Ordering::Relaxed);
+    assert!(
+        (1..=4).contains(&attempts),
+        "{attempts} load attempts in 2.5 s"
+    );
+    assert!(
+        frames < Duration::from_millis(100),
+        "a frame batch waited {frames:?}"
+    );
+    assert!(state.hub.crew_cut(), "cut while it cannot be read");
+    assert!(state.hub.history.lock().await.frames.is_empty());
 }

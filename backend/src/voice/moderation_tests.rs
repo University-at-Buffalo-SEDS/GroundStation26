@@ -1023,6 +1023,8 @@ async fn a_failed_first_load_is_tried_again() {
         .execute(&m.app.auth_db)
         .await
         .unwrap();
+    // The next attempt comes after the retry wait.
+    tokio::time::sleep(LOAD_RETRY + Duration::from_millis(100)).await;
     moderation_store::save(
         &m.state,
         "bot1",

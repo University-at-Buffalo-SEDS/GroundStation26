@@ -17,6 +17,12 @@ struct Scope {
 /// `boss` administers; `caster` manages the stream (commentary); `listener`
 /// is a voice participant who watches the stream.
 async fn scope() -> Scope {
+    scope_with(true).await
+}
+
+/// As `scope`; `load`: the stored moderation loaded before the test (a test
+/// that breaks it first leaves it to load, and fail, on first use).
+async fn scope_with(load: bool) -> Scope {
     use crate::recording_export::tests::{TestDirectory, export_state};
     let root = TestDirectory::new();
     let app = export_state(&root.0, true).await;
@@ -38,6 +44,9 @@ async fn scope() -> Scope {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    if load {
+        state.hub.load_for_test().await;
+    }
     Scope {
         _root: root,
         app,
@@ -245,7 +254,7 @@ async fn administrators_are_heard_on_commentary_whatever_their_account_carries()
 
 #[tokio::test]
 async fn commentary_fails_closed_while_the_stored_moderation_cannot_be_read() {
-    let s = scope().await;
+    let s = scope_with(false).await;
     sqlx::query("CREATE VIEW voice_moderation AS SELECT 1 AS x")
         .execute(&s.app.auth_db)
         .await
@@ -328,7 +337,7 @@ async fn administrators_and_anonymous_viewers_are_not_deafened_in_the_stream() {
 
 #[tokio::test]
 async fn the_stream_withholds_crew_audio_when_moderation_cannot_be_read() {
-    let s = scope().await;
+    let s = scope_with(false).await;
     let listener = s.principal("listener").await;
     let boss = s.principal("boss").await;
     // Without the voice relay (its moderation unknown).

@@ -154,7 +154,7 @@ async fn download(
     // included (`voice::stream_cut`).
     if options.voice
         && let Some(axum::Extension(hub)) = &voice
-        && hub.crew_cut().await
+        && hub.crew_cut()
     {
         return (StatusCode::FORBIDDEN, crate::voice::STREAM_CUT_BUNDLE_TEXT).into_response();
     }

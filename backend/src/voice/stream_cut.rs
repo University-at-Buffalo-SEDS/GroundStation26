@@ -18,6 +18,11 @@ pub(crate) const CUT_TEXT: &str = "Crew audio is off in the stream: an admin dea
 /// The refusal of recorded voice chat in a bundle while it is.
 pub(crate) const CUT_BUNDLE_TEXT: &str = "Crew audio is off in the stream (deafened by an admin): recorded voice chat is not available now";
 
+/// A deafen the database refused to store: in force, but not across a restart.
+pub(crate) const UNSAVED_CUT_TEXT: &str = "The stream is deafened now, but the station could not save it: after a station restart crew audio would be back in the stream. Deafen it again to retry saving.";
+/// A restore the database refused to store (fails safe: a restart cuts again).
+pub(crate) const UNSAVED_RESTORE_TEXT: &str = "Crew audio is back in the stream now, but the station could not save it: after a station restart the stream will be deafened again. Restore it again to retry saving.";
+
 /// Who deafened the stream, and since when (station UTC ms).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cut {
@@ -28,15 +33,17 @@ pub(crate) struct Cut {
 impl VoiceHub {
     /// Whether crew and radio audio are cut from the stream now. A hub with
     /// no voice relay carries no crew audio anyway; once it has one, a relay
-    /// gone or stored state that cannot be read cuts it (fails closed).
-    pub(crate) async fn crew_cut(&self) -> bool {
+    /// gone or stored state not loaded cuts it (fails closed). Never waits:
+    /// it runs for every crew frame, so a state not loaded yet is loaded in
+    /// the background (`loaded_or_kick`).
+    pub(crate) fn crew_cut(&self) -> bool {
         let Some(relay) = self.relay.get() else {
             return false;
         };
         let Some(state) = relay.upgrade() else {
             return true;
         };
-        if !state.ready().await {
+        if !loaded_or_kick(&state) {
             return true;
         }
         state
@@ -144,7 +151,16 @@ pub(super) async fn get(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let deafened = !readable || cut.is_some();
-    let mut body = serde_json::json!({"deafened":deafened,"readable":readable,"can_change":principal.is_admin()});
+    let saved = state.stream_cut_saved.load(Ordering::Relaxed);
+    let mut body = serde_json::json!({"deafened":deafened,"readable":readable,"saved":saved,"can_change":principal.is_admin()});
+    if readable && !saved {
+        body["unsaved"] = if cut.is_some() {
+            UNSAVED_CUT_TEXT
+        } else {
+            UNSAVED_RESTORE_TEXT
+        }
+        .into();
+    }
     if let Some(cut) = &cut {
         body["by"] = cut.by.clone().into();
         body["since_ms"] = cut.since_ms.into();
@@ -223,10 +239,12 @@ pub(super) async fn post(
         }
         (changed, current.clone())
     };
-    if request.deafened {
+    // Only a new cut drops what is waiting in the delay buffer.
+    if request.deafened && changed {
         state.hub.drop_crew_frames().await;
     }
-    if !changed {
+    let unsaved = !state.stream_cut_saved.load(Ordering::Relaxed);
+    if !changed && !unsaved {
         let summary = format!(
             "Voice moderation: the stream is already {}",
             if request.deafened {
@@ -237,24 +255,46 @@ pub(super) async fn post(
         );
         log::info!("{summary}");
         return no_store(
-            Json(serde_json::json!({"ok":true,"deafened":request.deafened,"changed":false,"summary":summary}))
+            Json(serde_json::json!({"ok":true,"deafened":request.deafened,"changed":false,"saved":true,"summary":summary}))
                 .into_response(),
         );
     }
+    // A change, or the same request again after its write failed (a retry).
     let saved = save(&state, cut.as_ref()).await;
-    let mut summary = if request.deafened {
-        format!(
+    state.stream_cut_saved.store(saved, Ordering::Relaxed);
+    let mut summary = match (request.deafened, changed) {
+        (true, true) => format!(
             "Voice moderation: {caller} deafened the stream (crew and radio audio off in the programme)"
-        )
-    } else {
-        format!("Voice moderation: {caller} restored crew audio to the stream")
+        ),
+        (false, true) => format!("Voice moderation: {caller} restored crew audio to the stream"),
+        (true, false) => format!("Voice moderation: {caller} saved the stream deafen again"),
+        (false, false) => format!("Voice moderation: {caller} saved the restored crew audio again"),
     };
     if !saved {
         summary.push_str(moderation::NOT_SAVED);
     }
-    moderation::audit(&state, summary.clone());
+    if changed || saved {
+        moderation::audit(&state, summary.clone());
+    } else {
+        log::info!("{summary}");
+    }
+    if !saved {
+        // In force now either way; the caller must not take it for saved.
+        let error = if request.deafened {
+            UNSAVED_CUT_TEXT
+        } else {
+            UNSAVED_RESTORE_TEXT
+        };
+        return no_store(
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"ok":false,"error":error,"deafened":request.deafened,"changed":changed,"saved":false,"summary":summary})),
+            )
+                .into_response(),
+        );
+    }
     no_store(
-        Json(serde_json::json!({"ok":true,"deafened":request.deafened,"changed":true,"saved":saved,"summary":summary}))
+        Json(serde_json::json!({"ok":true,"deafened":request.deafened,"changed":changed,"saved":true,"summary":summary}))
             .into_response(),
     )
 }

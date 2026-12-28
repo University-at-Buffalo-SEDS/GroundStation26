@@ -93,7 +93,8 @@ While it is on:
   programme page shows in place of "Voice chat included".
 - Crew and radio audio do not enter the programme's delay buffer, and turning it
   on drops the crew and radio audio already waiting there, so what was said in
-  the seconds before the cut never airs.
+  the seconds before the cut never airs. (A repeated request while it is on
+  drops nothing.)
 - A replay bundle with recorded voice chat (`?voice=1`) is refused (403) to
   everyone.
 - The crew's own call and the voice recordings are not changed.
@@ -101,15 +102,33 @@ While it is on:
 It is kept in the auth database (`voice_stream_cut`) and survives a station
 restart: a private conversation never goes public because the station
 restarted. While the stored state cannot be read, crew audio stays cut (fails
-closed) and the studio says so. Each change writes a station message ("Voice
+closed) and the studio says so. If the database refuses the write, the change
+is in force but the request fails (503 with `"saved": false` and an `error`:
+"The stream is deafened now, but the station could not save it: after a
+station restart crew audio would be back in the stream…"), the studio shows it
+as an alert to every stream manager (`GET` carries `"saved": false` and
+`unsaved`), and the audit row ends with "not saved". A restore that could not
+be saved fails safe (a restart deafens the stream again) and is reported the
+same way. The same request again retries the write.
+
+The audio paths never wait on the database: each crew or radio frame and each
+programme audio poll reads the state in memory, and while it is not loaded yet
+they treat crew audio as cut and start a load in the background. After a
+failed load, the next attempt is at least a second later whoever asks (voice
+connections, moderation requests, programme polls, `/api/voice/status`), so a
+broken or locked auth database is not read by every request. Each change writes a station message ("Voice
 moderation: ada deafened the stream (crew and radio audio off in the
 programme)", "… restored crew audio to the stream") and refusals are audited as
 moderation refusals are; requests share the moderation request budget.
 `GET /api/voice/stream-deafen` (stream managers and administrators):
-`{"deafened","readable","can_change","by"?,"since_ms"?,"message"?}`;
+`{"deafened","readable","saved","can_change","by"?,"since_ms"?,"message"?,"unsaved"?}`;
+`stream_deafened` in `GET /api/voice/status` is public: anyone who may view the
+station (anonymous viewing included) can see whether the stream is deafened,
+not who did it;
 `POST /api/voice/stream-deafen` `{"deafened": bool}` (administrators; 401
-anonymous, 403 others, 429 past the budget, 503 while the state cannot be read):
-`{"ok","deafened","changed","saved","summary"}`. Not a per-account deafen: that
+anonymous, 403 others, 429 past the budget, 503 while the state cannot be read
+or when the change could not be saved, see above):
+`{"ok","deafened","changed","saved","summary","error"?}`. Not a per-account deafen: that
 one is in "Moderation" below. This decides only which audio frames reach the
 programme; it has no path to commands, ABORT or Launch.
 
@@ -276,7 +295,8 @@ table are best effort, so a database that has gone read-only (a remount, a
 long-held write lock) still loads and enforces the stored state. While the
 stored moderation cannot be read at all (a fault in the auth database,
 which also holds the sessions) participants are admitted without it, with
-an error in the log, and moderation is refused until it loads. When the
+an error in the log, and moderation is refused until it loads (tried again at
+most once a second). When the
 database refuses a write, the action still applies in memory until the
 station restarts, and the response says so (`"saved": false`, and the
 summary and audit row end with "not saved: …"). The table is created or

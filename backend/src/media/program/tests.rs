@@ -293,6 +293,7 @@ async fn program_audio_withholds_crew_audio_from_a_deafened_account() {
     let hub = Arc::new(crate::voice::VoiceHub::default());
     // The voice relay the stream follows (kept for the whole test).
     let voice = crate::voice::routes(app.clone(), hub.clone()).with_state(app.clone());
+    hub.load_for_test().await;
     let mut state = media_state(app, String::new(), hub.clone());
     state.models = root.0.join("models");
     std::fs::create_dir_all(&state.models).unwrap();
@@ -366,6 +367,7 @@ async fn audio_station(
     sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('producer-token','producer','session',1,0,0,9999999999999)").execute(&app.auth_db).await.unwrap();
     let hub = Arc::new(crate::voice::VoiceHub::default());
     let voice = crate::voice::routes(app.clone(), hub.clone()).with_state(app.clone());
+    hub.load_for_test().await;
     let mut state = media_state(app, String::new(), hub.clone());
     state.models = root.join("models");
     std::fs::create_dir_all(&state.models).unwrap();
