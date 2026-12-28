@@ -279,7 +279,7 @@ async fn a_deafened_account_hears_only_commentary_in_the_stream() {
         !hub.crew_audible(&listener).await,
         "deafened: no crew audio"
     );
-    let batch = hub.audience_batch(0, 3, false).await;
+    let batch = hub.audience_batch(0, 3, false, Default::default()).await;
     let ids: Vec<_> = batch["frames"]
         .as_array()
         .unwrap()
@@ -293,7 +293,7 @@ async fn a_deafened_account_hears_only_commentary_in_the_stream() {
         batch["moderation"]["message"],
         moderation::STREAM_DEAFENED_TEXT
     );
-    let full = hub.audience_batch(0, 3, true).await;
+    let full = hub.audience_batch(0, 3, true, Default::default()).await;
     assert_eq!(full["frames"].as_array().unwrap().len(), 3);
     assert!(full.get("moderation").is_none());
     assert_eq!(

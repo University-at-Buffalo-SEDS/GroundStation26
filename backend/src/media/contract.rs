@@ -26,6 +26,10 @@ pub(super) struct Broadcast {
     #[serde(default = "legacy_rundown")]
     rundown: super::rundown::Rundown,
     commentary_audio_enabled: bool,
+    /// The stream mix's voice chat and commentary levels, in dB
+    /// (`crate::voice::stream_gain`).
+    comms_audio_gain_db: f32,
+    commentary_audio_gain_db: f32,
     interview: Interview,
     pub(super) recorded_replay: Option<super::recorded_vehicle::RecordedReplayPlan>,
     /// Layouts, scenes and the programme scene (`layout == "studio"`); only
@@ -79,6 +83,8 @@ impl Default for Broadcast {
             replay: None,
             rundown: Default::default(),
             commentary_audio_enabled: false,
+            comms_audio_gain_db: 0.0,
+            commentary_audio_gain_db: 0.0,
             interview: Default::default(),
             recorded_replay: None,
             studio: Default::default(),
@@ -847,6 +853,15 @@ async fn control_broadcast_inner(
             "Invalid broadcast label, layout or camera list",
         ));
     }
+    if !crate::voice::stream_gain::valid(broadcast.comms_audio_gain_db)
+        || !crate::voice::stream_gain::valid(broadcast.commentary_audio_gain_db)
+    {
+        let (low, high) = crate::voice::stream_gain::RANGE_DB;
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            &format!("Voice levels in the stream run from {low} to {high} dB"),
+        ));
+    }
     if (broadcast.layout == "interview"
         || broadcast
             .rundown
@@ -921,8 +936,22 @@ async fn control_broadcast_inner(
         .revision
         .checked_add(1)
         .ok_or_else(|| error(StatusCode::CONFLICT, "Broadcast revision exhausted"))?;
+    let levels = |b: &Broadcast| (b.comms_audio_gain_db, b.commentary_audio_gain_db);
+    let before = levels(&presentation.broadcast);
     presentation.broadcast = broadcast.clone();
     write_presentation(&state, &presentation).await?;
+    // A changed voice level is audited, like a confirmed setting change.
+    for (name, was, now) in [
+        ("voice chat", before.0, broadcast.comms_audio_gain_db),
+        ("commentary", before.1, broadcast.commentary_audio_gain_db),
+    ] {
+        if was != now {
+            let who = principal.username.as_deref().unwrap_or("a stream manager");
+            state.voice.audit(format!(
+                "Stream audio: {who} set the {name} level in the stream to {now:+} dB (was {was:+} dB)"
+            ));
+        }
+    }
     state
         .voice
         .set_mix(

@@ -110,6 +110,7 @@ async fn try_load(state: &VoiceState) -> Result<(), sqlx::Error> {
             );
         }
     }
+    super::stream_cut::load(state).await?;
     // Ended disables are judged (and tidied) only with a synced clock.
     if let Some(wall) = wall {
         if let Err(error) = prune(state, wall).await {

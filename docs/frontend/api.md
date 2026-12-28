@@ -38,7 +38,17 @@ managers can include delayed voice chat audio in the audience program; viewers g
 playback/mute/volume controls. `/api/media-assets/program/audio` accepts a program
 ticket and an `after` cursor and releases audio only after the server's broadcast
 delay. It cannot be used to transmit. `/api/voice/status` reports current transmit
-permission and whether the voice chat audio is included in the broadcast.
+permission and whether the voice chat audio is included in the broadcast, plus
+`stream_deafened` and `can_deafen_stream`.
+
+Broadcast settings also hold `comms_audio_gain_db` and `commentary_audio_gain_db`
+(default 0, -24 to +12 dB, 400 outside): the voice chat and commentary levels in the
+programme mix, set by stream managers, audited when they change, and applied as the
+audio is released (a frame whose peak would clip is limited to full scale). The crew's
+call is unchanged. `GET /api/voice/stream-deafen` (stream managers, administrators)
+and `POST /api/voice/stream-deafen` `{"deafened": bool}` (administrators) show and
+set "Deafen the stream"; see [crew-voice.md](../backend/crew-voice.md), "Deafen the
+stream".
 
 ## Stream manager
 

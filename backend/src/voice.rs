@@ -14,6 +14,10 @@ mod pairing;
 mod program;
 #[path = "voice/recorder.rs"]
 pub(crate) mod recorder;
+#[path = "voice/stream_cut.rs"]
+mod stream_cut;
+#[path = "voice/stream_gain.rs"]
+pub(crate) mod stream_gain;
 use axum::{
     Router,
     extract::{
@@ -44,6 +48,7 @@ const OPUS_BITRATE: i32 = 24_000;
 /// Sender id of audio received over the RRLS radio bridge.
 const RADIO_SPEAKER: u32 = 0xffff_fffe;
 /// The refusal of recorded voice chat to a deafened account (`recording_bundle`).
+pub(crate) use stream_cut::CUT_BUNDLE_TEXT as STREAM_CUT_BUNDLE_TEXT;
 pub(crate) const STREAM_DEAFENED_BUNDLE_TEXT: &str =
     "Deafened by an admin: recorded voice chat is not available to this account";
 
@@ -158,6 +163,10 @@ impl VoiceHub {
         self.capture_source(speaker, pcm, true).await;
     }
     async fn capture_source(&self, speaker: u32, pcm: &[u8], commentary: bool) {
+        // A deafened stream keeps crew and radio audio out of the buffer.
+        if !commentary && self.crew_cut().await {
+            return;
+        }
         let mut history = self.history.lock().await;
         if if commentary {
             !history.commentary_enabled
@@ -222,14 +231,20 @@ impl VoiceHub {
             .deafened
     }
     /// Monotonic server-side release gate. A viewer cannot request a shorter
-    /// delay. Without `crew` (a deafened listener, `crew_audible`) only
-    /// commentary frames are released; the cursor still advances.
+    /// delay. Without `crew` (a deafened listener, `crew_audible`) or while
+    /// the stream is deafened (`crew_cut`) only commentary frames are
+    /// released; the cursor still advances. `gain` is the last stage
+    /// (`stream_gain`).
     pub(crate) async fn audience_batch(
         &self,
         after: u64,
         delay_seconds: u32,
         crew: bool,
+        gain: stream_gain::MixGain,
     ) -> serde_json::Value {
+        let cut = self.crew_cut().await;
+        let account_crew = crew;
+        let crew = crew && !cut;
         let mut history = self.history.lock().await;
         while history
             .frames
@@ -252,12 +267,17 @@ impl VoiceHub {
                 }
                 cursor = frame.sequence;
                 if age <= delay + Duration::from_millis(250) && (crew || frame.commentary) {
-                    frames.push(serde_json::json!({"id":frame.speaker,"pcm":base64::engine::general_purpose::STANDARD.encode(&frame.pcm)}));
+                    // Release stage, last: the stream mix's voice gain.
+                    let pcm = stream_gain::apply(&frame.pcm, gain.db(frame.commentary));
+                    frames.push(serde_json::json!({"id":frame.speaker,"pcm":base64::engine::general_purpose::STANDARD.encode(&pcm)}));
                 }
             }
         }
         let mut batch = serde_json::json!({"enabled":history.enabled||history.commentary_enabled,"generation":history.generation,"cursor":cursor,"frames":frames});
-        if !crew {
+        if cut {
+            batch["stream_deafened"] = serde_json::json!({"message":stream_cut::CUT_TEXT});
+        }
+        if !account_crew {
             batch["moderation"] =
                 serde_json::json!({"deafened":true,"message":moderation::STREAM_DEAFENED_TEXT});
         }
@@ -373,6 +393,9 @@ struct VoiceState {
     persist: Mutex<()>,
     /// The moderation table created or upgraded (once per run).
     store_ready: tokio::sync::OnceCell<()>,
+    /// The stream deafened by an administrator (`stream_cut`), loaded with
+    /// the moderation.
+    stream_cut: std::sync::Mutex<Option<stream_cut::Cut>>,
 }
 
 impl VoiceState {
@@ -395,6 +418,7 @@ impl VoiceState {
             lobby_accounts: std::sync::Mutex::new(std::collections::HashMap::new()),
             persist: Mutex::new(()),
             store_ready: tokio::sync::OnceCell::new(),
+            stream_cut: std::sync::Mutex::new(None),
         }
     }
 
@@ -668,6 +692,10 @@ fn router(voice_state: Arc<VoiceState>) -> Router<Arc<AppState>> {
             "/api/voice/moderation",
             get(moderation::get).post(moderation::post),
         )
+        .route(
+            "/api/voice/stream-deafen",
+            get(stream_cut::get).post(stream_cut::post),
+        )
         .route("/api/program/commentary/ws", get(program::upgrade))
         .route(
             "/studio-audio",
@@ -721,7 +749,7 @@ async fn capabilities(
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     let mut response = match crate::web::authorize_headers(&state.app, &headers, Permission::ViewData).await {
-        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"can_moderate":p.is_admin(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status()})).into_response(),
+        Ok(p) => axum::Json(serde_json::json!({"can_transmit":!p.anonymous && p.permissions.allows(Permission::VoiceTransmit),"can_listen":!p.anonymous&&p.permissions.allows(Permission::VoiceTransmit),"can_commentate":!p.anonymous&&p.can_manage_stream(),"can_moderate":p.is_admin(),"max_participants":state.limits.max_participants,"max_talkers":state.limits.max_talkers,"commentary_enabled":state.hub.commentary_enabled().await,"broadcast_enabled":state.hub.enabled().await,"radio":crate::radio_voice::status(),"stream_deafened":state.hub.crew_cut().await,"can_deafen_stream":p.is_admin()})).into_response(),
         Err(response) => response,
     };
     response.headers_mut().insert(
@@ -1267,5 +1295,8 @@ mod moderation_scope_tests;
 #[cfg(test)]
 #[path = "voice/moderation_tests.rs"]
 mod moderation_tests;
+#[cfg(test)]
+#[path = "voice/stream_controls_tests.rs"]
+mod stream_controls_tests;
 #[cfg(test)]
 mod tests;

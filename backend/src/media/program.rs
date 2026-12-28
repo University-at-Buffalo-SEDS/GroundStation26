@@ -499,7 +499,15 @@ async fn program_audio(
         };
         state
             .voice
-            .audience_batch(cursor.after, audio_delay, crew)
+            .audience_batch(
+                cursor.after,
+                audio_delay,
+                crew,
+                crate::voice::stream_gain::MixGain {
+                    comms_db: broadcast.comms_audio_gain_db,
+                    commentary_db: broadcast.commentary_audio_gain_db,
+                },
+            )
             .await
     } else {
         serde_json::json!({"enabled":false,"generation":0,"cursor":0,"frames":[]})

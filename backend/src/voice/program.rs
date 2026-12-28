@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(hub.history.lock().await.frames.len(), 1);
         hub.history.lock().await.frames[0].created =
             std::time::Instant::now() - Duration::from_millis(5600);
-        let batch = hub.audience_batch(0, 3, true).await;
+        let batch = hub.audience_batch(0, 3, true, Default::default()).await;
         assert_eq!(batch["enabled"], true);
         assert_eq!(
             batch["frames"].as_array().unwrap().len(),

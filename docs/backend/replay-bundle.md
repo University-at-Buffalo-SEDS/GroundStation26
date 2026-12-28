@@ -199,7 +199,9 @@ phase with no station.
   admin: recorded voice chat is not available to this account") to an
   account deafened in voice chat, an administrator excepted, and to anyone
   but an administrator while the stored voice moderation cannot be read
-  (`docs/backend/crew-voice.md`, "Beyond the call").
+  (`docs/backend/crew-voice.md`, "Beyond the call"). While the stream is
+  deafened by an administrator it is refused (403) to everyone
+  (`docs/backend/crew-voice.md`, "Deafen the stream").
 
 Flags accept `1`, `true`, `on` or `yes`. Before this change `?tiles=1` was
 refused: the query parser read only `true` and `false`.

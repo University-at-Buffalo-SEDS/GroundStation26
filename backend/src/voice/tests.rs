@@ -7,7 +7,7 @@ async fn audience_audio_is_delayed_and_disable_discards_private_history() {
     hub.set_mix(true, false).await;
     hub.capture(1, &[0; FRAME_BYTES]).await;
     assert_eq!(
-        hub.audience_batch(0, 3, true).await["frames"]
+        hub.audience_batch(0, 3, true, Default::default()).await["frames"]
             .as_array()
             .unwrap()
             .len(),
@@ -15,11 +15,16 @@ async fn audience_audio_is_delayed_and_disable_discards_private_history() {
     );
     hub.history.lock().await.frames[0].created =
         std::time::Instant::now() - Duration::from_millis(5510);
-    let batch = hub.audience_batch(0, 3, true).await;
+    let batch = hub.audience_batch(0, 3, true, Default::default()).await;
     assert_eq!(batch["frames"].as_array().unwrap().len(), 1);
     assert_eq!(
-        hub.audience_batch(batch["cursor"].as_u64().unwrap(), 3, true)
-            .await["frames"]
+        hub.audience_batch(
+            batch["cursor"].as_u64().unwrap(),
+            3,
+            true,
+            Default::default()
+        )
+        .await["frames"]
             .as_array()
             .unwrap()
             .len(),
@@ -30,7 +35,7 @@ async fn audience_audio_is_delayed_and_disable_discards_private_history() {
     hub.capture(1, &[0; FRAME_BYTES]).await;
     hub.set_mix(true, false).await;
     assert_eq!(
-        hub.audience_batch(0, 3, true).await["frames"]
+        hub.audience_batch(0, 3, true, Default::default()).await["frames"]
             .as_array()
             .unwrap()
             .len(),

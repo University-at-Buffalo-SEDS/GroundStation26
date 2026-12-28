@@ -458,7 +458,7 @@ pub(crate) struct Request {
     pub minutes: Option<u64>,
 }
 
-fn refuse(status: StatusCode, message: &str) -> Response {
+pub(crate) fn refuse(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({"error":message}))).into_response()
 }
 
@@ -993,13 +993,13 @@ async fn write_rows(app: Arc<AppState>, rows: Arc<AuditRows>) {
 
 /// One line in the station's messages and the log, like a confirmed setting
 /// change (`Guard`: buffered, never competing with the database queue).
-fn audit(state: &VoiceState, summary: String) {
+pub(crate) fn audit(state: &VoiceState, summary: String) {
     log::info!("{summary}");
     state.guard.push(&state.app, summary);
 }
 
 /// A refused attempt: always logged; one row per caller per `REFUSAL_PERIOD`.
-fn refused(state: &VoiceState, caller: &str, summary: String) {
+pub(crate) fn refused(state: &VoiceState, caller: &str, summary: String) {
     log::info!("{summary}");
     if let Some(row) = state.guard.refusal_row(caller, summary, Instant::now()) {
         state.guard.push(&state.app, row);

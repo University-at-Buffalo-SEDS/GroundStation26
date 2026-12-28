@@ -63,6 +63,56 @@ may remain hidden until the browser grants permission. Microphone gain is 0–20
 speaker volume is 0–150%. Browser echo cancellation is requested. **Noise suppression** can be turned on or off before joining or during a call when the browser/device supports it; unsupported devices show the control disabled. Changing transmit mode or suppressing noise does not grant new permissions; headphones remain useful. The input meter shows the enabled microphone
 level. The roster indicates whose microphone is open, not a speech detector.
 
+### Voice levels in the stream
+
+Under **Audience audio** the broadcast studio has **Voice chat level in the
+stream** and **Commentary level in the stream** (whole dB, -24 to +12; 0 leaves
+the audio as it is). Any role that manages the stream can set them; they are
+saved with the broadcast settings (`broadcast.comms_audio_gain_db`,
+`broadcast.commentary_audio_gain_db`; the station refuses values outside the
+range with 400) and each change writes a station message ("Stream audio: ada set
+the voice chat level in the stream to -6 dB (was +0 dB)"). The gain is the last
+stage of the programme audio, applied to each frame as it is released
+(`backend/src/voice/stream_gain.rs`), after anything done to a speaker's frames
+before it, so a change applies at once, also to audio already in the delay
+buffer. A frame whose peak would pass full scale gets only the gain that brings
+its peak to full scale: limited, never clipped or wrapped. The crew's own call,
+the radio relay and the voice recordings are not changed.
+
+### Deafen the stream
+
+An application administrator can cut crew and radio audio out of the public
+programme for a private conversation: **Deafen the stream** under **Audience
+audio** (only administrators see the button; every stream manager sees the
+notice "Crew audio is off in the stream: an admin deafened the stream (ada)").
+While it is on:
+
+- No programme audio listener gets crew or radio frames: signed in, anonymous
+  and the OBS key alike, administrators included. Commentary still plays.
+  Programme audio batches carry `"stream_deafened":{"message":…}`, which the
+  programme page shows in place of "Voice chat included".
+- Crew and radio audio do not enter the programme's delay buffer, and turning it
+  on drops the crew and radio audio already waiting there, so what was said in
+  the seconds before the cut never airs.
+- A replay bundle with recorded voice chat (`?voice=1`) is refused (403) to
+  everyone.
+- The crew's own call and the voice recordings are not changed.
+
+It is kept in the auth database (`voice_stream_cut`) and survives a station
+restart: a private conversation never goes public because the station
+restarted. While the stored state cannot be read, crew audio stays cut (fails
+closed) and the studio says so. Each change writes a station message ("Voice
+moderation: ada deafened the stream (crew and radio audio off in the
+programme)", "… restored crew audio to the stream") and refusals are audited as
+moderation refusals are; requests share the moderation request budget.
+`GET /api/voice/stream-deafen` (stream managers and administrators):
+`{"deafened","readable","can_change","by"?,"since_ms"?,"message"?}`;
+`POST /api/voice/stream-deafen` `{"deafened": bool}` (administrators; 401
+anonymous, 403 others, 429 past the budget, 503 while the state cannot be read):
+`{"ok","deafened","changed","saved","summary"}`. Not a per-account deafen: that
+one is in "Moderation" below. This decides only which audio frames reach the
+programme; it has no path to commands, ABORT or Launch.
+
 ## Rejoining
 
 The voice page remembers, in memory only, whether you are in the call and

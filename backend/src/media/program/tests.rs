@@ -345,3 +345,172 @@ async fn program_audio_withholds_crew_audio_from_a_deafened_account() {
     assert_eq!(ids("administrator").await, vec![7, 9]);
     drop(voice);
 }
+
+/// A station with stream audio on and a voice relay, plus a stream master
+/// (`producer`) and audit rows captured.
+async fn audio_station(
+    root: &std::path::Path,
+) -> (
+    Arc<MediaState>,
+    Arc<crate::voice::VoiceHub>,
+    axum::Router,
+    tokio::sync::mpsc::Receiver<crate::telemetry_db::DbQueueItem>,
+) {
+    let mut app = crate::contract_fixtures::station(root).await;
+    let (queue_tx, queue) = tokio::sync::mpsc::channel(16);
+    Arc::get_mut(&mut app).unwrap().db_queue_tx = queue_tx;
+    let mut users: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("auth.json")).unwrap()).unwrap();
+    users["users"].as_array_mut().unwrap().push(serde_json::json!({"username":"producer","roles":["stream_master"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}));
+    std::fs::write(root.join("auth.json"), users.to_string()).unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('producer-token','producer','session',1,0,0,9999999999999)").execute(&app.auth_db).await.unwrap();
+    let hub = Arc::new(crate::voice::VoiceHub::default());
+    let voice = crate::voice::routes(app.clone(), hub.clone()).with_state(app.clone());
+    let mut state = media_state(app, String::new(), hub.clone());
+    state.models = root.join("models");
+    std::fs::create_dir_all(&state.models).unwrap();
+    let mut presentation = serde_json::to_value(Presentation::default()).unwrap();
+    presentation["broadcast"]["comms_audio_enabled"] = true.into();
+    presentation["broadcast"]["commentary_audio_enabled"] = true.into();
+    std::fs::write(
+        state.models.join("_presentation.json"),
+        serde_json::to_vec(&presentation).unwrap(),
+    )
+    .unwrap();
+    hub.set_mix(true, true).await;
+    (Arc::new(state), hub, voice, queue)
+}
+
+async fn released(routes: &axum::Router, user: &str) -> serde_json::Value {
+    let (status, body) = crate::contract_fixtures::call(
+        routes.clone(),
+        "GET",
+        "/api/media-assets/program/audio?after=0",
+        Some(user),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+fn first_sample(frame: &serde_json::Value) -> i16 {
+    use base64::Engine;
+    let pcm = base64::engine::general_purpose::STANDARD
+        .decode(frame["pcm"].as_str().unwrap())
+        .unwrap();
+    i16::from_le_bytes([pcm[0], pcm[1]])
+}
+
+/// The stream manager sets each voice mix's level in the programme: saved,
+/// audited, bounded, applied to the released audio (never clipped).
+#[tokio::test]
+async fn a_stream_manager_sets_the_voice_levels_in_the_stream_mix() {
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let (state, hub, _voice, mut queue) = audio_station(&root.0).await;
+    let routes = routes().with_state(state.clone());
+    let current = super::super::read_presentation(&state)
+        .await
+        .unwrap()
+        .broadcast;
+    let mut request = serde_json::to_value(&current).unwrap();
+    let headers = |user: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {user}-token").parse().unwrap(),
+        );
+        headers
+    };
+    // Out of range: refused, nothing saved.
+    request["comms_audio_gain_db"] = 13.0.into();
+    let refused = super::super::control_broadcast(
+        axum::extract::State(state.clone()),
+        headers("producer"),
+        axum::Json(serde_json::from_value(request.clone()).unwrap()),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    request["comms_audio_gain_db"] = (-6.0206).into();
+    request["commentary_audio_gain_db"] = 6.0206.into();
+    let _saved = super::super::control_broadcast(
+        axum::extract::State(state.clone()),
+        headers("producer"),
+        axum::Json(serde_json::from_value(request).unwrap()),
+    )
+    .await
+    .unwrap();
+    let saved = serde_json::to_value(
+        super::super::read_presentation(&state)
+            .await
+            .unwrap()
+            .broadcast,
+    )
+    .unwrap();
+    assert!((saved["comms_audio_gain_db"].as_f64().unwrap() + 6.0206).abs() < 1e-4);
+    let mut rows = Vec::new();
+    while let Ok(Some(item)) = tokio::time::timeout(Duration::from_millis(500), queue.recv()).await
+    {
+        if let crate::telemetry_db::DbQueueItem::Write(crate::telemetry_db::DbWrite::Message {
+            message,
+            ..
+        }) = item
+        {
+            rows.push(message);
+        }
+    }
+    assert!(
+        rows.iter().any(|r| r.starts_with(
+            "Stream audio: producer set the voice chat level in the stream to -6.0206 dB"
+        )),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("commentary level")),
+        "{rows:?}"
+    );
+    // Applied as the audio is released: each sample of these frames is 257.
+    let age = Duration::from_millis(saved["delay_seconds"].as_u64().unwrap() * 1000 + 2600);
+    hub.push_aged_frame(7, false, age).await;
+    hub.push_aged_frame(9, true, age).await;
+    let batch = released(&routes, "viewer").await;
+    let frames = batch["frames"].as_array().unwrap();
+    assert_eq!(first_sample(&frames[0]), 129, "voice chat at -6 dB");
+    assert_eq!(first_sample(&frames[1]), 514, "commentary at +6 dB");
+}
+
+/// "Deafen the stream" reaches the programme audio endpoint for every
+/// listener, administrators included.
+#[tokio::test]
+async fn a_deafened_stream_carries_no_crew_audio_even_for_an_administrator() {
+    let root = crate::recording_export::tests::TestDirectory::new();
+    let (state, hub, voice, _queue) = audio_station(&root.0).await;
+    let routes = routes().with_state(state.clone());
+    let age = Duration::from_millis(10 * 1000 + 2600);
+    hub.push_aged_frame(7, false, age).await;
+    hub.push_aged_frame(9, true, age).await;
+    let (status, _) = crate::contract_fixtures::call(
+        voice.clone(),
+        "POST",
+        "/api/voice/stream-deafen",
+        Some("administrator"),
+        Some(serde_json::json!({"deafened":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    hub.push_aged_frame(8, false, age).await;
+    for user in ["administrator", "viewer"] {
+        let batch = released(&routes, user).await;
+        let ids: Vec<u64> = batch["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![9], "{user}: commentary only");
+        assert!(batch["stream_deafened"]["message"].is_string());
+    }
+    drop(voice);
+}
