@@ -36,9 +36,29 @@ pub(crate) fn valid(db: f32) -> bool {
     db.is_finite() && (RANGE_DB.0..=RANGE_DB.1).contains(&db)
 }
 
-/// One 20 ms PCM16 frame at `db`, never clipped: a frame whose peak would
-/// pass full scale gets only the gain that brings its peak to full scale
-/// (limited, not distorted). 0 dB (or a value outside `RANGE_DB`, clamped)
+/// Below this level a sample is scaled as it is; above it the soft clip
+/// bends it towards full scale (3/4 of full scale).
+const KNEE: f32 = 24_576.0;
+/// Full scale, never passed (and never `i16::MIN`, so nothing wraps).
+const FULL: f32 = 32_767.0;
+
+/// One sample past the gain, soft clipped: unchanged up to [`KNEE`], then
+/// bent smoothly (no corner: slope 1 at the knee) towards [`FULL`], which it
+/// never reaches. A function of the sample alone, so it keeps no state per
+/// viewer and has no edge at a frame boundary.
+fn soft_clip(x: f32) -> f32 {
+    let level = x.abs();
+    if level <= KNEE {
+        return x;
+    }
+    let room = FULL - KNEE;
+    (KNEE + room * ((level - KNEE) / room).tanh()).copysign(x)
+}
+
+/// One 20 ms PCM16 frame at `db`, never hard clipped: each sample is scaled
+/// and soft clipped on its own (`soft_clip`), so quiet audio is scaled as it
+/// is and loud audio bends towards full scale without passing it, with no
+/// gain step between frames. 0 dB (or a value outside `RANGE_DB`, clamped)
 /// leaves it as it is.
 pub(crate) fn apply(pcm: &[u8], db: f32) -> Cow<'_, [u8]> {
     let db = if db.is_finite() {
@@ -49,18 +69,11 @@ pub(crate) fn apply(pcm: &[u8], db: f32) -> Cow<'_, [u8]> {
     if db == 0.0 {
         return Cow::Borrowed(pcm);
     }
-    let samples = || {
-        pcm.chunks_exact(2)
-            .map(|b| i32::from(i16::from_le_bytes([b[0], b[1]])))
-    };
-    let peak = samples().map(i32::abs).max().unwrap_or(0);
-    let mut gain = 10f32.powf(db / 20.0);
-    if peak > 0 {
-        gain = gain.min(f32::from(i16::MAX) / peak as f32);
-    }
+    let gain = 10f32.powf(db / 20.0);
     let mut out = Vec::with_capacity(pcm.len());
-    for sample in samples() {
-        let scaled = (sample as f32 * gain).round().clamp(-32768.0, 32767.0) as i16;
+    for b in pcm.chunks_exact(2) {
+        let sample = f32::from(i16::from_le_bytes([b[0], b[1]]));
+        let scaled = soft_clip(sample * gain).round().clamp(-FULL, FULL) as i16;
         out.extend_from_slice(&scaled.to_le_bytes());
     }
     Cow::Owned(out)
@@ -94,14 +107,39 @@ mod tests {
 
     #[test]
     fn a_loud_frame_is_limited_to_full_scale_never_clipped() {
-        // +12 dB on a peak of 20000 would be 79600: the frame gets the gain
-        // that brings its peak to full scale, its shape kept (no flat top).
+        // +12 dB on a peak of 20000 would be 79600: each sample is soft
+        // clipped below full scale, louder input still louder (no flat top
+        // at the knee), and audio below the knee scaled as it is.
         let pcm = frame(&[20000, -10000, 5000]);
-        assert_eq!(read(&apply(&pcm, 12.0)), vec![32767, -16384, 8192]);
+        let out = read(&apply(&pcm, 12.0));
+        assert!(out[0] > -out[1], "{out:?}");
+        assert!(-out[1] > 24576, "{out:?}");
+        assert_eq!(out[2], 19905, "below the knee: scaled as it is");
         // Full-scale negative audio is not wrapped either.
         let pcm = frame(&[i16::MIN, 100]);
         let out = read(&apply(&pcm, 12.0));
-        assert!(out[0] <= -32767 && out[1] == 100, "{out:?}");
+        assert!(out[0] == -32767 && out[1] == 398, "{out:?}");
+    }
+
+    #[test]
+    fn a_loud_frame_has_no_hard_edge_at_the_frame_boundary() {
+        // The same audio level on both sides of a frame boundary, the second
+        // frame with a loud peak later on: the samples at the boundary come
+        // out the same (no per-frame gain step), and nothing passes full
+        // scale.
+        let quiet = frame(&[4000; 960]);
+        let mut loud = vec![4000i16; 960];
+        loud[480] = 30000;
+        loud[481] = -30000;
+        let loud = frame(&loud);
+        let a = read(&apply(&quiet, 12.0));
+        let b = read(&apply(&loud, 12.0));
+        assert_eq!(a[959], b[0], "edge at the frame boundary");
+        assert!(
+            b.iter().all(|s| *s > i16::MIN),
+            "never wrapped past full scale: {b:?}"
+        );
+        assert!(b[480] > b[0] && b[481] < -b[0], "the peak stays the peak");
     }
 
     #[test]

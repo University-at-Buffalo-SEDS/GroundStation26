@@ -20,14 +20,47 @@ pub(crate) const CUT_BUNDLE_TEXT: &str = "Crew audio is off in the stream (deafe
 
 /// A deafen the database refused to store: in force, but not across a restart.
 pub(crate) const UNSAVED_CUT_TEXT: &str = "The stream is deafened now, but the station could not save it: after a station restart crew audio would be back in the stream. Deafen it again to retry saving.";
-/// A restore the database refused to store (fails safe: a restart cuts again).
+/// A deafen the database refused to store while it still holds an earlier
+/// one (a restore that was not saved): a restart deafens the stream too.
+pub(crate) const UNSAVED_CUT_STORED_TEXT: &str = "The stream is deafened now. The station could not save this deafen, but an earlier one is still stored: after a station restart the stream stays deafened. Deafen it again to retry saving.";
+/// A restore the database refused to store while it holds the deafen (fails
+/// safe: a restart cuts again). Each unsaved text is picked from what the
+/// database holds (`unsaved_text`).
 pub(crate) const UNSAVED_RESTORE_TEXT: &str = "Crew audio is back in the stream now, but the station could not save it: after a station restart the stream will be deafened again. Restore it again to retry saving.";
+/// A restore the database refused to store when it never held the deafen
+/// (that write failed too): a restart keeps crew audio in the stream.
+pub(crate) const UNSAVED_RESTORE_NOT_STORED_TEXT: &str = "Crew audio is back in the stream now. The station could not save that, but the deafen was never saved either: after a station restart crew audio stays in the stream. Restore it again to retry saving.";
+/// The refusal of recorded voice chat in a bundle while the stored deafen
+/// state is not read yet (station start, or the auth database unreadable).
+pub(crate) const NOT_READY_BUNDLE_TEXT: &str = "Recorded voice chat is not available yet: the station has not read the stream deafen state. Try again shortly.";
 
 /// Who deafened the stream, and since when (station UTC ms).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cut {
     pub by: String,
     pub since_ms: i64,
+}
+
+/// Whether crew audio is cut from the stream now, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CutState {
+    Open,
+    /// Deafened by an administrator.
+    Cut,
+    /// The stored state is not read yet (or the voice relay is gone): cut,
+    /// fails closed.
+    NotRead,
+}
+
+/// The text for a change the database refused to store, from what it holds
+/// (`stream_cut_stored`): whether a restart deafens the stream.
+fn unsaved_text(deafened_now: bool, stored_cut: bool) -> &'static str {
+    match (deafened_now, stored_cut) {
+        (true, false) => UNSAVED_CUT_TEXT,
+        (true, true) => UNSAVED_CUT_STORED_TEXT,
+        (false, true) => UNSAVED_RESTORE_TEXT,
+        (false, false) => UNSAVED_RESTORE_NOT_STORED_TEXT,
+    }
 }
 
 impl VoiceHub {
@@ -37,20 +70,38 @@ impl VoiceHub {
     /// it runs for every crew frame, so a state not loaded yet is loaded in
     /// the background (`loaded_or_kick`).
     pub(crate) fn crew_cut(&self) -> bool {
+        self.cut_state() != CutState::Open
+    }
+    /// Why recorded voice chat in a replay bundle is refused now, if it is
+    /// (`crew_cut`): deafened by an administrator, or the stored state not
+    /// read yet (still fails closed, but nobody deafened anything).
+    pub(crate) fn bundle_cut_refusal(&self) -> Option<&'static str> {
+        match self.cut_state() {
+            CutState::Open => None,
+            CutState::Cut => Some(CUT_BUNDLE_TEXT),
+            CutState::NotRead => Some(NOT_READY_BUNDLE_TEXT),
+        }
+    }
+    fn cut_state(&self) -> CutState {
         let Some(relay) = self.relay.get() else {
-            return false;
+            return CutState::Open;
         };
         let Some(state) = relay.upgrade() else {
-            return true;
+            return CutState::NotRead;
         };
         if !loaded_or_kick(&state) {
-            return true;
+            return CutState::NotRead;
         }
-        state
+        if state
             .stream_cut
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
+        {
+            CutState::Cut
+        } else {
+            CutState::Open
+        }
     }
     /// Forgets the crew and radio audio waiting in the delay buffer
     /// (commentary stays): what was said just before the cut never airs.
@@ -81,6 +132,9 @@ pub(super) async fn load(state: &VoiceState) -> Result<(), sqlx::Error> {
             .fetch_optional(db)
             .await?
     };
+    state
+        .stream_cut_stored
+        .store(row.is_some(), Ordering::Relaxed);
     *state.stream_cut.lock().unwrap_or_else(|e| e.into_inner()) =
         row.map(|(by, since_ms)| Cut { by, since_ms });
     Ok(())
@@ -114,8 +168,11 @@ async fn save(state: &VoiceState, cut: Option<&Cut>) -> bool {
         }
     }
     .await;
-    if let Err(error) = &result {
-        log::warn!("stream deafen state not stored: {error}");
+    match &result {
+        Ok(()) => state
+            .stream_cut_stored
+            .store(cut.is_some(), Ordering::Relaxed),
+        Err(error) => log::warn!("stream deafen state not stored: {error}"),
     }
     result.is_ok()
 }
@@ -154,11 +211,10 @@ pub(super) async fn get(
     let saved = state.stream_cut_saved.load(Ordering::Relaxed);
     let mut body = serde_json::json!({"deafened":deafened,"readable":readable,"saved":saved,"can_change":principal.is_admin()});
     if readable && !saved {
-        body["unsaved"] = if cut.is_some() {
-            UNSAVED_CUT_TEXT
-        } else {
-            UNSAVED_RESTORE_TEXT
-        }
+        body["unsaved"] = unsaved_text(
+            cut.is_some(),
+            state.stream_cut_stored.load(Ordering::Relaxed),
+        )
         .into();
     }
     if let Some(cut) = &cut {
@@ -280,11 +336,10 @@ pub(super) async fn post(
     }
     if !saved {
         // In force now either way; the caller must not take it for saved.
-        let error = if request.deafened {
-            UNSAVED_CUT_TEXT
-        } else {
-            UNSAVED_RESTORE_TEXT
-        };
+        let error = unsaved_text(
+            request.deafened,
+            state.stream_cut_stored.load(Ordering::Relaxed),
+        );
         return no_store(
             (
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,

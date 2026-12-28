@@ -165,8 +165,11 @@ the voice chat level in the stream to -6 dB (was +0 dB)"). The gain is the last
 stage of the programme audio, applied to each frame as it is released
 (`backend/src/voice/stream_gain.rs`), after anything done to a speaker's frames
 before it, so a change applies at once, also to audio already in the delay
-buffer. A frame whose peak would pass full scale gets only the gain that brings
-its peak to full scale: limited, never clipped or wrapped. The crew's own call,
+buffer. Each sample is scaled and then soft clipped on its own: up to 3/4 of
+full scale it is scaled as it is, above that it bends smoothly towards full
+scale and never reaches it, so loud audio is never hard clipped or wrapped. The
+soft clip keeps no state per listener and depends on nothing but the sample, so
+there is no gain step at a frame boundary. The crew's own call,
 the radio relay and the voice recordings are not changed.
 
 ### Deafen the stream
@@ -186,7 +189,11 @@ While it is on:
   the seconds before the cut never airs. (A repeated request while it is on
   drops nothing.)
 - A replay bundle with recorded voice chat (`?voice=1`) is refused (403) to
-  everyone.
+  everyone. Until the stored state has been read (just after a station
+  start, or while the auth database cannot be read), such a bundle is refused
+  too (fails closed), but with "Recorded voice chat is not available yet: the
+  station has not read the stream deafen state. Try again shortly." rather
+  than as deafened by an admin.
 - The crew's own call and the voice recordings are not changed.
 
 It is kept in the auth database (`voice_stream_cut`) and survives a station
@@ -199,14 +206,20 @@ station restart crew audio would be back in the stream…"), the studio shows it
 as an alert to every stream manager (`GET` carries `"saved": false` and
 `unsaved`), and the audit row ends with "not saved". A restore that could not
 be saved fails safe (a restart deafens the stream again) and is reported the
-same way. The same request again retries the write.
+same way. The text follows what the database actually holds, which is what a
+restart would do: a deafen not saved while an earlier deafen is still stored
+says the stream stays deafened after a restart, and a restore not saved when
+the deafen itself was never saved says crew audio stays in the stream after a
+restart. The same request again retries the write.
 
 The audio paths never wait on the database: each crew or radio frame and each
 programme audio poll reads the state in memory, and while it is not loaded yet
-they treat crew audio as cut and start a load in the background. After a
-failed load, the next attempt is at least a second later whoever asks (voice
-connections, moderation requests, programme polls, `/api/voice/status`), so a
-broken or locked auth database is not read by every request. Each change writes a station message ("Voice
+they treat crew audio as cut and start a load in the background (one at a
+time). After a failed load, the next attempt is a second later whoever asks
+(voice connections, moderation requests, programme polls, `/api/voice/status`,
+the audio paths' background load), all on one retry clock, so a broken or
+locked auth database is not read by every request and is retried about once a
+second. Each change writes a station message ("Voice
 moderation: ada deafened the stream (crew and radio audio off in the
 programme)", "… restored crew audio to the stream") and refusals are audited as
 moderation refusals are; requests share the moderation request budget.

@@ -51,6 +51,7 @@ const OPUS_BITRATE: i32 = 24_000;
 const RADIO_SPEAKER: u32 = 0xffff_fffe;
 /// The refusal of recorded voice chat to a deafened account (`recording_bundle`).
 pub(crate) use stream_cut::CUT_BUNDLE_TEXT as STREAM_CUT_BUNDLE_TEXT;
+pub(crate) use stream_cut::NOT_READY_BUNDLE_TEXT as STREAM_CUT_NOT_READY_BUNDLE_TEXT;
 pub(crate) const STREAM_DEAFENED_BUNDLE_TEXT: &str =
     "Deafened by an admin: recorded voice chat is not available to this account";
 
@@ -405,11 +406,14 @@ struct VoiceState {
     /// Stored moderation loaded (once it succeeds, before anything is
     /// admitted; a failed load is tried again on the next request).
     loaded: tokio::sync::OnceCell<()>,
-    /// Orders load attempts and holds the last failed one's time: at most
-    /// one attempt per `LOAD_RETRY` while the stored state cannot be read.
-    load_attempt: Mutex<Option<std::time::Instant>>,
-    /// When the audio path last asked for a load in the background.
-    load_kicked: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Orders load attempts (a caller arriving during one waits for it).
+    load_attempt: Mutex<()>,
+    /// When the last load attempt failed: the one retry clock. Whoever asks
+    /// (`ready`, or the audio path's background load, `loaded_or_kick`),
+    /// the next attempt is `LOAD_RETRY` after it.
+    load_failed: std::sync::Mutex<Option<std::time::Instant>>,
+    /// A background load the audio path started is still running.
+    load_pending: std::sync::atomic::AtomicBool,
     /// Load attempts made (each one reads the auth database).
     load_attempts: AtomicUsize,
     /// Held before each load attempt (tests: a slow database).
@@ -432,6 +436,9 @@ struct VoiceState {
     stream_cut: std::sync::Mutex<Option<stream_cut::Cut>>,
     /// Whether the station stored the last change of `stream_cut`.
     stream_cut_saved: std::sync::atomic::AtomicBool,
+    /// Whether the auth database holds a deafen (as loaded, or as last
+    /// stored): what a restart would do, for the unsaved-change text.
+    stream_cut_stored: std::sync::atomic::AtomicBool,
 }
 
 impl VoiceState {
@@ -449,8 +456,9 @@ impl VoiceState {
             lobby_count: AtomicUsize::new(0),
             disabled_lobby_count: AtomicUsize::new(0),
             loaded: tokio::sync::OnceCell::new(),
-            load_attempt: Mutex::new(None),
-            load_kicked: std::sync::Mutex::new(None),
+            load_attempt: Mutex::new(()),
+            load_failed: std::sync::Mutex::new(None),
+            load_pending: std::sync::atomic::AtomicBool::new(false),
             load_attempts: AtomicUsize::new(0),
             #[cfg(test)]
             load_delay: std::sync::Mutex::new(Duration::ZERO),
@@ -461,6 +469,7 @@ impl VoiceState {
             store_ready: tokio::sync::OnceCell::new(),
             stream_cut: std::sync::Mutex::new(None),
             stream_cut_saved: std::sync::atomic::AtomicBool::new(true),
+            stream_cut_stored: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -473,11 +482,11 @@ impl VoiceState {
         if self.loaded_now() {
             return true;
         }
-        let mut last_failure = self.load_attempt.lock().await;
+        let _turn = self.load_attempt.lock().await;
         if self.loaded_now() {
             return true;
         }
-        if last_failure.is_some_and(|at| at.elapsed() < LOAD_RETRY) {
+        if self.retry_wait() {
             return false;
         }
         self.load_attempts.fetch_add(1, Ordering::Relaxed);
@@ -489,14 +498,22 @@ impl VoiceState {
         match moderation_store::load(self).await {
             Ok(()) => {
                 let _ = self.loaded.set(());
-                *last_failure = None;
+                *self.load_failed.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 true
             }
             Err(_) => {
-                *last_failure = Some(std::time::Instant::now());
+                *self.load_failed.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(std::time::Instant::now());
                 false
             }
         }
+    }
+    /// The last load attempt failed less than `LOAD_RETRY` ago.
+    fn retry_wait(&self) -> bool {
+        self.load_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < LOAD_RETRY)
     }
     /// Whether the stored state is loaded, without waiting for anything.
     fn loaded_now(&self) -> bool {
@@ -509,23 +526,25 @@ const LOAD_RETRY: Duration = Duration::from_secs(1);
 
 /// For the audio paths, which never wait on the database: whether the
 /// stored state is loaded now; when it is not, a load is started in the
-/// background (at most once per `LOAD_RETRY`).
+/// background: one at a time, on `ready`'s own retry clock (`LOAD_RETRY`
+/// after the last failure), so a failed load is retried about a second
+/// later, never two throttles one after the other.
 fn loaded_or_kick(state: &Arc<VoiceState>) -> bool {
     if state.loaded_now() {
         return true;
     }
-    {
-        let mut kicked = state.load_kicked.lock().unwrap_or_else(|e| e.into_inner());
-        if kicked.is_some_and(|at| at.elapsed() < LOAD_RETRY) {
-            return false;
-        }
-        *kicked = Some(std::time::Instant::now());
+    if state.retry_wait() || state.load_pending.swap(true, Ordering::AcqRel) {
+        return false;
     }
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let state = state.clone();
-        runtime.spawn(async move {
-            state.ready().await;
-        });
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            let state = state.clone();
+            runtime.spawn(async move {
+                state.ready().await;
+                state.load_pending.store(false, Ordering::Release);
+            });
+        }
+        Err(_) => state.load_pending.store(false, Ordering::Release),
     }
     false
 }

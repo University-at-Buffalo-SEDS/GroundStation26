@@ -303,23 +303,24 @@ async fn a_deafen_the_station_could_not_save_is_in_force_and_reported_as_an_erro
         stream_cut::UNSAVED_RESTORE_TEXT
     );
     assert!(s.audit_row().await.unwrap().contains("not saved"));
-    // A deafen it could not save: in force now, an error, not a success.
+    // A deafen it could not save: in force now, an error, not a success
+    // (the earlier deafen is still stored, so a restart deafens too).
     let (status, body) = s.deafen(Some("boss"), true).await;
     assert_eq!(status, 503, "{body}");
     assert_eq!(body["ok"], false);
     assert_eq!(body["saved"], false);
-    assert_eq!(body["error"], stream_cut::UNSAVED_CUT_TEXT);
+    assert_eq!(body["error"], stream_cut::UNSAVED_CUT_STORED_TEXT);
     assert!(s.state.hub.crew_cut(), "in force now");
     let row = s.audit_row().await.unwrap();
     assert!(
         row.contains("deafened the stream") && row.contains("not saved"),
         "{row}"
     );
-    // Every stream manager sees that it will not survive a restart.
+    // Every stream manager sees that this change was not saved.
     let seen = s.status("caster").await;
     assert_eq!(seen["deafened"], true);
     assert_eq!(seen["saved"], false);
-    assert_eq!(seen["unsaved"], stream_cut::UNSAVED_CUT_TEXT);
+    assert_eq!(seen["unsaved"], stream_cut::UNSAVED_CUT_STORED_TEXT);
     // The same request again retries the write; still refused, still said.
     let (status, body) = s.deafen(Some("boss"), true).await;
     assert_eq!((status, body["saved"].clone()), (503, false.into()));
@@ -409,4 +410,110 @@ async fn a_failing_load_is_tried_at_most_once_a_second_and_the_audio_path_never_
     );
     assert!(state.hub.crew_cut(), "cut while it cannot be read");
     assert!(state.hub.history.lock().await.frames.is_empty());
+}
+
+#[tokio::test]
+async fn a_restore_after_a_deafen_that_was_never_saved_says_crew_audio_stays_after_a_restart() {
+    let s = station().await;
+    // Every write refused, even a delete of no rows (the table replaced by a
+    // view after the state was loaded).
+    for statement in [
+        "DROP TABLE IF EXISTS voice_stream_cut",
+        "CREATE VIEW voice_stream_cut AS SELECT 1 AS id, 'x' AS by_user, 0 AS since_ms WHERE 0",
+    ] {
+        sqlx::query(statement)
+            .execute(&s.app.auth_db)
+            .await
+            .unwrap();
+    }
+    // The deafen never reached the database.
+    let (status, body) = s.deafen(Some("boss"), true).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"], stream_cut::UNSAVED_CUT_TEXT);
+    assert_eq!(
+        s.status("caster").await["unsaved"],
+        stream_cut::UNSAVED_CUT_TEXT
+    );
+    // Restored, and that could not be saved either: the database still
+    // holds no deafen, so a restart does not deafen the stream.
+    let (status, body) = s.deafen(Some("boss"), false).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"], stream_cut::UNSAVED_RESTORE_NOT_STORED_TEXT);
+    assert_eq!(
+        s.status("caster").await["unsaved"],
+        stream_cut::UNSAVED_RESTORE_NOT_STORED_TEXT
+    );
+    sqlx::query("DROP VIEW voice_stream_cut")
+        .execute(&s.app.auth_db)
+        .await
+        .unwrap();
+    let (_, restarted) = serve(&s.app).await;
+    assert!(restarted.ready().await);
+    assert!(!restarted.hub.crew_cut(), "the database held no deafen");
+}
+
+#[tokio::test]
+async fn a_deafen_not_saved_over_a_stored_one_says_the_stream_stays_deafened() {
+    let s = station().await;
+    assert_eq!(s.deafen(Some("boss"), true).await.0, 200);
+    refuse_writes(&s.app).await;
+    assert_eq!(s.deafen(Some("boss"), false).await.0, 503);
+    // Deafened again, not saved: the stored deafen is still there.
+    let (status, body) = s.deafen(Some("boss"), true).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"], stream_cut::UNSAVED_CUT_STORED_TEXT);
+    assert_eq!(
+        s.status("caster").await["unsaved"],
+        stream_cut::UNSAVED_CUT_STORED_TEXT
+    );
+}
+
+#[tokio::test]
+async fn a_voice_bundle_before_the_deafen_state_is_read_is_refused_as_not_available_yet() {
+    let s = station().await;
+    sqlx::query("CREATE VIEW voice_stream_cut AS SELECT 1 AS x")
+        .execute(&s.app.auth_db)
+        .await
+        .unwrap();
+    let (_, state) = serve(&s.app).await;
+    let routes = crate::recording_bundle::routes(state.hub.clone()).with_state(s.app.clone());
+    let request = axum::http::Request::builder()
+        .uri("/api/recordings/missing/bundle?voice=1")
+        .header("Authorization", "Bearer boss-token")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(routes, request).await.unwrap();
+    // Still refused (fails closed), but not blamed on an admin.
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), STREAM_CUT_NOT_READY_BUNDLE_TEXT.as_bytes());
+}
+
+#[tokio::test]
+async fn after_a_failed_load_the_audio_path_retries_on_the_same_one_second_clock() {
+    let s = station().await;
+    sqlx::query("CREATE VIEW voice_stream_cut AS SELECT 1 AS x")
+        .execute(&s.app.auth_db)
+        .await
+        .unwrap();
+    let (_, state) = serve(&s.app).await;
+    // A slow database: the failure lands 300 ms after the kick.
+    *state.load_delay.lock().unwrap() = Duration::from_millis(300);
+    assert!(state.hub.crew_cut());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(state.load_attempts.load(Ordering::Relaxed), 1);
+    // Frames keep coming: the next attempt follows LOAD_RETRY after the
+    // failure (about 1.3 s after the first kick), not a second throttle.
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_millis(1_100) {
+        let _ = state.hub.crew_cut();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        state.load_attempts.load(Ordering::Relaxed),
+        2,
+        "retried once LOAD_RETRY after the failure"
+    );
 }

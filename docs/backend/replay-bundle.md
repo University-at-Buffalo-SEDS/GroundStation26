@@ -201,7 +201,9 @@ phase with no station.
   but an administrator while the stored voice moderation cannot be read
   (`docs/backend/crew-voice.md`, "Beyond the call"). While the stream is
   deafened by an administrator it is refused (403) to everyone
-  (`docs/backend/crew-voice.md`, "Deafen the stream").
+  (`docs/backend/crew-voice.md`, "Deafen the stream"); until the station has
+  read that state (just after a start) it is refused (403) too, as "not
+  available yet", to be retried shortly.
 
 Flags accept `1`, `true`, `on` or `yes`. Before this change `?tiles=1` was
 refused: the query parser read only `true` and `false`.

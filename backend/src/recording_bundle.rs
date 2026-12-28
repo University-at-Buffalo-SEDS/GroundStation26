@@ -151,12 +151,13 @@ async fn download(
     // Recorded crew audio is crew audio: not for a deafened account (fails
     // closed without the voice relay; `docs/backend/crew-voice.md`).
     // A deafened stream: no recorded crew audio for anyone, administrators
-    // included (`voice::stream_cut`).
+    // included (`voice::stream_cut`). Its state not read yet: refused too
+    // (fails closed), as not available yet rather than deafened.
     if options.voice
         && let Some(axum::Extension(hub)) = &voice
-        && hub.crew_cut()
+        && let Some(refusal) = hub.bundle_cut_refusal()
     {
-        return (StatusCode::FORBIDDEN, crate::voice::STREAM_CUT_BUNDLE_TEXT).into_response();
+        return (StatusCode::FORBIDDEN, refusal).into_response();
     }
     if options.voice {
         let audible = match &voice {
