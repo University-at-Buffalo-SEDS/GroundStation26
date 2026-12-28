@@ -6,7 +6,7 @@ use super::*;
 // host wall time for this one pacer floods the simulated radio when emulation
 // slows down, creating artificial receive backlogs and ACK latency. Normal
 // GroundStation operation continues to use Instant, including ordinary HITL.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TxDeadline {
     pub(super) wall: std::time::Instant,
     pub(super) simulated_ms: Option<u64>,

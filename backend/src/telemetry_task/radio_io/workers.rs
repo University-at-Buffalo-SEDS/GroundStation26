@@ -295,12 +295,7 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                     }
                     let selected_ordinary = !retained_mesh_turn
                         && backlog.background_admission_allowed(comms_handle.tx_budget.as_deref());
-                    let selection_state = (
-                        backlog.application_bytes,
-                        backlog.ordered_metadata_next,
-                        backlog.priority_bytes,
-                        backlog.control_bytes,
-                    );
+                    let selection_state = backlog.selection_state();
                     let mut retry_id = None;
                     let selected = if failed_writes.has_owner() {
                         backlog.pop_critical().or_else(|| {
@@ -321,12 +316,7 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                         continue;
                     }
                     if !comms.transmit_ready_for(priority, &payload) {
-                        (
-                            backlog.application_bytes,
-                            backlog.ordered_metadata_next,
-                            backlog.priority_bytes,
-                            backlog.control_bytes,
-                        ) = selection_state;
+                        backlog.restore_selection(selection_state);
                         if let Some(id) = retry_id {
                             failed_writes.restore(retained_write_retries::Frame { id, priority, bytes: payload });
                         } else {

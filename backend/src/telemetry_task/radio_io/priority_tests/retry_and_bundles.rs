@@ -29,7 +29,7 @@ fn retry_queue_allocation_identity_survives_backlog_requeue_and_releases_exact_b
     let baseline = backlog.selection_state();
     let selected = backlog.pop().unwrap();
     let identity = selected.1.as_ptr();
-    backlog.restore_selected((0, false, 0, 0), selected, None);
+    backlog.restore_selected((0, false, 0, 0, None), selected, None);
     let selected = backlog.pop().unwrap();
     assert_eq!(
         selected.1.as_ptr(),
@@ -816,4 +816,46 @@ fn continuous_command_pairs_preserve_existing_metadata_service_turn() {
         }
     }
     assert!(commands > 1000 && metadata > 20);
+}
+/// A heartbeat may go ahead of waiting receipts once a second. When the
+/// writer selects it and then puts it back (no byte credit, a failed write),
+/// that turn was not used: the heartbeat still goes ahead next time.
+#[test]
+fn a_heartbeat_put_back_keeps_its_once_a_second_turn_ahead_of_receipts() {
+    let heartbeat = crate::side_frame_test_support::side_frame(2, &[0, 3, 1, 2, 3]);
+    let receipt = serialize::pack_packet(
+        &Packet::new(
+            sedsnet::config::DataType::ReliableAck,
+            &[crate::telemetry_schema::endpoint("GROUND_STATION")],
+            "RF",
+            1,
+            Arc::from(1u64.to_le_bytes()),
+        )
+        .unwrap(),
+    )
+    .to_vec();
+    set_test_station_clock(Some(10_000));
+    let mut q = WireBacklog::new(true);
+    q.push(255, receipt.clone(), false);
+    q.push(LIVENESS_PRIORITY, heartbeat.clone(), false);
+    let before = q.selection_state();
+    let selected = q.pop().unwrap();
+    assert_eq!(
+        selected.1, heartbeat,
+        "the heartbeat's turn ahead of the receipt"
+    );
+    q.restore_selected(before, selected, None);
+    assert_eq!(q.selection_state(), before, "the put-back undoes the turn");
+    set_test_station_clock(Some(10_200));
+    assert_eq!(
+        q.pop().unwrap().1,
+        heartbeat,
+        "still ahead of the receipt after the put-back"
+    );
+    // Now used: within the second, the next heartbeat waits behind receipts.
+    q.push(LIVENESS_PRIORITY, heartbeat.clone(), false);
+    set_test_station_clock(Some(10_500));
+    assert_eq!(q.pop().unwrap().1, receipt);
+    assert_eq!(q.pop().unwrap().1, heartbeat);
+    set_test_station_clock(None);
 }

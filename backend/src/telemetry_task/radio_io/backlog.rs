@@ -44,6 +44,9 @@ impl OrdinaryServiceBalance {
 }
 const _: () = assert!(std::mem::size_of::<OrdinaryServiceBalance>() == 4);
 pub(super) type PriorityBacklog = BTreeMap<u8, VecDeque<Vec<u8>>>;
+/// Selection fairness state, restored when a selected frame is put back
+/// (including the heartbeat's once-a-second turn ahead of receipts).
+pub(super) type SelectionState = (usize, bool, usize, usize, Option<TxDeadline>);
 pub(super) fn backlog_push(
     backlog: &mut PriorityBacklog,
     priority: u8,
@@ -185,12 +188,13 @@ impl WireBacklog {
         });
     }
 
-    pub(super) fn selection_state(&self) -> (usize, bool, usize, usize) {
+    pub(super) fn selection_state(&self) -> SelectionState {
         (
             self.application_bytes,
             self.ordered_metadata_next,
             self.priority_bytes,
             self.control_bytes,
+            self.heartbeat_overtook,
         )
     }
     /// Recheck producer handoffs around transport service and batch selection.
@@ -213,17 +217,18 @@ impl WireBacklog {
         }
         true
     }
-    pub(super) fn restore_selection(&mut self, state: (usize, bool, usize, usize)) {
+    pub(super) fn restore_selection(&mut self, state: SelectionState) {
         (
             self.application_bytes,
             self.ordered_metadata_next,
             self.priority_bytes,
             self.control_bytes,
+            self.heartbeat_overtook,
         ) = state;
     }
     pub(super) fn restore_selected(
         &mut self,
-        state: (usize, bool, usize, usize),
+        state: SelectionState,
         first: (u8, Vec<u8>),
         second: Option<(u8, Vec<u8>)>,
     ) {

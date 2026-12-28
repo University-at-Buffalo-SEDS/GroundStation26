@@ -22,6 +22,12 @@ impl Drop for StationTuning {
         sedsnet::config::set_runtime_tuning_config(self.previous).unwrap();
     }
 }
+thread_local! {
+    /// Run at the start of every `run_uplink_model` step on this thread, with
+    /// the step number (a test uses it to burn packet nonces on a schedule).
+    pub(super) static UPLINK_STEP_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(u64)>>> =
+        std::cell::RefCell::new(None);
+}
 #[derive(Debug, Default)]
 pub(super) struct UplinkReport {
     pub refusals: u64,
@@ -252,6 +258,11 @@ pub(super) fn run_uplink_model(
         let now = start + step;
         clock.store(now, Ordering::Release);
         set_test_station_clock(Some(now));
+        UPLINK_STEP_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(step);
+            }
+        });
         // Station load: heartbeat, and a larger status frame toward the FC.
         if step % 500 == 0 {
             let heartbeat = Packet::new(

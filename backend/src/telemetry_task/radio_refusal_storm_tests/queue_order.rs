@@ -414,39 +414,70 @@ fn heartbeat_template_install_parks_even_when_schema_chunks_fill_the_park() {
 }
 /// FC GND_TIMEOUT is 3 s and Lost_GroundStation latches, so heartbeats must
 /// keep arriving with gaps well under 3 s even while schema chunks saturate
-/// the radio and other threads make packets concurrently (which changes the
-/// SDK's process-wide packet nonce sequence; one sequence made the SDK re-send
+/// the radio. Other station threads making packets change the SDK's
+/// process-wide packet nonce sequence (one sequence made the SDK re-send
 /// template installs and once held heartbeats off the air for about 9 s).
+/// A churn thread made this depend on host load; fixed schedules now burn
+/// nonces on the model thread instead. Each starts the sequence at a fixed
+/// nonce, then burns a fixed number of nonces before every model step.
+/// A heartbeat selected and put back for lack of byte credit used to lose
+/// its once-a-second turn ahead of receipts, which gave gaps up to 2.0 s.
 #[test]
-fn fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_churn() {
+fn fc_heartbeat_gap_stays_under_1500_ms_under_schema_saturation_and_nonce_schedules() {
     if crate::operator_queue::isolated_native_case(
         module_path!(),
-        "fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_churn",
+        "fc_heartbeat_gap_stays_under_1500_ms_under_schema_saturation_and_nonce_schedules",
     ) {
         return;
     }
     crate::telemetry_schema::initialize().unwrap();
+    let burn = || {
+        Packet::new(
+            DataType::ReliableAck,
+            &[sedsnet::config::DataEndpoint::TelemetryError],
+            "AB",
+            1,
+            Arc::from([0u8; 8]),
+        )
+        .unwrap()
+        .nonce()
+    };
+    // A newest stamp far ahead: from here on every packet of this process,
+    // the model's included, takes the next sequenced nonce, as it did while
+    // the churn thread ran.
+    let _ = Packet::new(
+        DataType::ReliableAck,
+        &[sedsnet::config::DataEndpoint::TelemetryError],
+        "AB",
+        1 << 50,
+        Arc::from([0u8; 8]),
+    );
+    // (name, first nonce, nonces burned before each step, cycled)
+    let schedules: [(&str, u16, &[u8]); 8] = [
+        ("none", 1, &[0]),
+        ("one", 4_000, &[1]),
+        ("count 0-3", 9_000, &[0, 1, 2, 3]),
+        ("skips a", 1, &[2, 0, 3, 1, 1, 0, 2, 3]),
+        ("skips b", 12_345, &[0, 0, 3, 0, 1, 0, 0, 2, 0]),
+        ("skips c", 7_777, &[3, 3, 0, 1, 0, 2, 2, 0, 1, 3, 0]),
+        ("burst", 16_000, &[0, 0, 0, 0, 0, 0, 3]),
+        ("busy", 2_500, &[5, 0, 7, 2]),
+    ];
     let mut worst = Vec::new();
-    for _ in 0..8 {
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let churn_stop = stop.clone();
-        let churn = std::thread::spawn(move || {
-            let mut n = 0u64;
-            while !churn_stop.load(Ordering::Relaxed) {
-                n += 1;
-                let _ = Packet::new(
-                    DataType::ReliableAck,
-                    &[sedsnet::config::DataEndpoint::TelemetryError],
-                    "AB",
-                    n,
-                    Arc::from([0u8; 8]),
-                );
-            }
+    for (name, first, pattern) in schedules {
+        // Align the sequence: the next packet takes nonce `first`.
+        while burn() % 16_383 + 1 != first {}
+        UPLINK_STEP_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |step| {
+                for _ in 0..pattern[step as usize % pattern.len()] {
+                    burn();
+                }
+            }))
         });
         let report = run_uplink_model(40_000, 0.4, 20, true, 250);
-        stop.store(true, Ordering::Relaxed);
-        let _ = churn.join();
+        UPLINK_STEP_HOOK.with(|hook| *hook.borrow_mut() = None);
         worst.push((
+            name,
             report.heartbeat_gap_max_ms,
             report.heartbeats_received,
             report.heartbeat_tail_ms,
@@ -456,8 +487,8 @@ fn fc_heartbeat_gap_stays_under_two_seconds_under_schema_saturation_and_nonce_ch
     assert!(
         worst
             .iter()
-            .all(|(gap, _, tail)| *gap <= 2_000 && *tail <= 2_000),
-        "worst FC heartbeat gaps (gap ms, count, ms since the last at the end): {worst:?}"
+            .all(|(_, gap, _, tail)| *gap <= 1_500 && *tail <= 1_500),
+        "worst FC heartbeat gaps (schedule, gap ms, count, ms since the last at the end): {worst:?}"
     );
 }
 /// How the RF owner treats the station's frames in the FLIGHT_STATE bay.
