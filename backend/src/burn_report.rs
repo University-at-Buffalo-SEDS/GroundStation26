@@ -61,6 +61,8 @@ pub(crate) mod channels;
 mod channels_tests;
 #[cfg(test)]
 mod htfp_only_tests;
+#[cfg(test)]
+mod kg1000_range_tests;
 pub(crate) mod merge;
 pub(crate) mod phases;
 #[cfg(test)]
