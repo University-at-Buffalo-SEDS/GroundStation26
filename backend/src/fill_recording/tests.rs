@@ -490,13 +490,23 @@ async fn actual_http_five_second_pre_auth_deadline_is_not_renewed_after_auth() {
     assert!(f.sent.lock().unwrap().is_empty());
 }
 
+/// Automatic zero before a fill, of the 50 kg cell (the fill source: a fill
+/// never starts with the 1000 kg cell as its source).
 pub(crate) fn enable_owned_zero(f: &Fixture) {
     let mut targets = f.state.fill_targets_snapshot();
-    targets.fill_source = crate::fill_targets::FillSource::Kg1000Absolute;
+    targets.fill_source = crate::fill_targets::FillSource::Kg50;
     f.state.set_fill_targets(targets);
     let mut calibration = crate::loadcell::LoadcellCalibrationFile::default();
-    calibration.ch1.m = Some(1.);
-    calibration.ch1.b = Some(0.);
+    calibration.extra_channels.insert(
+        "kg50".into(),
+        crate::loadcell::GenericCalibrationChannel {
+            linear: crate::loadcell::ChannelLinear {
+                m: Some(1.),
+                b: Some(0.),
+            },
+            ..Default::default()
+        },
+    );
     *f.state.loadcell_calibration.lock().unwrap() = calibration;
     *f.state.auto_zero.lock().unwrap() = crate::auto_zero::Runtime::testing(true);
     f.state.gse.lock().unwrap().observe_mass(Some(0.));
@@ -515,10 +525,14 @@ pub(crate) async fn feed_zero(
             .auto_zero
             .lock()
             .unwrap()
-            .observe_packet("KG1000", 0.2, id as u64);
+            .observe_packet("KG50", 0.2, id as u64);
         f.pump();
     }
     began.elapsed()
+}
+/// The zero `enable_owned_zero`'s automatic zero saves.
+pub(crate) fn owned_zero_raw(cfg: &crate::loadcell::LoadcellCalibrationFile) -> Option<f32> {
+    cfg.extra_channels.get("kg50").and_then(|c| c.zero_raw)
 }
 pub(crate) async fn settle_zero(f: &Fixture, expect_output: bool) {
     for _ in 0..200 {
@@ -584,7 +598,7 @@ async fn accepted_local_zero_keeps_actual_seven_second_capture_after_initial_fiv
     assert!(!f.state.auto_zero.lock().unwrap().pending());
     assert!(!f.sent.lock().unwrap().is_empty());
     assert_eq!(
-        f.state.loadcell_calibration.lock().unwrap().ch1_zero_raw,
+        owned_zero_raw(&f.state.loadcell_calibration.lock().unwrap()),
         Some(0.2)
     );
     assert!(
@@ -762,7 +776,7 @@ async fn accepted_zero_rechecks_permission_session_stop_reset_and_recording_rece
             "{revoke}: late Fill output"
         );
         assert_eq!(
-            f.state.loadcell_calibration.lock().unwrap().ch1_zero_raw,
+            owned_zero_raw(&f.state.loadcell_calibration.lock().unwrap()),
             None,
             "{revoke}: revoked tare committed"
         );

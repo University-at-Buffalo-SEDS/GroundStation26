@@ -791,7 +791,16 @@ Frontend expectations:
   to `POST /api/command`); the station refuses the plain press (a warning
   notification on the WebSocket, 409 over HTTP). Today: Nitrogen and Nitrous opens during a seeded FC post-launch hold
   ("Overpressure relief and automatic supply closes are off (FC post-launch hold from
-  the recording). Open anyway?").
+  the recording). Open anyway?"), and `StartFill` while the zero warning applies
+  (id `fill_zero_continue`, title "Zero not confirmed", the 50 kg cell's reading in the
+  message, button "Continue with this zero"; Back sends nothing). The physical panel
+  cannot answer it: its Start fill is ignored with the question as a warning.
+- While the fill mass limit locks Nitrous (`fill_mass_limit.refuses_open` in
+  `/api/gse/status`), `Nitrous` (when it would open), `StartFill`, `ValveSelfTest` and
+  `StartFillDumpTest` are disabled with `disabled_reason` "Tank is at 8.9 kg or more:
+  Nitrous is locked until the mass drops". `NitrousClose`, Nitrogen, Dump, Vent, Cancel
+  and `Abort` are never affected. With the 1000 kg cell as fill source `StartFill` is
+  disabled with the reason too.
 - `hitl_launch_reset` (HITL only, absent otherwise): `{"message", "launch_seen_utc_ms", "commands": [..]}`.
   Present after the station saw a Launch in HITL (its "Launch was sent" latch rose, or
   the local flight state entered Launch or a flight state) until a Reset all boards
@@ -1089,7 +1098,7 @@ Expected behavior:
 - `403 Forbidden` when action policy currently blocks the command.
 - `409 Conflict` with the reason when the control carries `confirm` and the
   request does not send its `id` (a Nitrogen or Nitrous open during a seeded
-  FC post-launch hold). Closes are never gated. Open or close is the direction
+  FC post-launch hold, or `StartFill` with the zero warning, id `fill_zero_continue`). Closes are never gated. Open or close is the direction
   dispatch picks (an open pending, else the confirmed state). On an RRLS such a
   control is mirrored disabled (the proxy carries no confirmation).
 
@@ -1348,6 +1357,23 @@ channels, or wrong state.
 `self_test_locked`, `current_step_psi`, nullable `pressure_psi`, nullable `baseline`
 (average/min/max/noise in psi and sample count), and five nullable boolean `valves`
 ordered pilot, vent, dump, nitrogen, nitrous. Poll every 500 ms while visible.
+
+`fill_mass_limit` in `/api/gse/status` is the fixed fill mass limit
+([gse-sequences](../backend/gse-sequences.md#fill-mass-limit-89-kg)): `limit_kg` (8.9),
+`release_below_kg` (8.7), `release_hold_s` (3), `cell` ("KG50"), nullable `reading_kg`
+(the 50 kg cell, fresh within 2 s), `watched` (live and not frozen), nullable `note` (why
+the limit cannot be watched), `locked`, nullable `ignored` (`{by, at_ms, reading_kg}`
+while the ignore switch is on), `refuses_open`, nullable `reason`, nullable
+`ignored_notice` ("Fill mass limit ignored", to show in red everywhere while set),
+nullable `storage_error`, and `switch`: `{label, on, path, permission, confirm}` where
+`confirm` is null while the switch is on, else `{title, message, button}` with the
+present reading. `POST /api/gse/fill-mass-limit/ignore` `{"ignore": true|false}`
+(SendCommands and the `Nitrous` command, as opening Nitrous; 403 otherwise, 409 on an
+RRLS) switches it and answers the new `fill_mass_limit`. It opens and closes nothing.
+
+`GET /api/fill_targets` also carries `fill_source_choices`: `[{value, label, disabled,
+reason, note?}]`. `kg1000_absolute` is disabled with its reason while the tank may hold
+nitrous; `POST /api/fill_targets` refuses that change with 409 and the same reason.
 
 `GET /api/gse/config` and authenticated `POST`/`PUT` expose `nitrogen_target_psi`,
 nullable `pressure_ceiling_psi`, nullable `maximum_zero_offset_psi`, `grouped_panel`,

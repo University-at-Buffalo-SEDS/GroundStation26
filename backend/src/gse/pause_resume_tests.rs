@@ -104,6 +104,9 @@ impl Plant {
         }
         rt.observe_pressure(Some(self.pressure));
         rt.observe_mass(Some(self.mass));
+        // The 50 kg cell, which the fill mass limit reads.
+        let now = rt.now();
+        rt.mass_lock.observe(now, Some(self.mass));
     }
     /// Commands the peer received since the last call, as (valve, open).
     fn receive(&mut self) -> Vec<(usize, bool)> {
@@ -1031,4 +1034,67 @@ async fn proximity_auto_pause_follows_its_setting_and_the_override() {
     .unwrap();
     crate::proximity_lock::apply_auto_pause(&plant.state, std::time::Instant::now());
     assert_eq!(plant.phase(), Phase::Filling);
+}
+
+/// A target above the fixed fill mass limit does not fill past 8.9 kg: the
+/// run pauses with every valve closed, it is not a completed fill, and Start
+/// fill stays refused while the tank is locked; with the ignore switch on the
+/// fill goes on to its target (Rylan, msg182 and msg217).
+#[tokio::test]
+async fn the_fill_mass_limit_stops_a_fill_with_a_target_above_it() {
+    for cutoff_on in [true, false] {
+        let mut plant = Plant::new().await;
+        for (cmd, done) in [
+            (TelemetryCommand::ValveSelfTest, Phase::Idle),
+            (TelemetryCommand::NitrogenTest, Phase::Passed),
+        ] {
+            assert!(handle_command(&plant.state, &cmd));
+            plant.until(|rt| rt.engine.status.phase == done);
+        }
+        let mut targets = plant.state.fill_targets_snapshot();
+        targets.nitrous.target_mass_kg = 12.0;
+        plant.state.set_fill_targets(targets);
+        plant.mass = 0.0;
+        plant.step();
+        assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+        plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+        plant.state.gse.lock().unwrap().ground_station_control = cutoff_on;
+        plant.mass = 8.3;
+        plant.step();
+        assert_eq!(plant.phase(), Phase::Filling);
+        plant.until(|rt| rt.engine.status.phase == Phase::Paused);
+        assert!((8.9..11.0).contains(&plant.mass), "{}", plant.mass);
+        plant.step();
+        assert!(!plant.valves[4], "Nitrous closed");
+        {
+            let rt = plant.state.gse.lock().unwrap();
+            assert!(rt.fill_trim.is_none(), "not a completed fill");
+            assert!(rt.mass_lock.refuses_open());
+            assert!(
+                rt.engine.status.message.contains("fill mass limit"),
+                "{}",
+                rt.engine.status.message
+            );
+        }
+        assert!(!plant.state.is_command_allowed(&TelemetryCommand::StartFill));
+        // The ignore switch: the fill goes on past 8.9 kg.
+        {
+            let mut rt = plant.state.gse.lock().unwrap();
+            let now = rt.now();
+            assert!(rt.mass_lock.ignore(Some("op".into()), 1, now));
+        }
+        if cutoff_on {
+            plant.resume();
+            plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+            let before = plant.mass;
+            for _ in 0..200 {
+                if plant.mass > before {
+                    break;
+                }
+                plant.step();
+            }
+            assert!(plant.mass > before, "the fill goes on with the switch on");
+            assert_eq!(plant.phase(), Phase::Filling);
+        }
+    }
 }

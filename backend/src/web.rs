@@ -107,6 +107,8 @@ mod disconnection_contract_tests;
 #[cfg(test)]
 mod display_history_tests;
 #[cfg(test)]
+mod fill_safety_http_tests;
+#[cfg(test)]
 mod fill_targets_idle_tests;
 #[cfg(test)]
 mod recent_reader_tests;
@@ -478,7 +480,7 @@ pub(crate) fn save_fill_targets_checked(
             .map(|layout| layout.actions_tab.fill_targets_require_actions_enabled)
             .unwrap_or(true);
     let buttons_on = state.action_policy_snapshot().software_buttons_enabled;
-    let result = (|| -> Result<FillTargetsConfig, (StatusCode, String)> {
+    let result = (|| -> Result<(FillTargetsConfig, bool), (StatusCode, String)> {
         let mut gse = state.gse.lock().unwrap();
         if let (false, Some(unlocked)) = (source_only, actions_unlocked) {
             if let Some(reason) = crate::gse::quiet_ground_refusal(flight, &gse) {
@@ -509,6 +511,14 @@ pub(crate) fn save_fill_targets_checked(
                 "Cancel the fill/zero capture before changing its loadcell source".into(),
             ));
         }
+        if let Some(reason) = crate::gse::fill_source::switch_refusal(
+            state,
+            &gse,
+            current.fill_source,
+            cfg.fill_source,
+        ) {
+            return Err((StatusCode::CONFLICT, reason.into()));
+        }
         let next = fill_targets::canonical_settings(cfg);
         fill_targets::save(&next).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         *current = next.clone();
@@ -516,10 +526,14 @@ pub(crate) fn save_fill_targets_checked(
             *state.latest_fill_mass_kg.lock().unwrap() = None;
             gse.observe_mass(None);
         }
-        Ok(next)
+        Ok((next, source_changed))
     })();
     if result.is_ok() {
         state.broadcast_fill_targets_snapshot();
     }
-    result
+    let (next, source_changed) = result?;
+    if source_changed {
+        crate::gse::mass_lock::end_ignore(state, "the fill source changed");
+    }
+    Ok(next)
 }

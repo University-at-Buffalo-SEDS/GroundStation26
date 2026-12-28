@@ -163,6 +163,7 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
     // filters and zero/noise captures see no sample, and the operator alert
     // comes from DAQ_INPUT_HEALTH (daq_input_health.rs).
     if sample.raw_value.is_infinite() {
+        observe_fill_mass_limit(state, sample, calibration_sensor_id, None);
         let _ = state.loadcell_processing.filter(
             &cfg,
             sample.sender_id,
@@ -228,6 +229,7 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
             temperature,
         });
     if railed {
+        observe_fill_mass_limit(state, sample, calibration_sensor_id, None);
         let _ = state.loadcell_processing.filter(
             &cfg,
             sample.sender_id,
@@ -265,6 +267,7 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         )
     })
     .and_then(|raw| loadcell::calibrated_sensor_value(&cfg, calibration_sensor_id, raw)) else {
+        observe_fill_mass_limit(state, sample, calibration_sensor_id, None);
         let _ = state.loadcell_processing.filter(
             &cfg,
             sample.sender_id,
@@ -296,6 +299,16 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
             vec![Some(calibrated_value)],
         )],
         loadcell::RAW_LOADCELL_DATA_TYPE_50KG => {
+            // The fill mass limit reads this cell itself, whatever the fill
+            // source; an uncalibrated value is no mass.
+            observe_fill_mass_limit(
+                state,
+                sample,
+                calibration_sensor_id,
+                cfg.extra_channels
+                    .contains_key("kg50")
+                    .then_some(calibrated_value),
+            );
             // Uncalibrated KG50 is a raw display fallback, never a mass.
             if cfg.extra_channels.contains_key("kg50") {
                 with_thrust_load(sample.sender_id, |live| {
@@ -375,6 +388,21 @@ pub(in crate::telemetry_task) fn prepare_derived_loadcell_rows(
         calibration_sensor_id: calibration_sensor_id.into(),
         config_json,
     })
+}
+/// The DAQ's 50 kg cell feeds the fixed fill mass limit (`gse::mass_lock`):
+/// its calibrated kg, or None for a railed, over-range, invalid or
+/// uncalibrated sample.
+fn observe_fill_mass_limit(
+    state: &AppState,
+    sample: &DerivedLoadcellSample<'_>,
+    sensor: &str,
+    kg: Option<f32>,
+) {
+    if sensor == loadcell::RAW_LOADCELL_DATA_TYPE_50KG
+        && sample.sender_id == crate::types::Board::DaqBoard.sender_id()
+    {
+        crate::gse::mass_lock::observe(state, kg);
+    }
 }
 /// Rows published for a clipped load-cell sample: the weight (and fill
 /// percentage, when this sensor drives fill) is explicitly invalid.

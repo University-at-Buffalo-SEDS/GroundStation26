@@ -138,11 +138,16 @@ async fn actual_case(case: &str) {
     if fail {
         wait(arrived).await; // actual fifth setter returned PermissionDenied
         assert_eq!(
-            f.state.loadcell_calibration.lock().unwrap().ch1_zero_raw,
+            crate::fill_recording::tests::owned_zero_raw(
+                &f.state.loadcell_calibration.lock().unwrap()
+            ),
             Some(0.2)
         );
         let saved = crate::loadcell::load_or_default();
-        assert_eq!(saved.ch1_zero_raw, Some(0.2));
+        assert_eq!(
+            crate::fill_recording::tests::owned_zero_raw(&saved),
+            Some(0.2)
+        );
         let after: Vec<_> = types
             .iter()
             .map(|name| {

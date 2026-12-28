@@ -8,7 +8,8 @@ async fn hitl_safety_interlocks_actual_http_receiver_changes_require_permission_
     let mut f = Fixture::new().await;
     *f.state.auto_zero.lock().unwrap() = crate::auto_zero::Runtime::testing(true);
     let mut targets = f.state.fill_targets_snapshot();
-    targets.fill_source = crate::fill_targets::FillSource::Kg1000Absolute;
+    // A fill starts only with the 50 kg cell as its source.
+    targets.fill_source = crate::fill_targets::FillSource::Kg50;
     targets.nitrous.target_mass_kg = 21.;
     f.state.set_fill_targets(targets);
     {

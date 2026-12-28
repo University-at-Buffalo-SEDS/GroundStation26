@@ -110,6 +110,12 @@ where
             );
             return;
         }
+        // The zero warning before a fill needs the operator's Continue, which
+        // the panel cannot give either.
+        if let Some(reason) = crate::gse::fill_zero::start_refusal(&state, &command, None) {
+            emit_notification_warning(&state, format!("Ignored StartFill button press: {reason}"));
+            return;
+        }
         let command = if matches!(command, TelemetryCommand::StartFill) {
             let Some(captured) = fill_captured else { return; };
             let weak = Arc::downgrade(&state);

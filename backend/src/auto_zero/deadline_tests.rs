@@ -126,7 +126,10 @@ async fn actual_auth_case(model: Option<(u64, Option<&'static str>)>, expect_sav
     assert!(!f.state.auto_zero.lock().unwrap().pending());
     let after = f.state.loadcell_calibration.lock().unwrap().clone();
     if expect_saved {
-        assert_eq!(after.ch1_zero_raw, Some(0.2));
+        assert_eq!(
+            crate::fill_recording::tests::owned_zero_raw(&after),
+            Some(0.2)
+        );
         assert!(
             !f.sent.lock().unwrap().is_empty(),
             "owned pre-deadline completion must still start Fill"

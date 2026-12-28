@@ -260,6 +260,7 @@ fn step(
             break;
         }
         let mut publish_fill = false;
+        let mut ignore_ended = false;
         if !pending.key.starts_with("calibration/") {
             let mut fill = state.fill_targets.lock().unwrap();
             let mut current = settings::Settings {
@@ -272,10 +273,23 @@ fn step(
             current.apply_and_save(&pending, true, false, |key, next| {
                 match key {
                     settings::FILL => {
+                        if let Some(reason) = crate::gse::fill_source::switch_refusal(
+                            &state,
+                            &gse,
+                            fill.fill_source,
+                            next.fill.fill_source,
+                        ) {
+                            anyhow::bail!(reason);
+                        }
                         crate::fill_targets::save(&next.fill).map_err(anyhow::Error::msg)?;
                         if fill.fill_source != next.fill.fill_source {
                             *state.latest_fill_mass_kg.lock().unwrap() = None;
                             gse.observe_mass(None);
+                            // A change of the fill source ends the fill mass
+                            // limit's ignore switch (said once the sync is done).
+                            if gse.mass_lock.end_ignore() {
+                                ignore_ended = true;
+                            }
                         }
                         *fill = next.fill.clone();
                         publish_fill = true;
@@ -322,6 +336,11 @@ fn step(
         drop(gse);
         if publish_fill {
             state.broadcast_fill_targets_snapshot();
+        }
+        if ignore_ended {
+            state.add_notification(
+                "Fill mass limit in force again (the fill source changed); the ignore switch is off.",
+            );
         }
         runtime.coordinator.applied(&pending)?;
         runtime.dirty = true;

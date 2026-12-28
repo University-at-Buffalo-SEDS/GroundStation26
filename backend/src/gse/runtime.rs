@@ -129,6 +129,8 @@ pub struct Runtime {
     pub(super) effects_queued: bool,
     pub(super) overpressure: overpressure::Protection,
     pub(super) auto_vent: auto_vent::Monitor,
+    /// The fixed 8.9 kg fill mass limit and its ignore switch.
+    pub(crate) mass_lock: mass_lock::MassLock,
 }
 impl Default for Runtime {
     fn default() -> Self {
@@ -174,6 +176,7 @@ impl Default for Runtime {
             effects_queued: false,
             overpressure: Default::default(),
             auto_vent: Default::default(),
+            mass_lock: Default::default(),
         }
     }
 }
@@ -621,6 +624,14 @@ pub fn initialize(state: &AppState) {
     turbocharge::restore_pending_inventory(state);
     restore_operational(state);
     load_config(state);
+    // A tank locked at the fill mass limit stays locked through a restart.
+    #[cfg(not(test))]
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .mass_lock
+        .restore(mass_lock::lock_path());
 }
 /// Qualification restore and the automatic-abort latch, outside HITL only.
 /// Runs at boot and again after an in-process switch (mode_switch.rs).

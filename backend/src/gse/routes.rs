@@ -35,6 +35,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             axum::routing::post(override_cold_flow),
         )
         .route("/api/gse/abort/clear", axum::routing::post(clear_abort))
+        .route(
+            "/api/gse/fill-mass-limit/ignore",
+            axum::routing::post(mass_lock::ignore_route),
+        )
         .route("/api/safety/about", get(crate::safety_catalog::about_route))
         .route(
             "/api/gse/overpressure/acknowledge",
@@ -359,6 +363,7 @@ pub(crate) fn status_value(state: &Arc<AppState>) -> Option<serde_json::Value> {
         .is_some();
     overpressure::decorate_status(&state.gse.lock().unwrap(), vb_connected, &mut response);
     auto_vent::decorate_status(&state.gse.lock().unwrap(), &mut response);
+    response["fill_mass_limit"] = mass_lock::status(&state.gse.lock().unwrap());
     response["valve_reports"] = serde_json::to_value(crate::valve_report_health::status(&state))
         .expect("valve report health serializable");
     response["sequence_progress"] = progress::envelope(&state);

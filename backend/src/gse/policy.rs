@@ -49,6 +49,11 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     if let Some(reason) = crate::sequence_access::refusal(state, cmd) {
         return Some(reason.into());
     }
+    if let Some(reason) = mass_lock::refusal_now(state, cmd)
+        .or_else(|| fill_source::start_refusal(state.fill_targets_snapshot().fill_source, cmd))
+    {
+        return Some(reason.into());
+    }
     if command_allowed(state, cmd) != Some(false) {
         return None;
     }
@@ -113,6 +118,7 @@ pub(super) fn sequence_button_enabled(engine: &Engine, action: Action, input: In
 pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
     let is_prelaunch = prelaunch(state);
     let fill_waits = fill_resume_awaits_retirement(state);
+    let automatic_zero_on = fill_zero::automatic_zero_on(state);
     let rt = state.gse.lock().unwrap();
     let input = rt.input(is_prelaunch, interlock(state, policy));
     policy.controls.retain(|c| c.cmd != "Turbocharge");
@@ -262,6 +268,22 @@ pub fn decorate_policy(state: &AppState, policy: &mut ActionPolicyMsg) {
         control.confirm = overpressure::supply_open_needs_confirmation(state, &cmd)
             .then(overpressure::supply_open_confirmation);
     }
+    // The fill mass limit, the fill source and the zero warning, in this
+    // order: a refused Start fill asks no question.
+    mass_lock::decorate_policy(state, &rt, policy);
+    if let Some(reason) = fill_source::start_refusal(
+        state.fill_targets_snapshot().fill_source,
+        &TelemetryCommand::StartFill,
+    ) {
+        for control in &mut policy.controls {
+            if control.cmd == "StartFill" {
+                control.enabled = false;
+                control.disabled_reason = Some(reason.into());
+                control.blink = BlinkMode::None;
+            }
+        }
+    }
+    fill_zero::decorate_policy(state, &rt, automatic_zero_on, policy);
     drop(rt);
     fill_dump::decorate_policy(state, policy);
 }
@@ -273,6 +295,14 @@ pub(super) fn apply(state: &Arc<AppState>, effects: Effects) {
                 // Decided before a tank overpressure took the valves: nothing
                 // re-opens a supply or the main valve, or re-closes the relief.
                 if open != matches!(index, 1 | 2) && state.gse.overpressure.owns_valves() {
+                    continue;
+                }
+                // The fill mass limit: no sequence opens Nitrous while it locks.
+                if index == 4 && open && state.gse.lock().unwrap().mass_lock.refuses_open() {
+                    state.add_notification(format!(
+                        "Nitrous open not sent: {}",
+                        mass_lock::LOCKED_REASON
+                    ));
                     continue;
                 }
                 let kind = crate::telemetry_schema::data_type(if index < 3 {

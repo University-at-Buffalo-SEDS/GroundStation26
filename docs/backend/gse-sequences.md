@@ -102,6 +102,81 @@ Disabled means use the saved calibration/tare without automatic capture.
 `GET /api/auto_zero` reads and `POST /api/auto_zero` saves `{"enabled":true}`.
 The existing `/api/fill_targets` payload now includes `fill_source`.
 
+### The 1000 kg cell is never the fill source of a fill
+
+Rylan, msg194 and msg205 (question 3), 2026-12-09/10. In a vertical stand the
+1000 kg cell reads about zero while the tank fills, so neither the target nor the
+8.9 kg limit would act on it.
+
+- Start fill is refused while `kg1000_absolute` is the fill source ("Start fill is
+  refused while the 1000 kg cell is the fill source ..."), from every path; the
+  `StartFill` control is disabled with that reason.
+- The fill source cannot be switched **to** the 1000 kg cell while the tank may hold
+  nitrous: Nitrous reported or commanded open, a nitrous fill session kept, the fill
+  mass limit locked, or the tank pressure above 30 psi (`TRUST_ZERO_PSI`) or not
+  known. `POST /api/fill_targets` answers 409 with the reason, the paired-settings
+  sync refuses the change, and `GET /api/fill_targets` lists the choice disabled
+  with the reason (`fill_source_choices`). Back to the 50 kg cell is always allowed.
+- The 8.9 kg limit always reads the 50 kg cell itself, whatever the selection.
+
+### Zero warning before a fill
+
+Rylan, msg182, 2026-12-09: "the auto zero should not be done, only warn but allow
+me to proceed past it". While the automatic zero before a fill above is switched
+**off**, Start fill of a new fill (no nitrous fill session kept) looks at the
+50 kg cell's last 3 s. When it reads more than 0.2 kg from zero (either way) or
+moved by more than 0.5 kg, the `StartFill` control carries the question (action
+policy `confirm`, id `fill_zero_continue`, title "Zero not confirmed", the reading
+rounded to 0.1 kg and what it means for the mass in the tank, button "Continue with
+this zero"). The plain press is refused with the question (409 over HTTP, a warning
+on the WebSocket, ignored on the physical panel); the confirmed press always
+continues. Nothing is zeroed or corrected, and no target, stop, abort or Launch
+decision uses it. A resumed fill is never asked, a missing reading is the
+fresh-mass refusal's case, and with the automatic zero on the station zeroes the
+cell itself (or refuses the fill) and asks nothing. An RRLS forwards Start fill
+without the answer; its app shows the primary's question before sending.
+
+### Fill mass limit (8.9 kg)
+
+Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
+(a hand-opened Nitrous is closed), 2026-12-09 to 2026-12-24. Code: `gse/mass_lock.rs`.
+
+- The limit reads the **50 kg cell's own** calibrated DAQ reading, whatever the fill
+  source. At 8.9 kg or more the tank is **locked**: every Nitrous open is refused,
+  from the app, the WebSocket, the physical panel, the RRLS and the sequences, with
+  the reason "Tank is at 8.9 kg or more: Nitrous is locked until the mass drops".
+  Refused: the `Nitrous` toggle when it would open, Start fill, the valve self-test
+  and the fill and dump test; a sequence's own Nitrous open is not sent either.
+  Never affected: Nitrous close, Nitrogen (supercharge at 8 to 8.9 kg and above),
+  Dump, Vent, Cancel fill, ABORT and the overpressure protection.
+- A running fill (fill setup or filling) that reaches the limit pauses with every
+  valve closed ("Fill stopped at the fill mass limit of 8.9 kg: ..."), whatever its
+  target and also with the automatic target cutoff switched off. It is not a
+  completed fill.
+- A Nitrous seen open (reported or commanded) while locked is closed by the station
+  (`AutomaticNitrousClose`, the automatic supply close path) with a persistent
+  notification. One close per lock; another only if Nitrous still reads open 5 s
+  later and SEDSnet holds no actuator command any more (it delivered or gave up). A
+  closed report re-arms it. Nothing is sent after a Launch (automatic actions
+  inhibited).
+- The lock releases by itself when every reading stays below 8.7 kg for 3 s, with
+  no gap between readings longer than 1 s. A missing, railed, uncalibrated or
+  frozen reading (the same exact value for 3 s and 10 readings) changes nothing:
+  locked stays locked; unlocked stays unlocked, and the status says the limit
+  cannot be watched. Today a hand fill without a live 50 kg reading is not stopped
+  by this limit.
+- A locked tank stays locked through a station restart (`fill_mass_lock.json` beside
+  the station mode's qualification record; an unreadable file locks).
+- **Ignore fill mass limit** (`POST /api/gse/fill-mass-limit/ignore`), for load cells
+  that act up: a separate control with a confirmation that shows the present reading;
+  the same permission as opening Nitrous; recorded (log, persistent notification)
+  with the operator, time and reading. It removes only this lock, stop and close; it
+  opens no valve, and every other protection stays. While on, the status carries
+  `ignored_notice` "Fill mass limit ignored" for the app to show in red. It ends with
+  Cancel fill, ABORT, the end of the fill (settled mass verified), a change of the
+  fill source, a station restart (never saved), or when switched off.
+- State and texts: `fill_mass_limit` in `/api/gse/status` (docs/frontend/api.md).
+
 | Action | Pilot | Vent | Dump | Nitrogen | Nitrous |
 | --- | --- | --- | --- | --- | --- |
 | Start fill (configuration first) | Closed | Open | Closed | Closed | Opens only after acknowledgements and zero PT |

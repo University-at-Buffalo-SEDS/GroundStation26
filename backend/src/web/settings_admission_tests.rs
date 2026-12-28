@@ -40,6 +40,8 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, which: usize) -> (St
                 .into_response()
         }
         FILL_SOURCE => {
+            // An empty tank: the 1000 kg cell may then be chosen.
+            state.gse.lock().unwrap().observe_pressure(Some(0.0));
             let mut value = state.fill_targets.lock().unwrap().clone();
             value.fill_source = match value.fill_source {
                 fill_targets::FillSource::Kg50 => fill_targets::FillSource::Kg1000Absolute,

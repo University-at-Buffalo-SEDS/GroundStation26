@@ -2,6 +2,9 @@ use crate::rocket_commands::{ActuatorBoardCommands, ValveBoardCommands};
 pub(crate) mod auto_vent;
 pub(crate) mod cold_flow;
 pub(crate) mod fill_dump;
+pub(crate) mod fill_source;
+pub(crate) mod fill_zero;
+pub(crate) mod mass_lock;
 pub(crate) mod mode_switch;
 pub(crate) mod overpressure;
 #[cfg(test)]
@@ -244,6 +247,9 @@ mod fill_resume_tests;
 mod launch_mass_window_tests;
 
 #[cfg(test)]
+#[path = "gse/fill_safety_tests.rs"]
+mod fill_safety_tests;
+#[cfg(test)]
 #[path = "gse/pause_resume_tests.rs"]
 mod pause_resume_tests;
 
@@ -280,6 +286,13 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
     if pause_while_protection_degraded(state, interlock) {
         return;
     }
+    {
+        let is_prelaunch = prelaunch(state);
+        let input = state.gse.lock().unwrap().input(is_prelaunch, interlock);
+        if mass_lock::tick(state, input) {
+            return;
+        }
+    }
     if turbocharge::tick(state, interlock) {
         return;
     }
@@ -292,6 +305,7 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
     }
     let is_prelaunch = prelaunch(state);
     let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
+    let mut fill_ended = false;
     let effects = {
         let mut rt = state.gse.lock().unwrap();
         let input = rt.input(is_prelaunch, interlock);
@@ -372,6 +386,7 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
                         crate::sequence_progress_service::now_ms(),
                     );
                 }
+                fill_ended = true;
                 let mut effects = update.effects;
                 effects.notification = Some("Fill complete: settled mass is within tolerance and all valves are confirmed closed".into());
                 effects
@@ -474,6 +489,9 @@ fn tick_inner(state: &Arc<AppState>, interlock: bool) {
         }
     };
     apply(state, effects);
+    if fill_ended {
+        mass_lock::end_ignore(state, "the fill ended");
+    }
 }
 
 /// Tank overpressure protection degraded: a running nitrous fill, N2
@@ -543,6 +561,13 @@ pub(super) fn pause_for_failure(rt: &mut Runtime, input: Inputs, reason: &str) -
 
 // Safety catalog (About safety): launch-turbocharge, supply-interlock. Keep backend/src/safety_catalog_rules.rs in step.
 pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
+    // The fixed fill mass limit locks every Nitrous open, from every path;
+    // a fill never starts with the 1000 kg cell as its source.
+    if mass_lock::refusal_now(state, cmd).is_some()
+        || fill_source::start_refusal(state.fill_targets_snapshot().fill_source, cmd).is_some()
+    {
+        return Some(false);
+    }
     if let Some(allowed) = overpressure::command_allowed(&state.gse.lock().unwrap(), cmd) {
         return Some(allowed);
     }
@@ -743,6 +768,24 @@ fn handle_command_inner(
     }
     // An OTA update of the VB or AB: checked under the dispatch gate, which
     // also sets the update state, so a start is admitted or refused whole.
+    // The fill mass limit and the fill source, also for a start that did not
+    // come through the command policy (a fill after an automatic zero).
+    if let Some(reason) = mass_lock::refusal_now(state, cmd)
+        .or_else(|| fill_source::start_refusal(state.fill_targets_snapshot().fill_source, cmd))
+    {
+        state.add_temporary_notification(format!(
+            "{} refused: {reason}",
+            crate::sequences::command_name(cmd)
+        ));
+        return true;
+    }
+    // Cancel fill and ABORT end the fill mass limit's ignore switch. This only
+    // changes that switch: nothing is sent here.
+    match cmd {
+        TelemetryCommand::Abort => mass_lock::end_ignore(state, "ABORT"),
+        TelemetryCommand::CancelFill => mass_lock::end_ignore(state, "Cancel fill"),
+        _ => {}
+    }
     if let Some(reason) = crate::firmware_update::sequence_start_refusal(state, cmd) {
         state.add_temporary_notification(format!(
             "{} refused: {reason}",

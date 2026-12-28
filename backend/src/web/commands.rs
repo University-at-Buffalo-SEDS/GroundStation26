@@ -534,6 +534,13 @@ pub(super) async fn dispatch_command_inner(
         emit_notification_warning(&state, &message);
         return (StatusCode::CONFLICT, message);
     }
+    // The zero warning before a fill: Start fill continues once the operator
+    // answered it (Rylan, msg182: warn, and always allow to proceed).
+    if let Some(reason) = crate::gse::fill_zero::start_refusal(&state, &cmd, confirmed.as_deref()) {
+        let message = format!("{cmd_name} not sent: {reason}");
+        emit_notification_warning(&state, &message);
+        return (StatusCode::CONFLICT, message);
+    }
     // Phase-step gates read shared state with try_lock; a lock that is merely
     // busy at this instant must not refuse a valid step. Re-check briefly.
     let mut allowed = command_allowed_waiting_out_core(&state, &cmd).await;

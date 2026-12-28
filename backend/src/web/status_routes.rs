@@ -240,7 +240,11 @@ pub(super) async fn get_fill_targets(
     if let Err(response) = authorize_headers(&state, &headers, Permission::ViewData).await {
         return response;
     }
-    Json(state.fill_targets_snapshot()).into_response()
+    let targets = state.fill_targets_snapshot();
+    let mut body = serde_json::to_value(&targets).unwrap_or_default();
+    // Each fill source with whether it can be chosen now, and why not.
+    body["fill_source_choices"] = crate::gse::fill_source::choices(&state, targets.fill_source);
+    Json(body).into_response()
 }
 /// Persists the local fill targets used by the Ground Station fill sequence.
 pub(super) async fn set_fill_targets(
