@@ -250,6 +250,7 @@ fn archive_report(
         kg50_term_ns: 0.0,
         startup_fill_impulse_ns: 0.0,
         impulse_lower_bound: false,
+        incomplete: None,
         over_range_gap_s: 0.0,
         archive_id: Some(record.id.clone()),
         tank_curve: Vec::new(),

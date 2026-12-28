@@ -6,6 +6,8 @@ use super::*;
 pub(super) struct Runtime {
     /// Live provisional reports by capture serial.
     live: BTreeMap<u64, BurnReport>,
+    /// Live captures whose burn gave no report, by serial.
+    live_missing: BTreeMap<u64, missing::Missing>,
     /// Capture serials already looked at live.
     seen: HashSet<u64>,
     /// Capture serials saved: a live report computed after the save is dropped.
@@ -74,6 +76,7 @@ pub(crate) fn capture_saved(capture: &crate::recording_store::Capture, folder: &
     {
         let mut rt = RUNTIME.lock().unwrap();
         rt.live.remove(&capture.serial);
+        rt.live_missing.remove(&capture.serial);
         rt.saved.insert(capture.serial);
     }
     request_recompute(folder);
@@ -133,9 +136,16 @@ pub(crate) fn tick(state: &Arc<AppState>, root: &Path) {
     for folder in folders {
         let state = state.clone();
         tokio::spawn(async move {
+            let before = missing::read(&folder);
             match recompute_folder(&state, &folder).await {
                 Ok(Some(report)) => announce(&state, &report),
-                Ok(None) => {}
+                Ok(None) => {
+                    if let Some(missing) =
+                        missing::read(&folder).filter(|m| before.as_ref() != Some(m))
+                    {
+                        announce_missing(&state, &missing);
+                    }
+                }
                 Err(error) => log::warn!("burn report for {}: {error}", folder.display()),
             }
             RUNTIME.lock().unwrap().running.remove(&folder);
@@ -148,16 +158,32 @@ fn announce(state: &AppState, report: &BurnReport) {
         Status::Provisional => "provisional",
         Status::Final => "final",
     };
+    let bound = |yes: bool| if yes { "at least " } else { "" };
+    let cut = report.incomplete.is_some();
     let message = format!(
-        "Burn report ({label}{}): {:.2} ± {:.2} kN·s, burn {:.2} s, peak {:.2} kN — {}",
+        "{}Burn report ({label}{}): {}{:.2} ± {:.2} kN·s, burn {}{:.2} s, peak {}{:.2} kN — {}",
+        if cut {
+            "Not the whole burn was recorded. "
+        } else {
+            ""
+        },
         if report.simulated { ", simulated" } else { "" },
+        bound(report.impulse_lower_bound),
         report.total_impulse_ns / 1000.0,
         report.impulse_sigma_ns / 1000.0,
+        bound(cut),
         report.burn_time_s,
+        bound(report.impulse_lower_bound),
         report.peak_thrust_n / 1000.0,
         report.capture_label
     );
     log::info!("{message}");
+    state.add_temporary_notification(message);
+}
+
+fn announce_missing(state: &AppState, missing: &missing::Missing) {
+    let message = format!("{} — {}", missing.text, missing.capture_label);
+    log::warn!("{message}");
     state.add_temporary_notification(message);
 }
 
@@ -178,6 +204,7 @@ pub(super) fn live_tick(state: &Arc<AppState>, now: i64, compute: Compute) {
             continue;
         }
         let mut inputs = Inputs::default();
+        inputs.set_station_ratings();
         {
             let cache = state.recent_telemetry_cache.lock().unwrap();
             for row in cache
@@ -205,7 +232,7 @@ pub(super) fn live_tick(state: &Arc<AppState>, now: i64, compute: Compute) {
         let state = state.clone();
         let serial = capture.serial;
         let label = capture.label.clone();
-        tokio::task::spawn_blocking(move || match compute(&inputs, meta) {
+        tokio::task::spawn_blocking(move || match compute(&inputs, meta.clone()) {
             Ok(report) => {
                 let mut rt = RUNTIME.lock().unwrap();
                 if rt.saved.contains(&serial) {
@@ -214,6 +241,16 @@ pub(super) fn live_tick(state: &Arc<AppState>, now: i64, compute: Compute) {
                 rt.live.insert(serial, report.clone());
                 drop(rt);
                 announce(&state, &report);
+            }
+            Err(error) if missing::is_missed(&error, &meta.mode) => {
+                let missing = missing::Missing::new(&meta, error);
+                let mut rt = RUNTIME.lock().unwrap();
+                if rt.saved.contains(&serial) {
+                    return; // the saved capture's calculation replaces it
+                }
+                rt.live_missing.insert(serial, missing.clone());
+                drop(rt);
+                announce_missing(&state, &missing);
             }
             Err(error) => log::info!("no live burn report for {label}: {error}"),
         });
@@ -308,6 +345,7 @@ pub(crate) async fn recompute_folder_in(
     let manifest = crate::recording_store::read_manifest(folder)
         .ok_or_else(|| anyhow::anyhow!("no manifest"))?;
     let mut inputs = Inputs::default();
+    inputs.set_station_ratings();
     let db = folder.join(CAPTURE_FILE);
     if db.exists() {
         read_capture_telemetry(&db, &mut inputs).await?;
@@ -333,15 +371,23 @@ pub(crate) async fn recompute_folder_in(
         &folder_name,
         crate::telemetry_task::get_current_timestamp_ms() as i64,
     );
+    let mode = meta.mode.clone();
     // Off the async workers: the prediction may run FlightForge for up to its timeout.
     let computed = tokio::task::spawn_blocking(move || compute(&inputs, meta)).await?;
     let mut report = match computed {
         Ok(report) => report,
         Err(error) => {
+            // A burn without a report is named with the reason (analysis
+            // only: the recording's data are not touched).
+            missing::keep(
+                folder,
+                Some(error.as_str()).filter(|e| missing::is_missed(e, &mode)),
+            );
             log::info!("no burn report for {}: {error}", folder.display());
             return Ok(None);
         }
     };
+    missing::keep(folder, None);
     let previous = read_report(folder);
     if previous.as_ref().is_some_and(|p| p.status == Status::Final)
         && report.status == Status::Provisional
@@ -417,6 +463,22 @@ pub(crate) fn list(root: &Path) -> Vec<BurnReport> {
     out.extend(flight_folders(root).iter().filter_map(|f| read_report(f)));
     out.sort_by_key(|r| std::cmp::Reverse(r.created_ms));
     out
+}
+
+/// The burns without a report, the live ones first, then the newest capture.
+pub(super) fn list_missing(root: &Path) -> Vec<missing::Missing> {
+    let live: Vec<missing::Missing> = RUNTIME
+        .lock()
+        .unwrap()
+        .live_missing
+        .values()
+        .cloned()
+        .collect();
+    let mut folders = flight_folders(root);
+    folders.sort();
+    live.into_iter()
+        .chain(folders.iter().rev().filter_map(|f| missing::read(f)))
+        .collect()
 }
 
 pub(crate) fn find(root: &Path, id: &str) -> Option<BurnReport> {

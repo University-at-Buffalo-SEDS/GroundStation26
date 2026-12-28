@@ -728,14 +728,54 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
   covers a stretch when its neighbouring samples are within four times its own
   median spacing (at least 10 ms, at most 250 ms); the other source fills the rest,
   so a 1 kHz SD file's dropped writes are filled from the 50 Hz radio rows.
-- KG1000 samples at a rail (outside −50..600 kg), within 60 ms of one, or more than
-  max(40 kg, 35 %) from their 7-sample median are dropped. If the first trusted sample
+- KG1000 readings count up to the rated load of their cell: station parameter
+  `kg1000_rated_kg` for the DAQ's cell (SD file and telemetry), `htfp_kg1000_rated_kg`
+  for the HTFP's (SD file and live stream), both 1000 kg by default (Settings > Ground
+  Station, load cells; docs/backend/station-parameters.md). Before, every reading from
+  600 kg up was dropped. A reading above the rating is not trusted and is dropped like
+  a rail (below). When the load rose through the rating (the reading before the
+  stretch is at least 85 % of it), the flag `kg1000_above_rating` says how many, the
+  highest and the first time; inside the burn it is `bad` and the total impulse and
+  peak thrust are lower bounds (`impulse_lower_bound`, so the fire stays out of the
+  motor fit). A stretch that jumps above the rating from far below is a supply-dip
+  clamp and counts with the rails. A recompute uses the parameters as they are then.
+  Readings at the ends of the converter's range arrive as over-range markers (above)
+  and are reported as gaps. The ignition search uses the readings up to the rating.
+  KG1000 samples at a rail (more than 50 kg below zero, since the thrust cell is only
+  pressed, or above the rating), within 60 ms of one, or more than max(40 kg, 35 %)
+  from their 7-sample median are dropped (flag `kg1000_clamp`). If the first trusted sample
   comes after 0.15 s, the start is bridged with a ramp (0.10-0.30 s) to that level and
   flagged. The KG50 floor is the mode of the readings below both the pre- and
   post-burn levels when it is held within ±1 kg for 0.5 s; the rocket counts as lifted
   only if KG1000 also took load (a flat floor without KG1000 load is flagged
   `kg1000_no_load`, a lower bound). KG50 samples more than 5 kg outside
   [floor, pre-burn] are dropped as supply-dip spikes.
+- **A recording that ends in the burn.** No cell has a value after its last reading.
+  When the 1000 kg cell still carries more than 20 kg at its last reading (the median
+  of its last 0.25 s against its zero before the fire) and that reading comes before
+  T+7 s, where its zero after the burn is taken, or, without KG1000 readings, the
+  thrust is still above 5 % of its peak at the last KG50 reading, the report says so
+  first: flag `burn_not_fully_recorded` (`bad`) and `incomplete`, the sentence for the
+  top of the report. The curve stops at the last reading without going to zero, the
+  KG1000 zero is its level before the fire, and the KG50 level after the burn is not
+  measured: all of the fill reading is taken as burned, so the thrust is never put too
+  high. `fill_after_kg`, propellant consumed, Isp, O/F and the tank pressure after the
+  burn are left out, the phases lose the burnout and the vapour figures, and the
+  prediction comparison holds no total impulse, burn time or peak thrust. Total
+  impulse, burn time and peak thrust are lower bounds (`impulse_lower_bound`; the
+  notification says "at least"), so the fire stays out of the motor fit. After the
+  KG50's last reading the thrust is the KG1000's load alone. Recordings that reach past
+  T+12 s are analysed as before.
+- **A burn without a report.** When a test fire's main valve opened but there is no
+  usable load-cell data around it, or the calculation fails for another reason after a
+  burn was found, the burn is not left out silently: `GET /api/burn_reports` lists it
+  under `missing` (`id`, `capture_id`, `capture_label`, `simulated`, `reason`, and
+  `text`, "No burn report: {reason}. The recording and its raw data are kept.", which
+  clients show as it is), and a notification says the same. A valve that opened
+  without a burn (no unloading, no thrust) and a flight (no load cells) lack no report.
+  The reason is kept in the capture manifest's `details.no_burn_report` and cleared
+  when a later calculation (a DAQ or HTFP SD file, a recompute) gives a report.
+  Analysis only: the recording and its raw channels are not touched.
 - σ = √((0.10·I_KG1000,measured)² + (0.6·I_startup bridge)² + (0.25·I_KG50 term)²).
 - On the committed 11-16 window the Rust extraction gives 9.11 kN·s (Python 9.19).
 - The DAQ launch-file fetch is scheduled after every Launch, HITL and ground-test
@@ -910,7 +950,7 @@ PT whenever it is healthy, so it has the same holes.
 | `/api/model_learning/...` | see docs/model-learning.md | learned model versions (candidate, review, accept, roll back) and the flight records they learn from; a plan's `learned_model` names the version it flew |
 | `GET /api/apogee_planner/sim_environment` | view | weather snapshot for the sim |
 | `POST /api/apogee_planner/sim_environment/apply` | admin | write the plan's weather into the firmware sim's `conditions` |
-| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final); a report carries `tank_psi_max`, `environment`, `phases` (section 8.1), `tank_pressure_source` and `tank_secondary_curve` (section 8, 3a), `chamber_pressure_source` and `chamber_secondary_curve` (3b) |
+| `GET /api/burn_reports`, `GET /api/burn_reports/{id}` | view | burn reports (provisional/final): the list is `{reports, missing}` (`missing`: the burns without a report, section 8); a report carries `incomplete` when the recording ends in the burn (section 8), and `tank_psi_max`, `environment`, `phases` (section 8.1), `tank_pressure_source` and `tank_secondary_curve` (section 8, 3a), `chamber_pressure_source` and `chamber_secondary_curve` (3b) |
 | `POST /api/board_sd/uploads?filename=` (and `GET`, `/{upload_id}`, `/{upload_id}/attach`) | upload board data | any board's SD file, matched to its fire with no recording id; docs/integration/external-board-sd-format.md |
 | `GET /api/fire_archive` | view | archived fires, each with `ignition_ms`, `review` (`status`, `reason`, `reviewed_by`, `reviewed_ms`, `exclude_from_fit`, `notes`), `in_fit`, `burn_detected`, `simulated`, `phases`, `tank_psi_max`, `chamber_peak_psi` and the served `environment` |
 | `POST /api/fire_archive/{id}/review` | admin | `{status, reason}`: accept or reject a fire (audited, no command) |

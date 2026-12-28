@@ -585,6 +585,32 @@
         ]
       ],
       "section": "loadcells"
+    },
+    {
+      "affects": "Which readings of the DAQ's 1000 kg cell every burn report keeps as thrust.",
+      "confirm": "required",
+      "editable": true,
+      "id": "parameter:kg1000_rated_kg",
+      "label": "DAQ 1000 kg cell rated load",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
+    },
+    {
+      "affects": "Which readings of the HTFP's 1000 kg cell every burn report keeps as thrust.",
+      "confirm": "required",
+      "editable": true,
+      "id": "parameter:htfp_kg1000_rated_kg",
+      "label": "HTFP 1000 kg cell rated load",
+      "requires": [
+        [
+          "calibration_edit"
+        ]
+      ],
+      "section": "loadcells"
     }
   ],
   "version": 2

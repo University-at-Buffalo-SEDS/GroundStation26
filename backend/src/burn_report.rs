@@ -61,9 +61,11 @@ pub(crate) mod channels;
 mod channels_tests;
 #[cfg(test)]
 mod htfp_only_tests;
+mod ignition;
 #[cfg(test)]
 mod kg1000_range_tests;
 pub(crate) mod merge;
+mod missing;
 pub(crate) mod phases;
 #[cfg(test)]
 pub(crate) mod phases_tests;
@@ -77,15 +79,18 @@ pub(crate) mod thrust;
 
 use capture_inputs::read_capture_telemetry;
 pub(crate) use capture_inputs::{daq_rows, external_kg50_note, external_rows};
+pub(crate) use ignition::ignition_reference;
+use ignition::{ignition, overloads};
 pub(crate) use routes::routes;
 #[cfg(test)]
 use store::RUNTIME;
+use store::meta_for;
+#[cfg(test)]
+pub(crate) use store::recompute_folder_in;
 pub(crate) use store::{
     capture_saved, curve_csv, find, forget_folder, hold_folders, list, read_report,
     recompute_running, report_capture_is_real, request_recompute, tick,
 };
-#[cfg(test)]
-pub(crate) use store::{meta_for, recompute_folder_in};
 
 use merge::{Channel, Sample, Source};
 use thrust::Flag;
@@ -100,6 +105,8 @@ const LIVE_AFTER_START_MS: i64 = 40_000;
 const PRE_MS: i64 = 10_000;
 /// Telemetry after it (the post-burn KG50 level needs ~12-20 s).
 const POST_MS: i64 = 30_000;
+/// The flag of a report whose recording lacks a part of the burn.
+pub(crate) const INCOMPLETE: &str = "burn_not_fully_recorded";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -218,6 +225,13 @@ pub struct BurnReport {
     /// bound (above +full scale) or unknown there.
     #[serde(default)]
     pub impulse_lower_bound: bool,
+    /// Why the report lacks a part of the burn (the data ended during it),
+    /// for the top of the report: then `total_impulse_ns`, `burn_time_s` and
+    /// `peak_thrust_n` are lower bounds, the curve stops at the last reading,
+    /// nothing after the burn is given, and the burn never serves the motor
+    /// fit (`impulse_lower_bound`). Absent: the whole burn was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
     /// Total over-range time of the thrust load cells inside the analysed
     /// window that was not bridged, s.
     #[serde(default)]
@@ -565,6 +579,12 @@ pub(crate) struct Inputs {
     /// Why the HTFP SD file's KG50 counts as absent (`kg50_absent=1`, or no
     /// `kg50_v` rows), for the `kg50_absent` flag.
     pub kg50_absent_note: Option<String>,
+    /// The load the DAQ's 1000 kg cell is rated for (kg), and the HTFP's
+    /// (station parameters `kg1000_rated_kg`, `htfp_kg1000_rated_kg`). A
+    /// reading above its cell's rating is left out and named; None: not
+    /// known, no reading is left out for its height.
+    pub kg1000_rated_kg: Option<f64>,
+    pub htfp_kg1000_rated_kg: Option<f64>,
 }
 
 impl Inputs {
@@ -573,6 +593,30 @@ impl Inputs {
             .get(&channel)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+    /// The ratings of both 1000 kg cells as the station's parameters say now.
+    pub(crate) fn set_station_ratings(&mut self) {
+        use crate::station_parameters as sp;
+        let rated = |id| Some(sp::value(id)).filter(|v| v.is_finite() && *v > 0.0);
+        self.kg1000_rated_kg = rated(sp::KG1000_RATED_KG);
+        self.htfp_kg1000_rated_kg = rated(sp::HTFP_KG1000_RATED_KG);
+    }
+    /// The rated load of the 1000 kg cell a reading came from.
+    pub(crate) fn kg1000_rating(&self, source: Source) -> Option<f64> {
+        match source {
+            Source::HtfpSd | Source::HtfpLive => self.htfp_kg1000_rated_kg,
+            _ => self.kg1000_rated_kg,
+        }
+    }
+    /// The KG1000 readings: finite and not above their cell's rating.
+    fn kg1000_readings(&self) -> Vec<Sample> {
+        self.series(Channel::Kg1000)
+            .iter()
+            .filter(|s| {
+                s.value.is_finite() && self.kg1000_rating(s.source).is_none_or(|r| s.value <= r)
+            })
+            .copied()
+            .collect()
     }
     /// Adds one station telemetry row (any type; others are ignored).
     /// `values` may carry ±Inf over-range markers (TelemetryRow::marked_values).
@@ -752,143 +796,7 @@ fn median(mut xs: Vec<f64>) -> Option<f64> {
     Some(xs[xs.len() / 2])
 }
 
-/// [`ignition`] for other reviews of the same inputs (the load-cell
-/// oscillation review, `flight_review/oscillation.rs`).
-pub(crate) fn ignition_reference(inputs: &Inputs) -> Option<(i64, &'static str)> {
-    ignition(inputs)
-}
-
-/// The ignition reference: the first main-valve open with load-cell data
-/// around it, else the first clear unloading of KG50 / load on KG1000
-/// (minus the nominal ignition delay).
-fn ignition(inputs: &Inputs) -> Option<(i64, &'static str)> {
-    let k50 = inputs.series(Channel::Kg50);
-    let k1k = inputs.series(Channel::Kg1000);
-    let mut valves = inputs.valve_open_ms.clone();
-    valves.sort();
-    let near: Vec<i64> = valves
-        .into_iter()
-        .filter(|t| k50.iter().chain(k1k).any(|s| (s.t_ms - t).abs() < 5_000))
-        .collect();
-    // A capture can hold earlier main-valve openings with no burn (the valve self-test of the GSE procedure): the
-    // ignition is the opening the load cells answer within 3 s (KG50 unloading or load on KG1000); without a clear
-    // answer, the first opening as before.
-    if let Some(&t) = near
-        .iter()
-        .find(|&&t| load_answers(k50, k1k, t))
-        .or(near.first())
-    {
-        return Some((t, "main_valve_open"));
-    }
-    // Over-range markers carry no level for the unloading detection. Dense
-    // series (the HTFP streams at 1 kHz) are looked at in 20 ms means.
-    let sorted = detection_series(k50);
-    for (i, &(t_s, value)) in sorted.iter().enumerate() {
-        let before: Vec<f64> = sorted[..i]
-            .iter()
-            .rev()
-            .take_while(|p| t_s - p.0 <= 3_000)
-            .map(|p| p.1)
-            .collect();
-        if before.len() < 10 {
-            continue;
-        }
-        let base = median(before).unwrap_or(value);
-        let next: Vec<f64> = sorted[i..].iter().take(5).map(|p| p.1).collect();
-        if next.len() == 5 && median(next).is_some_and(|m| m < base - 3.0) {
-            let k1k_first = k1k
-                .iter()
-                .filter(|p| p.value.is_finite() && p.value > 20.0 && p.value < 600.0)
-                .map(|p| p.t_ms)
-                .min();
-            let t = k1k_first.map_or(t_s, |k| k.min(t_s));
-            return Some((t - 150, "load_cell_detected"));
-        }
-    }
-    // No KG50 at all (an HTFP without a calibrated 50 kg cell): the first
-    // clear load on KG1000, 20 kg over its level of the 3 s before.
-    if sorted.is_empty() {
-        let k = detection_series(k1k);
-        for (i, &(t, _)) in k.iter().enumerate() {
-            let before: Vec<f64> = k[..i]
-                .iter()
-                .rev()
-                .take_while(|p| t - p.0 <= 3_000)
-                .map(|p| p.1)
-                .collect();
-            if before.len() < 10 {
-                continue;
-            }
-            let Some(base) = median(before) else { continue };
-            let next: Vec<f64> = k[i..].iter().take(5).map(|p| p.1).collect();
-            if next.len() == 5 && median(next).is_some_and(|m| m > base + 20.0 && m < base + 600.0)
-            {
-                return Some((t - 150, "load_cell_detected"));
-            }
-        }
-    }
-    None
-}
-
-/// A load-cell series for the burn detection: finite samples in time order,
-/// in 20 ms means (at the first sample's time) when denser than that.
-fn detection_series(series: &[Sample]) -> Vec<(i64, f64)> {
-    let mut v: Vec<(i64, f64)> = series
-        .iter()
-        .filter(|s| s.value.is_finite())
-        .map(|s| (s.t_ms, s.value))
-        .collect();
-    v.sort_by_key(|p| p.0);
-    let span = v.last().map_or(0, |l| l.0) - v.first().map_or(0, |f| f.0);
-    if (v.len() as i64) <= span / 20 + 1 {
-        return v;
-    }
-    let mut out: Vec<(i64, f64)> = Vec::new();
-    let mut bin: Option<(i64, i64, f64, u32)> = None;
-    for (t, x) in v {
-        match &mut bin {
-            Some((index, _, sum, n)) if *index == t.div_euclid(20) => {
-                *sum += x;
-                *n += 1;
-            }
-            _ => {
-                if let Some((_, at, sum, n)) = bin.take() {
-                    out.push((at, sum / f64::from(n)));
-                }
-                bin = Some((t.div_euclid(20), t, x, 1));
-            }
-        }
-    }
-    if let Some((_, at, sum, n)) = bin {
-        out.push((at, sum / f64::from(n)));
-    }
-    out
-}
-
-/// The load cells answer a main-valve opening at `t`: within 3 s the KG50 falls 3 kg below its median of the second
-/// before, or the KG1000 reads more than 20 kg.
-fn load_answers(k50: &[Sample], k1k: &[Sample], t: i64) -> bool {
-    let before = median(
-        k50.iter()
-            .filter(|s| s.t_ms > t - 1_000 && s.t_ms <= t)
-            .map(|s| s.value)
-            .collect(),
-    );
-    let after: Vec<&Sample> = k50
-        .iter()
-        .filter(|s| s.t_ms > t && s.t_ms <= t + 3_000)
-        .collect();
-    let unloads = before.is_some_and(|b| {
-        after
-            .windows(5)
-            .any(|w| median(w.iter().map(|s| s.value).collect()).is_some_and(|m| m < b - 3.0))
-    });
-    unloads
-        || k1k
-            .iter()
-            .any(|s| s.t_ms > t && s.t_ms <= t + 3_000 && s.value > 20.0 && s.value < 1_200.0)
-}
-
+#[derive(Clone)]
 pub(crate) struct Meta {
     pub id: String,
     pub capture_id: Option<String>,
@@ -916,8 +824,15 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         };
         &resolved
     };
-    let (t0, ignition_source) =
-        ignition(inputs).ok_or("no burn found (no valve open and no load-cell unloading)")?;
+    let (t0, ignition_source) = ignition(inputs).ok_or_else(|| {
+        // Only the cells tell a fire from a valve test.
+        let blind = inputs.series(Channel::Kg50).is_empty() && inputs.kg1000_readings().is_empty();
+        if blind && !inputs.valve_open_ms.is_empty() {
+            missing::NO_LOAD_CELLS
+        } else {
+            missing::NO_BURN
+        }
+    })?;
     // Over-range samples (±Inf markers) never enter the curve: a short
     // stretch is bridged by its neighbours, a longer one is a reported gap.
     let rel = |channel: Channel| -> Vec<(f64, f64)> {
@@ -940,13 +855,47 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         series.sort_by_key(|s| s.t_ms);
         over_range_gaps(&series)
     };
-    let kg1000 = rel(Channel::Kg1000);
+    // KG1000 readings above their cell's rated load are not trusted: they go
+    // to the curve as rails (+∞), left out like a clamp.
+    let kg1000: Vec<(f64, f64, Option<f64>)> = {
+        let mut v: Vec<(f64, f64, Option<f64>)> = inputs
+            .series(Channel::Kg1000)
+            .iter()
+            .filter(|s| s.t_ms >= t0 - PRE_MS && s.t_ms <= t0 + POST_MS && s.value.is_finite())
+            .map(|s| {
+                let rated = inputs.kg1000_rating(s.source).filter(|r| s.value > *r);
+                ((s.t_ms - t0) as f64 / 1000.0, s.value, rated)
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    };
+    let above_rating = overloads(&kg1000);
+    let kg1000: Vec<(f64, f64)> = kg1000
+        .iter()
+        .map(|&(t, v, above)| (t, if above.is_some() { f64::INFINITY } else { v }))
+        .collect();
     let kg50 = rel(Channel::Kg50);
     if kg50.is_empty() && kg1000.is_empty() {
-        return Err("no load-cell data around the burn".into());
+        return Err(missing::NO_LOAD_CELLS.into());
     }
-    let thrust = thrust::extract(&kg1000, &kg50, &thrust::Config::default())?;
-    let mut flags = thrust.flags.clone();
+    let cfg = thrust::Config {
+        kg1000_valid: (thrust::Config::default().kg1000_valid.0, f64::INFINITY),
+        ..thrust::Config::default()
+    };
+    let thrust = thrust::extract(&kg1000, &kg50, &cfg)?;
+    let incomplete = (!thrust.incomplete.is_empty()).then(|| {
+        format!(
+            "Not the whole burn was recorded: {}. Total impulse, burn time and peak thrust are at least the values shown.",
+            thrust.incomplete.join("; ")
+        )
+    });
+    // First: it decides how everything below is read.
+    let mut flags: Vec<Flag> = incomplete
+        .iter()
+        .map(|why| Flag::new(INCOMPLETE, "bad", why.clone()))
+        .chain(thrust.flags.clone())
+        .collect();
     let kg50_absent = thrust.kg50_absent;
     if kg50_absent {
         let why = inputs.kg50_absent_note.clone().unwrap_or_else(|| {
@@ -962,7 +911,23 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
             format!("{why}: the thrust is g·KG1000 alone (no KG50 unloading term); the fill reading, propellant consumed, Isp, O/F and the model prediction are unavailable"),
         ));
     }
-    let mut impulse_lower_bound = false;
+    let mut impulse_lower_bound = incomplete.is_some();
+    if let Some(&(first, _, rated)) = above_rating.first() {
+        let highest = above_rating.iter().map(|p| p.1).fold(f64::MIN, f64::max);
+        let in_burn = above_rating
+            .iter()
+            .any(|p| p.0 >= 0.0 && p.0 <= thrust.burn_end_s);
+        impulse_lower_bound |= in_burn;
+        flags.push(Flag::new(
+            "kg1000_above_rating",
+            if in_burn { "bad" } else { "warn" },
+            format!(
+                "The load on the 1000 kg cell rose above its rated {rated:.0} kg: {} reading(s) above it were left out (highest {highest:.0} kg, first at T{first:+.2} s) because above its rating the cell's reading is not trusted (Settings > Ground Station, load cells){}",
+                above_rating.len(),
+                if in_burn { "; the total impulse and the peak thrust are lower bounds" } else { "" }
+            ),
+        ));
+    }
     let mut over_range_gap_ms = 0i64;
     for (channel, name) in [(Channel::Kg1000, "KG1000"), (Channel::Kg50, "KG50")] {
         let gaps = gaps(channel);
@@ -1157,7 +1122,10 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
     };
     let curve: Vec<[f64; 2]> = thrust.curve.iter().map(|(t, f)| [*t, *f]).collect();
     let thrust_trusted = !thrust.flags.iter().any(|f| f.code == "kg1000_no_load");
-    let phases = detect_phases(&curve, &tank_curve, &chamber_curve, thrust_trusted);
+    let mut phases = detect_phases(&curve, &tank_curve, &chamber_curve, thrust_trusted);
+    if incomplete.is_some() {
+        phases = without_end(phases);
+    }
     let tank_psi_max = {
         let mut bins: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
         for (t, v) in tank
@@ -1173,7 +1141,8 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
     };
     // Without KG50 there is no fill reading: nothing derived from it.
     let fill_kg = (!kg50_absent).then_some((thrust.kg50_pre_kg * 1000.0).round() / 1000.0);
-    let fill_after_kg = (!kg50_absent).then_some((thrust.kg50_post_kg * 1000.0).round() / 1000.0);
+    let fill_after_kg = (!kg50_absent && !thrust.kg50_post_unmeasured)
+        .then_some((thrust.kg50_post_kg * 1000.0).round() / 1000.0);
     // The stand's ambient is not measured here: a standard 99 kPa site (the spec's test_ambient_pa).
     let prediction = match tank_at {
         _ if kg50_absent => Err("No fill reading (no 50 kg cell) for a prediction.".to_owned()),
@@ -1185,12 +1154,16 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         Err(why) => (None, Some(why)),
     };
     let consumed = thrust.kg50_pre_kg - thrust.kg50_post_kg;
-    let consumed =
-        (!kg50_absent && consumed > 0.05).then_some((consumed * 1000.0).round() / 1000.0);
-    let isp = consumed.map(|m| (thrust.total_impulse_ns / (m * thrust::G) * 10.0).round() / 10.0);
+    let consumed = (fill_after_kg.is_some() && consumed > 0.05)
+        .then_some((consumed * 1000.0).round() / 1000.0);
+    let isp = consumed
+        .filter(|_| incomplete.is_none())
+        .map(|m| (thrust.total_impulse_ns / (m * thrust::G) * 10.0).round() / 10.0);
     let tank_end = median(
         tank.iter()
-            .filter(|(t, _)| *t >= thrust.burn_end_s && *t <= thrust.burn_end_s + 1.0)
+            .filter(|(t, _)| {
+                incomplete.is_none() && *t >= thrust.burn_end_s && *t <= thrust.burn_end_s + 1.0
+            })
             .map(|p| p.1)
             .collect(),
     );
@@ -1354,6 +1327,7 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         predicted_unavailable,
         motor_setup: None,
         impulse_lower_bound,
+        incomplete,
         over_range_gap_s: over_range_gap_ms as f64 / 1000.0,
         tank_psi_max,
         phases: Some(phases),
@@ -1397,6 +1371,8 @@ impl BurnReport {
     /// The measured-thrust label and the prediction against the measured
     /// burn (a report saved before they existed gets them when read).
     pub(crate) fn with_comparison(mut self) -> Self {
+        // A lower bound is no measurement to hold a prediction against.
+        let whole = |v: f64| self.incomplete.is_none().then_some(v);
         use crate::motor_prediction::measured::comparison_row;
         self.measured_thrust_source = crate::motor_prediction::SOURCE_LOAD_CELL.into();
         self.measured_thrust_label = if self.kg50_absent {
@@ -1415,14 +1391,14 @@ impl BurnReport {
                 "Total impulse",
                 "N·s",
                 Some(p.impulse_ns),
-                Some(self.total_impulse_ns),
+                whole(self.total_impulse_ns),
             ),
             comparison_row(
                 "burn_time_s",
                 "Burn time",
                 "s",
                 Some(p.burn_time_s),
-                Some(self.burn_time_s),
+                whole(self.burn_time_s),
             ),
             comparison_row(
                 "liquid_burn_s",
@@ -1450,11 +1426,25 @@ impl BurnReport {
                 "Peak thrust",
                 "N",
                 Some(p.peak_thrust_n),
-                Some(self.peak_thrust_n),
+                whole(self.peak_thrust_n),
             ),
         ];
         self
     }
+}
+
+/// The phases of a burn whose end was not recorded: nothing about its end.
+pub(crate) fn without_end(mut p: phases::BurnPhases) -> phases::BurnPhases {
+    p.burnout_s = None;
+    p.total_burn_s = None;
+    p.vapor_burn_s = None;
+    p.vapor_impulse_ns = None;
+    p.liquid_impulse_fraction = None;
+    p.vapor_avg_thrust_n = None;
+    p.markers.retain(|m| m.kind != "burnout");
+    p.notes
+        .push("the recording does not hold the whole burn: no burnout".into());
+    p
 }
 
 /// (N2O, fuel, O/F) from the fill reading at ignition and the propellant

@@ -585,3 +585,92 @@ fn kg50_rows_contradict_kg50_absent() {
     let error = crate::board_upload::validate_external(&path, "HTFP").unwrap_err();
     assert!(error.contains("kg50_absent=1"), "{error}");
 }
+
+/// A test fire whose main valve opened with no load-cell data: no report, so
+/// the list names the burn with the reason, and the recording's rows stay as
+/// they were. Once the cells' data is there (here the HTFP's live rows), the
+/// report takes the entry's place.
+#[tokio::test]
+async fn a_burn_without_a_report_is_named_with_the_reason() {
+    let root = temp_root("no-report");
+    let name = "2027-01-15_12-30-00_launch";
+    let (folder, _) = htfp_capture(&root, name, None, true).await;
+    let db_path = folder.join(CAPTURE_FILE);
+    let count = async || {
+        let (db, _) = crate::telemetry_db::open_telemetry_db(&db_path)
+            .await
+            .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telemetry")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        db.close().await;
+        n
+    };
+    let rows = count().await;
+    let run = async || {
+        recompute_folder_in(&root, &folder, Some(700.0))
+            .await
+            .unwrap()
+    };
+    assert!(run().await.is_none());
+    let missing = store::list_missing(&root);
+    let mine: Vec<_> = missing.iter().filter(|m| m.id.ends_with(name)).collect();
+    assert_eq!(mine.len(), 1, "{missing:?}");
+    assert_eq!(
+        mine[0].text,
+        "No burn report: the main valve opened, but there is no usable load-cell data around it. The recording and its raw data are kept."
+    );
+    assert!(
+        mine[0]
+            .capture_id
+            .as_deref()
+            .is_some_and(|id| id.contains(name))
+    );
+    assert!(list(&root).iter().all(|r| !r.id.ends_with(name)));
+    assert_eq!(count().await, rows);
+
+    let (db, _) = crate::telemetry_db::open_telemetry_db(&db_path)
+        .await
+        .unwrap();
+    for (t, f, r, pc) in htfp_samples(true) {
+        sqlx::query("INSERT INTO telemetry(timestamp_ms,source_timestamp_ms,data_type,sender_id,values_json,payload_json) VALUES(?,?,?,?,?,'[]')")
+            .bind(ms(t))
+            .bind(ms(t))
+            .bind(crate::htfp_live::DATA_TYPE)
+            .bind(crate::htfp_live::SOURCE)
+            .bind(format!("[{f},{},{f},null,{pc}]", r.unwrap()))
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    db.close().await;
+    assert_impulse(&run().await.expect("a report"));
+    assert!(
+        store::list_missing(&root)
+            .iter()
+            .all(|m| !m.id.ends_with(name))
+    );
+}
+
+/// A valve that opened without a burn, and a flight, which has no load
+/// cells, lack no report; any other failed calculation of a burn does.
+#[test]
+fn only_a_burn_can_lack_its_report() {
+    let missed = |inputs: &Inputs, mode: &str| {
+        missing::is_missed(
+            &compute(inputs, super::kg1000_range_tests::meta()).unwrap_err(),
+            mode,
+        )
+    };
+    let mut inputs = Inputs::default();
+    assert!(!missed(&inputs, "test_fire"));
+    inputs.valve_open_ms = vec![T0];
+    assert!(!missed(&inputs, "normal"));
+    assert!(missed(&inputs, "test_fire"));
+    assert!(!missing::is_missed(thrust::NO_THRUST, "test_fire"));
+    assert!(missing::is_missed(
+        "no KG50 samples before ignition",
+        "test_fire"
+    ));
+}

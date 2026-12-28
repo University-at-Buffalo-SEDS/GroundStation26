@@ -116,6 +116,8 @@ pub const N2O_REGULATOR_SET_PSI: &str = "n2o_regulator_set_psi";
 pub const N2_BOTTLE_PSI: &str = "n2_bottle_psi";
 pub const FC_HEADING_REFERENCE_DEG: &str = "fc_heading_reference_deg";
 pub const RECALIBRATE_OFFSET_KG: &str = "recalibrate_offset_kg";
+pub const KG1000_RATED_KG: &str = "kg1000_rated_kg";
+pub const HTFP_KG1000_RATED_KG: &str = "htfp_kg1000_rated_kg";
 pub const FILL_DUMP_EMPTY_MASS_KG: &str = "fill_dump_empty_mass_kg";
 pub const FILL_DUMP_EMPTY_PRESSURE_PSI: &str = "fill_dump_empty_pressure_psi";
 pub const FILL_DUMP_EMPTY_HOLD_S: &str = "fill_dump_empty_hold_s";
@@ -125,6 +127,8 @@ pub const STREAM_VOICE_LEVEL_DBFS: &str = "stream_voice_level_dbfs";
 const STREAM_AUDIO_GROUP: &str = "Stream audio";
 const SUPPLY_GROUP: &str = "Fill system supply";
 const FILL_DUMP_GROUP: &str = "Fill and dump test";
+const THRUST_CELL_GROUP: &str = "Thrust cell rating";
+const RATED_HELP: &str = "The load this 1000 kg (thrust) cell is rated for, from its data sheet. The burn report keeps every reading of the cell up to this load as thrust. Above it the cell's reading is not trusted: such readings are left out like a clamp, and when the load rose through the rating the report says how many, how high and that the impulse and peak are lower bounds. Readings at the ends of the converter's range are left out whatever this says.\n\nOnly the burn report and the motor review read it, also when a recording is calculated again. No reading, fill, vent, dump, abort or Launch decision uses it.";
 const FILL_DUMP_HELP: &str = "The full fill and dump test counts the tank as empty when the fill mass (against the fill's own tare) and the tank pressure stay at or below these values, with fresh readings, for the hold time. Stale or missing readings never count.\n\nOnly the test's result and the end of its recording use it: no valve is opened or closed by it, and Dump and Vent stay open when the test ends.";
 
 /// Every parameter, in display order.
@@ -304,6 +308,38 @@ pub const DEFINITIONS: &[Definition] = &[
         edit: EditPermission::CalibrationEdit,
         confirm: crate::settings_access::Confirm::Required,
         affects: "When every user's Calibration page suggests recalibrating a load cell.",
+    },
+    Definition {
+        id: KG1000_RATED_KG,
+        label: "DAQ 1000 kg cell rated load",
+        section: "loadcells",
+        group: THRUST_CELL_GROUP,
+        unit: "kg",
+        kind: Kind::Number,
+        min: 100.0,
+        max: 5000.0,
+        step: 10.0,
+        default: crate::burn_report::thrust::KG1000_RATED_DEFAULT_KG,
+        help: RATED_HELP,
+        edit: EditPermission::CalibrationEdit,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "Which readings of the DAQ's 1000 kg cell every burn report keeps as thrust.",
+    },
+    Definition {
+        id: HTFP_KG1000_RATED_KG,
+        label: "HTFP 1000 kg cell rated load",
+        section: "loadcells",
+        group: THRUST_CELL_GROUP,
+        unit: "kg",
+        kind: Kind::Number,
+        min: 100.0,
+        max: 5000.0,
+        step: 10.0,
+        default: crate::burn_report::thrust::KG1000_RATED_DEFAULT_KG,
+        help: RATED_HELP,
+        edit: EditPermission::CalibrationEdit,
+        confirm: crate::settings_access::Confirm::Required,
+        affects: "Which readings of the HTFP's 1000 kg cell every burn report keeps as thrust.",
     },
 ];
 

@@ -82,6 +82,7 @@ pub(crate) fn fed_from_htfp(r: &super::data::Row) -> bool {
 /// `DAQ_SD`). Rows fed from the HTFP into the DAQ chamber channel are left out.
 pub(crate) fn inputs(data: &Data, extra_daq: Vec<(Channel, Sample)>) -> Inputs {
     let mut inputs = Inputs::default();
+    inputs.set_station_ratings();
     let mut daq = extra_daq;
     for r in data.rows.iter().filter(|r| !fed_from_htfp(r)) {
         if r.sender == crate::recording_replay::sources::sd_sender("DAQ") {
@@ -115,6 +116,7 @@ pub(crate) fn inputs(data: &Data, extra_daq: Vec<(Channel, Sample)>) -> Inputs {
 /// (the custom FFT runs' "network" source).
 pub(crate) fn network_inputs(data: &Data) -> Inputs {
     let mut inputs = Inputs::default();
+    inputs.set_station_ratings();
     let sd = crate::recording_replay::sources::sd_sender("DAQ");
     for r in data
         .rows

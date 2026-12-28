@@ -119,3 +119,117 @@ fn a_recording_that_ends_in_the_burn_gives_at_least_values() {
     assert_eq!(report.fill_after_kg, None);
     assert_eq!(report.isp_s, None);
 }
+
+/// Readings above the cell's rated load are left out and named: with the
+/// rating set to 650 kg, the 700 kg readings of the same burn go, the report
+/// says how many and how high, and the impulse and peak are lower bounds. The
+/// HTFP's cell has its own rating.
+#[test]
+fn readings_above_the_rated_load_are_left_out_with_the_reason() {
+    let (k1k, k50, truth) = burn(&STAND, profile(7_300.0));
+    let mut inputs = inputs_of(&k1k, &k50);
+    inputs.kg1000_rated_kg = Some(1_000.0);
+    let kept = compute(&inputs, meta()).unwrap();
+    assert!((kept.total_impulse_ns - truth).abs() / truth < 0.02);
+    assert!(
+        kept.quality_flags
+            .iter()
+            .all(|f| f.code != "kg1000_above_rating")
+    );
+
+    inputs.kg1000_rated_kg = Some(650.0);
+    let cut = compute(&inputs, meta()).unwrap();
+    let flag = cut
+        .quality_flags
+        .iter()
+        .find(|f| f.code == "kg1000_above_rating")
+        .expect("named");
+    assert_eq!(flag.severity, "bad");
+    assert!(flag.message.contains("rated 650 kg"), "{}", flag.message);
+    assert!(flag.message.contains("lower bounds"), "{}", flag.message);
+    assert!(cut.impulse_lower_bound);
+    assert!(cut.flags.contains(&"kg1000_above_rating".to_string()));
+    assert!(cut.total_impulse_ns < kept.total_impulse_ns);
+
+    // The HTFP's rating applies to the HTFP's readings only.
+    assert_eq!(inputs.kg1000_rating(Source::DaqSd), Some(650.0));
+    assert_eq!(inputs.kg1000_rating(Source::GsTelemetry), Some(650.0));
+    inputs.htfp_kg1000_rated_kg = Some(900.0);
+    assert_eq!(inputs.kg1000_rating(Source::HtfpSd), Some(900.0));
+    assert_eq!(inputs.kg1000_rating(Source::HtfpLive), Some(900.0));
+}
+
+/// The station's parameters give both ratings; a changed parameter is used.
+#[test]
+fn the_ratings_are_the_station_parameters() {
+    use crate::station_parameters as sp;
+    sp::reset_for_test();
+    let mut inputs = Inputs::default();
+    assert_eq!(inputs.kg1000_rated_kg, None);
+    inputs.set_station_ratings();
+    assert_eq!(inputs.kg1000_rated_kg, Some(1_000.0));
+    assert_eq!(inputs.htfp_kg1000_rated_kg, Some(1_000.0));
+    sp::set_for_test(sp::KG1000_RATED_KG, 1_500.0);
+    inputs.set_station_ratings();
+    assert_eq!(inputs.kg1000_rated_kg, Some(1_500.0));
+    assert_eq!(inputs.htfp_kg1000_rated_kg, Some(1_000.0));
+    sp::reset_for_test();
+}
+
+/// Converter-end markers are still no reading: a 0.3 s stretch of +Inf in the
+/// burn is a gap, not thrust, whatever the rating.
+#[test]
+fn saturated_readings_are_still_gaps() {
+    let (k1k, k50, _) = burn(&STAND, profile(7_300.0));
+    let marked: Vec<(f64, f64)> = k1k
+        .iter()
+        .map(|&(t, v)| {
+            (
+                t,
+                if (1.0..1.3).contains(&t) {
+                    f64::INFINITY
+                } else {
+                    v
+                },
+            )
+        })
+        .collect();
+    let report = compute(&inputs_of(&marked, &k50), meta()).unwrap();
+    assert!(report.impulse_lower_bound);
+    assert!(
+        report
+            .quality_flags
+            .iter()
+            .any(|f| f.code == "kg1000_over_range")
+    );
+    assert!(report.total_impulse_ns.is_finite());
+}
+
+/// The cut-off report says so first, names what is missing, and gives
+/// nothing that needs the end of the burn.
+#[test]
+fn a_cut_off_report_says_so_first() {
+    let (k1k, k50, _) = burn(&STAND, profile(7_300.0));
+    let cut = |v: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        v.iter().copied().filter(|p| p.0 <= 2.0).collect()
+    };
+    let report = compute(&inputs_of(&cut(&k1k), &cut(&k50)), meta()).unwrap();
+    let why = report.incomplete.as_deref().expect("incomplete");
+    assert!(why.starts_with("Not the whole burn was recorded"), "{why}");
+    assert!(why.contains("1000 kg cell's last reading"), "{why}");
+    assert_eq!(report.quality_flags[0].code, INCOMPLETE);
+    assert_eq!(report.quality_flags[0].severity, "bad");
+    let phases = report.phases.as_ref().unwrap();
+    assert_eq!(phases.burnout_s, None);
+    assert!(phases.markers.iter().all(|m| m.kind != "burnout"));
+    assert_eq!(report.propellant_consumed_kg, None);
+    assert_eq!(report.tank_psi_end, None);
+    // The curve stops at the last reading, without going to zero.
+    let last = report.curve.last().unwrap();
+    assert!(last[1] > 5_000.0, "{last:?}");
+    // The whole recording of the same burn is complete.
+    let whole = compute(&inputs_of(&k1k, &k50), meta()).unwrap();
+    assert!(whole.incomplete.is_none());
+    assert!(whole.quality_flags.iter().all(|f| f.code != INCOMPLETE));
+    assert!(whole.fill_after_kg.is_some());
+}

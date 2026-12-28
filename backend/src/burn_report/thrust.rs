@@ -19,6 +19,24 @@
 //! calibrated 50 kg cell, `kg50_absent`): the KG50 terms are zero and
 //! `thrust(t) = g * F(t)` with the same KG1000 baseline as above;
 //! [`Thrust::kg50_absent`] says so and the KG50 levels are 0 (not readings).
+//!
+//! **KG1000 height**: a reading counts up to the cell's rated load. Above it
+//! the reading is not trusted and is handled like a rail (left out, its
+//! neighbours too, the curve bridged). [`Config::default`] uses the
+//! station's default rating, [`KG1000_RATED_DEFAULT_KG`]; GroundStation26's
+//! report passes the configured ratings (`burn_report::Inputs::kg1000_rating`,
+//! the station parameters `kg1000_rated_kg` and `htfp_kg1000_rated_kg`) by
+//! marking a reading above its cell's rating +∞ and taking away the upper
+//! end. Readings at the ends of the converter's range arrive as over-range
+//! markers and never get here.
+//!
+//! **Data that ends during the burn**: no cell has a value after its last
+//! reading. When the 1000 kg cell still carries load at its last reading
+//! (or, without one, the thrust is still above 5 % of its peak there), the
+//! curve stops at that reading without going to zero, the KG1000 zero comes
+//! from before the fire, the KG50 level after the burn is not measured, and
+//! [`Thrust::incomplete`] says what is missing: the impulse, the burn time
+//! and the peak are then "at least".
 use serde::{Deserialize, Serialize};
 
 pub(crate) const G: f64 = 9.80665;
@@ -41,11 +59,20 @@ impl Flag {
     }
 }
 
+/// The 1000 kg cell's rated load when nothing else is known (kg): the
+/// station parameters' default.
+pub(crate) const KG1000_RATED_DEFAULT_KG: f64 = 1000.0;
+
+/// A valve that opened without a burn.
+pub(crate) const NO_THRUST: &str = "no thrust in the window";
+
 #[derive(Clone, Debug)]
 pub(crate) struct Config {
     /// Grid step of the binned, smoothed curve (s).
     pub dt: f64,
     /// KG1000 readings outside this range are rails/clamps/open lead (kg).
+    /// The thrust cell is only pressed: far below its rest it is no reading;
+    /// above its rated load it is not trusted (see the module notes).
     pub kg1000_valid: (f64, f64),
     /// Valid samples this close to a railed one are not trusted (s).
     pub rail_neighbour_s: f64,
@@ -66,7 +93,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             dt: 0.05,
-            kg1000_valid: (-50.0, 600.0),
+            kg1000_valid: (-50.0, KG1000_RATED_DEFAULT_KG),
             rail_neighbour_s: 0.06,
             ignition_delay_s: 0.10,
             startup_ramp_s: 0.20,
@@ -108,7 +135,22 @@ pub struct Thrust {
     pub lift_off_s: Option<f64>,
     pub drop_back_s: Option<f64>,
     pub flags: Vec<Flag>,
+    /// What the recording lacks of the burn, one sentence each; empty when it
+    /// holds all of it. Impulse, burn time and peak are lower bounds then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<String>,
+    /// The KG50 level after the burn was not recorded: `kg50_post_kg` is no
+    /// reading and nothing derived from it holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kg50_post_unmeasured: bool,
 }
+
+/// A load still on a cell at its last reading (kg over its zero), and the
+/// share of the peak thrust that still counts as burning at the end.
+const LOAD_ON_KG: f64 = 20.0;
+const BURNING_SHARE: f64 = 0.05;
+/// The level at a cell's last reading: the median of this last stretch (s).
+const LAST_LEVEL_S: f64 = 0.25;
 
 fn median(mut xs: Vec<f64>) -> Option<f64> {
     if xs.is_empty() {
@@ -307,11 +349,35 @@ pub(crate) fn extract(
     cfg: &Config,
 ) -> Result<Thrust, String> {
     let dt = cfg.dt;
-    let n = (cfg.end_s / dt).round() as usize;
+    let mut flags = Vec::new();
+    let mut incomplete = Vec::new();
+
+    // ---- KG1000 readings, and where the data ends
+    let k1k_window: Vec<(f64, f64)> = kg1000
+        .iter()
+        .copied()
+        .filter(|(t, _)| *t >= -1.0 && *t <= cfg.end_s)
+        .collect();
+    let (good, railed, suspect) = kg1000_good(&k1k_window, cfg);
+    let zero_before = median(in_window(&good, (-1.0, cfg.pre_window.1)));
+    // The last reading of the cell that carries the thrust: KG1000 when it
+    // has readings in the burn, else KG50.
+    let k1k_last = k1k_window.last().map(|p| p.0).filter(|t| *t >= 0.0);
+    let kg50_last = kg50.last().map(|p| p.0);
+    let data_end = k1k_last.or(kg50_last).unwrap_or(cfg.end_s);
+    let end_s = cfg.end_s.min(data_end).max(0.0);
+    // The 1000 kg cell still carries load at its last reading, before the
+    // window of its zero after the burn: (time s, load kg).
+    let kg1000_cut = k1k_last.and_then(|last| {
+        let load =
+            median(in_window(&good, (last - LAST_LEVEL_S, last)))? - zero_before.unwrap_or(0.0);
+        (last < cfg.kg1000_baseline_window.0 && load > LOAD_ON_KG).then_some((last, load))
+    });
+    // No grid point lies after the last reading.
+    let n = (end_s / dt + 1e-6).floor() as usize;
     let grid: Vec<f64> = (0..=n)
         .map(|i| (i as f64 * dt * 1000.0).round() / 1000.0)
         .collect();
-    let mut flags = Vec::new();
 
     // ---- KG50 (none at all: the KG1000 term alone, the KG50 terms zero)
     let kg50_absent = kg50.is_empty();
@@ -320,8 +386,14 @@ pub(crate) fn extract(
     } else {
         median(in_window(kg50, cfg.pre_window)).ok_or("no KG50 samples before ignition")?
     };
+    // The level after the burn is not recorded when the data ends in it: all
+    // of the fill reading is taken as burned, so the thrust is never put too
+    // high.
+    let kg50_post_unmeasured = !kg50_absent && kg1000_cut.is_some();
     let post = if kg50_absent {
         0.0
+    } else if kg50_post_unmeasured {
+        pre.min(0.0)
     } else {
         median(in_window(kg50, cfg.post_window))
             .or_else(|| {
@@ -333,11 +405,12 @@ pub(crate) fn extract(
     let k50_window: Vec<(f64, f64)> = kg50
         .iter()
         .copied()
-        .filter(|(t, _)| *t >= -1.0 && *t <= cfg.end_s)
+        .filter(|(t, _)| *t >= -1.0 && *t <= end_s)
         .collect();
     // The floor KG50 settles on: a flat zero-load plateau when the rocket
     // lifts (the most common low level), else the robust minimum.
-    let (floor, flat_s) = kg50_floor(&rolling_median(&k50_window, 9), pre, post);
+    let floor_post = if kg50_post_unmeasured { pre } else { post };
+    let (floor, flat_s) = kg50_floor(&rolling_median(&k50_window, 9), pre, floor_post);
     // Samples outside the physical range are supply-dip/ground spikes.
     let k50_clean: Vec<(f64, f64)> = k50_window
         .iter()
@@ -346,25 +419,28 @@ pub(crate) fn extract(
         .collect();
     let k50_med = rolling_median(&k50_clean, 5);
     let plateau = floor.min(pre);
-    let k50_bins = bins(&k50_med, dt, (-1.0, cfg.end_s));
+    let k50_bins = bins(&k50_med, dt, (-1.0, end_s));
     let r: Vec<f64> = grid
         .iter()
-        .map(|t| interp(&k50_bins, *t).clamp(plateau, pre))
+        .map(|t| match kg50_last {
+            // After its last reading the KG50 says nothing: no unloading.
+            Some(last) if *t > last => pre,
+            _ => interp(&k50_bins, *t).clamp(plateau, pre),
+        })
         .collect();
 
-    // ---- KG1000
-    let k1k_window: Vec<(f64, f64)> = kg1000
-        .iter()
-        .copied()
-        .filter(|(t, _)| *t >= -1.0 && *t <= cfg.end_s)
-        .collect();
-    let (good, railed, suspect) = kg1000_good(&k1k_window, cfg);
-    let baseline = median(in_window(&good, cfg.kg1000_baseline_window))
-        .or_else(|| {
-            let last = good.last()?.0;
-            median(in_window(&good, (last - 2.0, last)))
-        })
-        .unwrap_or(0.0);
+    // ---- KG1000: its zero after the burn, else (data that ends in the
+    // burn) the one before the fire.
+    let baseline = if kg1000_cut.is_some() {
+        zero_before.unwrap_or(0.0)
+    } else {
+        median(in_window(&good, cfg.kg1000_baseline_window))
+            .or_else(|| {
+                let last = good.last()?.0;
+                median(in_window(&good, (last - 2.0, last)))
+            })
+            .unwrap_or(0.0)
+    };
     let good: Vec<(f64, f64)> = good.into_iter().map(|(t, v)| (t, v - baseline)).collect();
     let smoothed_raw = rolling_median(&good, 5);
     let t_first = smoothed_raw.iter().find(|(t, _)| *t >= 0.0).map(|p| p.0);
@@ -372,7 +448,7 @@ pub(crate) fn extract(
     let mut fill_until = None;
     if let Some(t_first) = t_first {
         let from = t_first.max(0.0);
-        let meas = bins(&smoothed_raw, dt, (from, cfg.end_s));
+        let meas = bins(&smoothed_raw, dt, (from, end_s));
         let start = grid
             .iter()
             .position(|t| *t >= from - 1e-9)
@@ -431,7 +507,12 @@ pub(crate) fn extract(
     let mut thrust = vec![0.0; grid.len()];
     for _ in 0..4 {
         for i in 0..grid.len() {
-            thrust[i] = (G * (f[i] + s * (pre - r[i]) - total_burned * frac[i])).max(0.0);
+            // Without the unloading there is no burned mass to correct for.
+            let burned = match kg50_last {
+                Some(last) if grid[i] > last => 0.0,
+                _ => total_burned * frac[i],
+            };
+            thrust[i] = (G * (f[i] + s * (pre - r[i]) - burned)).max(0.0);
         }
         let mut cum = vec![0.0; grid.len()];
         for i in 1..grid.len() {
@@ -439,7 +520,7 @@ pub(crate) fn extract(
         }
         let total = cum[cum.len() - 1];
         if total <= 0.0 {
-            return Err("no thrust in the window".into());
+            return Err(NO_THRUST.into());
         }
         frac = cum.iter().map(|c| c / total).collect();
     }
@@ -456,8 +537,35 @@ pub(crate) fn extract(
             .filter(|(t, _)| **t > 0.0)
             .map(|(t, v)| (*t, *v)),
     );
-    let end_t = ((grid[last] + dt) * 1000.0).round() / 1000.0;
-    curve.push((end_t, 0.0));
+    // ---- does the recording hold the whole burn?
+    if let Some((t, kg)) = kg1000_cut {
+        incomplete.push(format!(
+            "the 1000 kg cell's last reading is at T+{t:.2} s with {kg:.0} kg still on it"
+        ));
+    } else if data_end < cfg.end_s
+        && last + 1 == thrust.len()
+        && thrust[last] >= BURNING_SHARE * peak
+    {
+        incomplete.push(format!(
+            "the last reading is at T+{:.2} s with {:.0} N of thrust left",
+            grid[last], thrust[last]
+        ));
+    }
+    let cut = !incomplete.is_empty();
+    if cut && kg50_post_unmeasured {
+        incomplete.push(
+            "the 50 kg cell's level after the burn is not recorded: all of the fill reading is taken as burned".into(),
+        );
+    }
+    // A cut-off curve stops at the last reading without going to zero.
+    let end_t = if cut {
+        grid[last]
+    } else {
+        ((grid[last] + dt) * 1000.0).round() / 1000.0
+    };
+    if !cut {
+        curve.push((end_t, 0.0));
+    }
 
     let total = trapz(&curve);
     let (t_peak, peak) = curve
@@ -611,5 +719,7 @@ pub(crate) fn extract(
         lift_off_s,
         drop_back_s,
         flags,
+        incomplete,
+        kg50_post_unmeasured,
     })
 }

@@ -8,13 +8,14 @@ async fn get_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
         return response;
     }
     let root = crate::recording_export::directory(&state);
-    let reports = tokio::task::spawn_blocking(move || list(&root))
-        .await
-        .unwrap_or_default();
+    let (reports, missing) =
+        tokio::task::spawn_blocking(move || (list(&root), store::list_missing(&root)))
+            .await
+            .unwrap_or_default();
     let summaries: Vec<_> = reports.iter().map(BurnReport::summary).collect();
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "reports": summaries })),
+        Json(json!({ "reports": summaries, "missing": missing })),
     )
         .into_response()
 }

@@ -690,6 +690,9 @@ pub(crate) async fn build(
             let items = list
                 .as_array()
                 .cloned()
+                // The burn report list also holds `missing`, which comes
+                // first in key order.
+                .or_else(|| list.get("reports")?.as_array().cloned())
                 .or_else(|| {
                     list.as_object()
                         .and_then(|o| o.values().find_map(|v| v.as_array().cloned()))
