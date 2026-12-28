@@ -72,7 +72,9 @@ stream's audio to about the same loudness. It is on by default.
 - **How.** Per 20 ms frame:
   - *Voice or noise.* A frame is voice when its RMS is at least -50 dBFS and
     6 dB over the speaker's noise floor. The floor follows the quietest
-    frames at once and otherwise rises 3 dB/s, so steady room, fan or wind
+    frames at once, never below -56 dBFS (so digital silence from a mute,
+    Opus DTX or a closed radio squelch does not leave it low), and
+    otherwise rises 3 dB/s, so steady room, fan or wind
     noise on an open microphone stops counting as voice within seconds,
     while speech, with its pauses between syllables, keeps the floor low.
   - *Level.* Voice frames move the speaker's level, in dB: the first ten
@@ -83,9 +85,11 @@ stream's audio to about the same loudness. It is on by default.
     gain is held through pauses for 250 ms after the last voice frame;
     after that it is never above 1 until the speaker talks again, so
     pauses, silence and noise-only microphones are not pumped up (noise
-    gets at most the 18 dB cap for the few seconds before the floor learns
-    it). A new speaker starts at unity gain until it has spoken. The gain
-    moves in a straight line across each frame (no steps).
+    gets at most the 18 dB cap until the floor learns it: about 2 s for a
+    -44 dBFS fan, 1 s more per 3 dB louder). A new
+    speaker starts at unity gain until it has spoken. Except where the
+    limiter cuts it (below), the gain moves in a straight line across each
+    frame.
 - **No clipping.** A limiter keeps each speaker's peaks within its share of
   a -1 dBFS ceiling: the ceiling divided by the number of voices heard in
   the last second, and at most half of it for a single voice so a second
@@ -626,7 +630,8 @@ load test in the normal suite (32 bots, every fourth Opus, 4 s);
 and a -8 dBFS talker land within 1.5 dB of each other and of the -20 dBFS
 target after convergence; a shouted second followed by 30 s of normal
 speech, and a single pop, do not hold the level; pauses with noise under
-the gate are never raised; a -44 dBFS fan gets no lasting boost and six such
+the gate are never raised; a -44 dBFS fan gets no lasting boost, also right after two seconds of
+digital silence, and six such
 open microphones leave a talker at the target; a loud onset after a quiet
 talker is turned down with no clamped samples; one full-scale voice stays
 under half the ceiling and three full-scale voices together never pass

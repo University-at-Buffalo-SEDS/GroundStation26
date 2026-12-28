@@ -304,6 +304,33 @@ fn steady_noise_is_not_a_voice() {
 }
 
 #[test]
+fn digital_silence_does_not_open_the_floor_to_noise() {
+    // Two seconds of zeros (a client mute, Opus DTX, a closed radio
+    // squelch), then a -44 dBFS fan or hiss: the floor learns it within
+    // about 2 s, so from 3 s on it gets no boost.
+    let settings = Settings::default();
+    let start = Instant::now();
+    let mut seed = 23;
+    let mut levels = Normalizer::default();
+    for i in 0..100 {
+        levels.process(
+            4,
+            &mut vec![0; FRAME_BYTES],
+            start + FRAME * i as u32,
+            settings,
+        );
+    }
+    for i in 100..700 {
+        let sent = noise(-44.0, &mut seed);
+        let mut frame = sent.clone();
+        levels.process(4, &mut frame, start + FRAME * i as u32, settings);
+        if i >= 250 {
+            assert!(dbfs(&frame) <= dbfs(&sent) + 0.1, "frame {i} boosted");
+        }
+    }
+}
+
+#[test]
 fn a_returning_speaker_starts_fresh_after_idle() {
     let settings = Settings::default();
     let start = Instant::now();

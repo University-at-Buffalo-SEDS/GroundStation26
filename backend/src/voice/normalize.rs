@@ -7,7 +7,8 @@
 //! its own state. Per 20 ms frame:
 //!
 //! 1. Voice or not: a frame is voice when its RMS is at least -50 dBFS and
-//!    6 dB over the speaker's noise floor. The floor follows the quietest
+//!    6 dB over the speaker's noise floor. The floor (never below -56 dBFS)
+//!    follows the quietest
 //!    frames at once and rises 3 dB/s otherwise, so steady room, fan or wind
 //!    noise stops counting as voice within seconds, while speech, with its
 //!    pauses between syllables, keeps the floor low.
@@ -29,13 +30,12 @@
 //!    In a frame where the limiter cuts the gain, the frame starts at the
 //!    cut gain, so a loud onset is turned down, not clipped.
 //!
-//! Otherwise the gain moves in a straight line across each frame (no
-//! steps), also back to unity when levelling is switched off. State is
-//! a fixed array of `MAX_SPEAKERS` slots, no heap: a speaker's slot is freed
-//! when it leaves (`forget`), after `IDLE` without frames (a speaker back
-//! after that starts afresh), or, when every
-//! slot is taken, the longest-silent speaker's slot is reused. Nothing here
-//! allocates.
+//! Otherwise the gain moves in a straight line across each frame, also
+//! back to unity when levelling is switched off. State is a fixed array of
+//! `MAX_SPEAKERS` slots, no heap: a speaker's slot is freed when it leaves
+//! (`forget`), after `IDLE` without frames (a speaker back after that
+//! starts afresh), or, when every slot is taken, the longest-silent
+//! speaker's slot is reused. Nothing here allocates.
 use std::time::{Duration, Instant};
 
 /// Samples per 20 ms frame (16 kHz mono PCM16).
@@ -51,6 +51,9 @@ const ABSOLUTE_GATE_DB: f32 = -50.0;
 const OVER_FLOOR_DB: f32 = 6.0;
 /// The noise floor rises this much per frame (3 dB/s) when not pulled down.
 const FLOOR_RISE_DB: f32 = 0.06;
+/// The floor's lowest value (-56 dBFS): just under where a frame can be
+/// voice, so noise after silence is learnt within about 2 s.
+const MIN_FLOOR_DB: f32 = ABSOLUTE_GATE_DB - OVER_FLOOR_DB;
 /// Voice frames averaged before the level is smoothed.
 const WARMUP: u16 = 10;
 /// Gain limits, ±18 dB.
@@ -220,11 +223,15 @@ impl Normalizer {
         };
         slot.last_frame = now;
         let voiced = frame_db >= ABSOLUTE_GATE_DB && frame_db >= slot.floor_db + OVER_FLOOR_DB;
+        // Never below MIN_FLOOR_DB: digital silence (a mute, Opus DTX, a
+        // closed squelch) must not leave the floor where noise after it
+        // takes many seconds to be learnt.
         slot.floor_db = if frame_db < slot.floor_db {
             frame_db
         } else {
             (slot.floor_db + FLOOR_RISE_DB).min(frame_db)
-        };
+        }
+        .max(MIN_FLOOR_DB);
         if voiced {
             slot.last_voiced = Some(now);
             if slot.warm < WARMUP {
