@@ -55,8 +55,12 @@ Why it matters:
 
 - this file is where the backend process is wired together
 
-SEDSnet 10.0 (the boards' release; 9.x and 10.0 nodes cannot exchange data
-frames). Every application frame a router originates carries its origin
+SEDSnet 11.0.0 (the boards' release; the whole stack is rebuilt together).
+The backend builds SEDSnet with its default features (`std`, `timesync`,
+`compact-bundle`, `fec`), without `batch-delta`, so it sends no delta batches;
+`network_delivery_tuning` fills `RuntimeTuningConfig` with
+`..Default::default()`, which keeps the 11.0.0 batch fields at their defaults.
+Since SEDSnet 10, every application frame a router originates carries its origin
 (boot epoch and sequence) and one per-source anti-replay window judges all of
 a source's frames, so a copy of a best-effort frame is dropped too. The host
 draws its boot epoch from the operating system; nothing is called at start.

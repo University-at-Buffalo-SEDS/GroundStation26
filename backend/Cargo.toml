@@ -25,7 +25,7 @@ rcgen = "0.14.10"
 tokio.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 rppal = { git = "https://gitlab.rylanswebsite.com/rylan-meilutis/rppal.git", branch = "main", optional = true }
-SEDSnet = { version = "10.0.1" }
+SEDSnet = { version = "11.0.0" }
 
 # SQLite only: no network TLS, so no sqlx TLS backend.
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"] }
@@ -68,4 +68,4 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 flight_predictor = { path = "../shared/flight_predictor", features = ["synthetic-motor-data"] }
 
 [build-dependencies]
-SEDSnet = { version = "10.0.1", default-features = false, features = ["std"] }
+SEDSnet = { version = "11.0.0", default-features = false, features = ["std"] }

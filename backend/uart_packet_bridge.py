@@ -27,7 +27,7 @@ os.environ.setdefault(
 try:
     import sedsnet as seds
 except ModuleNotFoundError as e:
-    raise SystemExit("Missing dependency 'sedsnet'. Install SEDSnet 4.0.19 first.") from e
+    raise SystemExit("Missing dependency 'sedsnet'. Install SEDSnet 11.0.0 first (`python -m pip install sedsnet==11.0.0`).") from e
 
 DT = seds.DataType
 EP = seds.DataEndpoint
