@@ -161,7 +161,7 @@ async fn run_case(settle_before_launch: bool, hold_retry: bool) -> bool {
         ));
     }
     let utc = get_current_timestamp_ms() as i64;
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('eval-launch-test','eval-operator','session',1,1,?,?)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'eval-operator','session',1,1,?,?)").bind(crate::auth::session_row_key("eval-launch-test"))
         .bind(utc).bind(utc + 60_000).execute(&state.auth_db).await.unwrap();
     if state.hitl_button_interlock_enabled() {
         state.toggle_hitl_button_interlock();

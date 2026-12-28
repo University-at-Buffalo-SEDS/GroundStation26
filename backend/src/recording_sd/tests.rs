@@ -20,7 +20,7 @@ async fn import_http_preserves_originals_and_replay_export_resolve_actual_firmwa
     let root = TestDirectory::new();
     let state = export_state(&root.0, true).await;
     std::fs::write(root.0.join("auth.json"),serde_json::json!({"anonymous":{"view_data":true},"users":[{"username":"sd-admin","roles":["admin"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}]}).to_string()).unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms)VALUES('sd-token','sd-admin','session',1,0,0,9999999999999)").execute(&state.auth_db).await.unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms)VALUES(?,'sd-admin','session',1,0,0,9999999999999)").bind(crate::auth::session_row_key("sd-token")).execute(&state.auth_db).await.unwrap();
     let source = "groundstation_recording_123.db";
     let (db, _) = crate::telemetry_db::open_telemetry_db(&root.0.join(source))
         .await

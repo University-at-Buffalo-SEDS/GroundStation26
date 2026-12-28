@@ -97,7 +97,7 @@ async fn wait_for(mut condition: impl FnMut() -> bool, what: &str) {
 async fn admin_state(root: &Path) -> Arc<AppState> {
     let state = export_state(root, true).await;
     std::fs::write(root.join("auth.json"), serde_json::json!({"anonymous":{"view_data":true},"users":[{"username":"rec-admin","roles":["admin"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true,"send_commands":true}}]}).to_string()).unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms)VALUES('rec-token','rec-admin','session',1,1,0,9999999999999)").execute(&state.auth_db).await.unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms)VALUES(?,'rec-admin','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("rec-token")).execute(&state.auth_db).await.unwrap();
     state
 }
 async fn body_json(response: axum::response::Response) -> serde_json::Value {

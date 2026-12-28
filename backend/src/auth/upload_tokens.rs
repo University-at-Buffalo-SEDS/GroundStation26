@@ -10,7 +10,7 @@ use super::*;
 /// Upload tokens: `gsu1.` + 32 random bytes. Only a SHA-256 digest is stored
 /// (`gsu1h:<hex>`), so the sessions table never holds the credential.
 pub const UPLOAD_TOKEN_PREFIX: &str = "gsu1.";
-const UPLOAD_ROW_PREFIX: &str = "gsu1h:";
+pub(super) const UPLOAD_ROW_PREFIX: &str = "gsu1h:";
 /// `upload|<public id>`
 const UPLOAD_SESSION_PREFIX: &str = "upload|";
 pub const UPLOAD_TOKEN_SCOPE_MESSAGE: &str = "board data upload tokens only upload board data";
@@ -22,7 +22,7 @@ const UPLOAD_LABEL_MAX: usize = 80;
 pub fn is_upload_token(token: &str) -> bool {
     token.trim().starts_with(UPLOAD_TOKEN_PREFIX)
 }
-fn upload_row_key(token: &str) -> String {
+pub(super) fn upload_row_key(token: &str) -> String {
     format!("{UPLOAD_ROW_PREFIX}{}", sha256_hex(token.trim()))
 }
 fn valid_upload_id(id: &str) -> bool {

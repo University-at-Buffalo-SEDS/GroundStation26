@@ -22,7 +22,7 @@ async fn arm_owned_fill_capture(
     crate::ensure_auth_sessions_table(&state.auth_db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('zero-token','zero-operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'zero-operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("zero-token"))
         .execute(&state.auth_db).await.unwrap();
     let owner = super::recording_owner::TestOwner::start(state, &directory.join("fill-recordings"));
     state.gse.lock().unwrap().observe_mass(Some(0.));

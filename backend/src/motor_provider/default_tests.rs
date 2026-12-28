@@ -285,7 +285,7 @@ async fn auth_fixture() -> (
     .unwrap();
     for (token, name, send) in [("boss-token", "boss", 0), ("watcher-token", "watcher", 0)] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,?,0,9999999999999)")
-            .bind(token).bind(name).bind(send).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).bind(send).execute(&state.auth_db).await.unwrap();
     }
     (root, state)
 }

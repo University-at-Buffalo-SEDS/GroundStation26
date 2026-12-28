@@ -14,7 +14,7 @@ async fn worker_selection_requires_actual_network_test_offer_and_live_lease() {
     let app = export_state(&dir.0, true).await;
     std::fs::write(dir.0.join("auth.json"),serde_json::json!({"users":[{"username":"manager","roles":["stream_master"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}},{"username":"publisher","roles":[],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true,"camera_publish":true}}]}).to_string()).unwrap();
     for name in ["manager", "publisher"] {
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)").bind(format!("worker-{name}")).bind(name).execute(&app.auth_db).await.unwrap();
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)").bind(crate::auth::session_row_key(&format!("worker-{name}"))).bind(name).execute(&app.auth_db).await.unwrap();
     }
     let state = Arc::new(MediaState {
         app,

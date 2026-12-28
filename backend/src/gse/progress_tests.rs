@@ -62,7 +62,7 @@ async fn actual_routes_require_current_permission_run_and_epoch_and_wait_for_con
     crate::ensure_auth_sessions_table(&state.auth_db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('fixture-progress-token','fixture-admin','session',1,1,0,9999999999999)").execute(&state.auth_db).await.unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'fixture-admin','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("fixture-progress-token")).execute(&state.auth_db).await.unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
         axum::http::header::AUTHORIZATION,

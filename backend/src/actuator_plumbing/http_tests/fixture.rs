@@ -271,7 +271,7 @@ impl Fixture {
             .await
             .unwrap();
         for (user, commands) in [("viewer", 0), ("operator", 1), ("limited", 1)] {
-            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,?,0,9999999999999)").bind(user).bind(user).bind(commands).execute(&state.auth_db).await.unwrap();
+            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,?,0,9999999999999)").bind(crate::auth::session_row_key(&user)).bind(user).bind(commands).execute(&state.auth_db).await.unwrap();
         }
         let clock = Arc::new(AtomicU64::new(0));
         let worker_wall: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));

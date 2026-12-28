@@ -128,7 +128,7 @@ async fn targeted_recovery_fc_forbidden_expired_and_stop_have_no_owner_effects()
         let ticket = f.prepare("recover_abort", Some("FC")).await;
         match denial {
             "permission" => {
-                sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token='operator'")
+                sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token=?").bind(crate::auth::session_row_key("operator"))
                     .execute(&f.state().auth_db)
                     .await
                     .unwrap();

@@ -14,7 +14,7 @@ async fn only_a_stream_manager_can_list_the_selected_captures_closed_camera_segm
     std::fs::write(root.0.join("auth.json"), access.to_string()).unwrap();
     let session = format!("test-{}", rand::random::<u64>());
     sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'editor','session',1,0,0,9999999999999)")
-        .bind(&session).execute(&app.auth_db).await.unwrap();
+        .bind(crate::auth::session_row_key(&&session)).execute(&app.auth_db).await.unwrap();
     let id = "event.manual.desk.db";
     let folder = root.0.join("recordings/events/manual/desk");
     let file = "2024-01-01_09-00-00-000000.mp4";

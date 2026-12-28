@@ -55,7 +55,7 @@ async fn voice_status_uses_current_admin_role_without_explicit_voice_grant() {
                 "permissions":{"view_data":false,"send_commands":false,"voice_transmit":false},"disabled":disabled}]
         }).to_string()).unwrap();
     };
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('voice-admin-test','administrator','session',0,0,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'administrator','session',0,0,0,9999999999999)").bind(crate::auth::session_row_key("voice-admin-test"))
         .execute(&app.auth_db).await.unwrap();
     let state = Arc::new(VoiceState::new(
         app,
@@ -107,7 +107,7 @@ async fn voice_requires_explicit_current_permission_even_for_operators_and_strea
         }).to_string()).unwrap();
     };
     save(false, false, true);
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('voice-test','speaker','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'speaker','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("voice-test"))
         .execute(&state.auth_db).await.unwrap();
     assert!(
         state
@@ -226,7 +226,7 @@ pub(super) async fn station() -> Station {
         ("carl-phone", "carl"),
     ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
-            .bind(token).bind(name).execute(&app.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).execute(&app.auth_db).await.unwrap();
     }
     let hub = Arc::new(VoiceHub::default());
     let router = routes(app.clone(), hub.clone())
@@ -722,7 +722,7 @@ pub(super) async fn crowd(
     .unwrap();
     for i in 0..bots {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-            .bind(format!("bot{i}-token")).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&format!("bot{i}-token"))).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
     }
     let router =
         routes_with_limits(app.clone(), Arc::new(VoiceHub::default()), limits).with_state(app);

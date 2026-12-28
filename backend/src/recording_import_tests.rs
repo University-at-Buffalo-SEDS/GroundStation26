@@ -160,7 +160,7 @@ async fn get(state: &Arc<AppState>, path: &str) -> (StatusCode, Vec<u8>) {
 async fn admin_state(root: &Path) -> Arc<AppState> {
     let state = export_state(root, true).await;
     std::fs::write(root.join("auth.json"), json!({"version": 1, "anonymous": {"view_data": true}, "users": [{"username": "import-admin", "roles": ["admin"], "password": {"salt_b64": "", "hash_b64": ""}, "permissions": {"view_data": true}}]}).to_string()).unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('import-token','import-admin','session',1,0,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'import-admin','session',1,0,0,9999999999999)").bind(crate::auth::session_row_key("import-token"))
         .execute(&state.auth_db).await.unwrap();
     state
 }

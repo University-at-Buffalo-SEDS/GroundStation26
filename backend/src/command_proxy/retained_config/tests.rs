@@ -79,7 +79,7 @@ async fn held_write_keeps_actual_cp_readiness_and_http_manual_stop_responsive() 
     crate::ensure_auth_sessions_table(&state.auth_db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES ('retained-token','operator','password',1,1,0,9223372036854775807)").execute(&state.auth_db).await.unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES (?,'operator','password',1,1,0,9223372036854775807)").bind(crate::auth::session_row_key("retained-token")).execute(&state.auth_db).await.unwrap();
     let old = state.manual_abort_intent.epoch();
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(1),

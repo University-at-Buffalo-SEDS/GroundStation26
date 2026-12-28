@@ -270,7 +270,7 @@ async fn unrelated_packed_bulk_must_not_block_authenticated_daq_retry() {
             "permissions":{"view_data":true,"send_commands":true},"command_access":{"allowed_commands":["DaqSdRetry"]}}]
         }).to_string()).unwrap();
         let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('sd-test','sd-operator','session',1,1,?,?)")
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'sd-operator','session',1,1,?,?)").bind(crate::auth::session_row_key("sd-test"))
             .bind(now).bind(now+60000).execute(&state.auth_db).await.unwrap();
         let router = if blocked {
             retained_bulk(&state, true).0

@@ -103,7 +103,7 @@ impl Fixture {
             ("cold-origin", "cold-origin-token"),
             ("cold-other", "cold-other-token"),
         ] {
-            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)").bind(token).bind(user).execute(&state.auth_db).await.unwrap();
+            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)").bind(crate::auth::session_row_key(&token)).bind(user).execute(&state.auth_db).await.unwrap();
         }
         let recording = crate::telemetry_task::recording_owner::TestOwner::start(
             &mut state,
@@ -826,7 +826,7 @@ async fn actual_cold_flow_routes_physical_edge_auth_cancel_and_no_launch_clock()
     f.hold();
     let edge = panel_edge(&f.state, automatic_generation(&f.state)).unwrap();
     let before = f.sent.lock().unwrap().len();
-    sqlx::query("UPDATE auth_sessions SET expires_at_ms=1 WHERE token='cold-origin-token'")
+    sqlx::query("UPDATE auth_sessions SET expires_at_ms=1 WHERE token=?").bind(crate::auth::session_row_key("cold-origin-token"))
         .execute(&f.state.auth_db)
         .await
         .unwrap();

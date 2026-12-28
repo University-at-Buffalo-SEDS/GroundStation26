@@ -71,7 +71,7 @@ pub(crate) async fn station(
     .unwrap();
     for (token, name, view) in [("htfp-token", "htfp", 0), ("viewer-token", "viewer", 1)] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',?,0,0,9999999999999)")
-            .bind(token).bind(name).bind(view).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).bind(view).execute(&state.auth_db).await.unwrap();
     }
     (state, rx)
 }

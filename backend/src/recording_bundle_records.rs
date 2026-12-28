@@ -103,7 +103,7 @@ mod tests {
         let root = TestDirectory::new();
         let state = export_state(&root.0, true).await;
         std::fs::write(root.0.join("auth.json"), json!({"anonymous":{"view_data":true},"users":[{"username":"viewer","roles":[],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}]}).to_string()).unwrap();
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('records-viewer','viewer','session',1,0,0,9999999999999)")
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'viewer','session',1,0,0,9999999999999)").bind(crate::auth::session_row_key("records-viewer"))
             .execute(&state.auth_db)
             .await
             .unwrap();

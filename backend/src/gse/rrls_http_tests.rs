@@ -39,7 +39,7 @@ async fn rrls_http_cannot_clear_abort_or_mutate_operational_qualification() {
         .to_string(),
     )
     .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('fixture-token','fixture-admin','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'fixture-admin','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("fixture-token"))
         .execute(&state.auth_db).await.unwrap();
     let packets = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = packets.clone();
@@ -178,7 +178,7 @@ async fn bulk_settings_cannot_grant_dry_consent_but_preserve_or_revoke_existing_
         .to_string(),
     )
     .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('fixture-token','fixture-admin','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'fixture-admin','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("fixture-token"))
         .execute(&state.auth_db).await.unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(

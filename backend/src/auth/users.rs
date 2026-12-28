@@ -203,6 +203,63 @@ pub(super) fn sha256_hex(text: &str) -> String {
 pub(super) fn watch_row_key(token: &str) -> String {
     format!("{WATCH_ROW_PREFIX}{}", sha256_hex(token.trim()))
 }
+/// Account and paired sessions: `gsa1h:<hex>`.
+pub(super) const SESSION_ROW_PREFIX: &str = "gsa1h:";
+/// Every `auth_sessions.token` value starts with one of these: the table
+/// holds only SHA-256 digests, never a token.
+const ROW_KEY_PREFIXES: [&str; 4] = [
+    SESSION_ROW_PREFIX,
+    STREAM_ROW_PREFIX,
+    WATCH_ROW_PREFIX,
+    super::upload_tokens::UPLOAD_ROW_PREFIX,
+];
+/// The `auth_sessions.token` value (primary key) for a presented token: its
+/// SHA-256 digest. Issue, lookup, logout, revoke and expiry all use this.
+pub fn session_row_key(token: &str) -> String {
+    let token = token.trim();
+    if is_stream_token(token) {
+        stream_row_key(token)
+    } else if is_watch_token(token) {
+        watch_row_key(token)
+    } else if is_upload_token(token) {
+        super::upload_tokens::upload_row_key(token)
+    } else {
+        format!("{SESSION_ROW_PREFIX}{}", sha256_hex(token))
+    }
+}
+fn is_row_key(stored: &str) -> bool {
+    ROW_KEY_PREFIXES.iter().any(|p| stored.starts_with(p))
+}
+/// One-time, idempotent startup migration: rows written before session
+/// tokens were hashed hold the raw token; replace each with its digest. The
+/// digest is what the holder's token now looks up, so nobody is signed out,
+/// and paired-session tombstones (logout of a portable session) stay in
+/// force. Digest rows are left alone, so a second run changes nothing.
+/// Returns how many rows were rewritten; no token is logged.
+pub async fn hash_raw_session_rows(db: &SqlitePool) -> Result<u64, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let stored: Vec<String> = sqlx::query_scalar("SELECT token FROM auth_sessions")
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut rewritten = 0;
+    for raw in stored.iter().filter(|t| !is_row_key(t)) {
+        // A digest row for the same token already present wins over the raw one.
+        let key = session_row_key(raw);
+        sqlx::query("DELETE FROM auth_sessions WHERE token = ? AND EXISTS(SELECT 1 FROM auth_sessions WHERE token = ?)")
+            .bind(raw)
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE auth_sessions SET token = ? WHERE token = ?")
+            .bind(&key)
+            .bind(raw)
+            .execute(&mut *tx)
+            .await?;
+        rewritten += 1;
+    }
+    tx.commit().await?;
+    Ok(rewritten)
+}
 /// Identifies the phone session that issued a watch token without storing it.
 pub(super) fn token_fingerprint(token: &str) -> String {
     sha256_hex(token.trim())[..32].to_string()

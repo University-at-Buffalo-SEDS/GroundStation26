@@ -366,7 +366,7 @@ async fn actual_sqlite_auth_wait_cannot_refresh_settings_origin_or_revoked_permi
     drop(held);
     assert_eq!(request.await.status(), StatusCode::CONFLICT);
     assert!(!f.state.plumbing_drive.path.exists());
-    sqlx::query("UPDATE auth_sessions SET session_type='revoked',can_send_commands=0 WHERE token='operator'").execute(&f.state.auth_db).await.unwrap();
+    sqlx::query("UPDATE auth_sessions SET session_type='revoked',can_send_commands=0 WHERE token=?").bind(crate::auth::session_row_key("operator")).execute(&f.state.auth_db).await.unwrap();
     assert_eq!(
         f.http(
             "POST",

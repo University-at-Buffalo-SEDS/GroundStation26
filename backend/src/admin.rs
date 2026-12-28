@@ -393,7 +393,7 @@ mod tests {
             ("operator-test", "operator"),
         ] {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
-                .bind(token).bind(name).execute(&state.auth_db).await.unwrap();
+                .bind(crate::auth::session_row_key(&token)).bind(name).execute(&state.auth_db).await.unwrap();
         }
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -432,8 +432,11 @@ mod tests {
     #[tokio::test]
     async fn admin_inheritance_updates_legacy_sessions_and_role_revocation_is_immediate() {
         let (root, state, _) = fixture("admin").await;
-        sqlx::query("UPDATE auth_sessions SET can_view_data=0, can_send_commands=0 WHERE token='admin-test'")
-            .execute(&state.auth_db).await.unwrap();
+        sqlx::query("UPDATE auth_sessions SET can_view_data=0, can_send_commands=0 WHERE token=?")
+            .bind(crate::auth::session_row_key("admin-test"))
+            .execute(&state.auth_db)
+            .await
+            .unwrap();
         let principal = state
             .auth
             .authorize_token(&state.auth_db, Some("admin-test"), Permission::SendCommands)
@@ -711,7 +714,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        sqlx::query("UPDATE auth_sessions SET can_view_data=0, can_send_commands=0, allowed_commands_json='[\"Pilot\"]' WHERE token='admin-test'")
+        sqlx::query("UPDATE auth_sessions SET can_view_data=0, can_send_commands=0, allowed_commands_json='[\"Pilot\"]' WHERE token=?").bind(crate::auth::session_row_key("admin-test"))
             .execute(&state.auth_db).await.unwrap();
         for permission in Permission::ALL {
             let principal = state

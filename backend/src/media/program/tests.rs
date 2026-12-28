@@ -364,7 +364,7 @@ async fn audio_station(
         serde_json::from_slice(&std::fs::read(root.join("auth.json")).unwrap()).unwrap();
     users["users"].as_array_mut().unwrap().push(serde_json::json!({"username":"producer","roles":["stream_master"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}));
     std::fs::write(root.join("auth.json"), users.to_string()).unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('producer-token','producer','session',1,0,0,9999999999999)").execute(&app.auth_db).await.unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'producer','session',1,0,0,9999999999999)").bind(crate::auth::session_row_key("producer-token")).execute(&app.auth_db).await.unwrap();
     let hub = Arc::new(crate::voice::VoiceHub::default());
     let voice = crate::voice::routes(app.clone(), hub.clone()).with_state(app.clone());
     hub.load_for_test().await;

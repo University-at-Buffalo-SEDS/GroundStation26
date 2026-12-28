@@ -21,7 +21,9 @@ The administration page supports account creation, disabling, permissions,
 command restrictions, stream roles and password replacement. New passwords
 must contain 12–128 characters. Password replacement invalidates existing
 sessions; permission revocation also affects existing sessions. The API never
-returns password hashes. At least one enabled administrator with data access
+returns password hashes. The station stores only a SHA-256 digest of each
+session, watch, stream and upload token; see
+[backend/auth-sessions.md](backend/auth-sessions.md). At least one enabled administrator with data access
 must remain.
 
 Broadcast, dashboard-view editing and voice controls are linked from the

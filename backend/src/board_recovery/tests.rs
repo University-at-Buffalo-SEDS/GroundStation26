@@ -30,7 +30,7 @@ pub(super) async fn http_fixture() -> HttpFixture {
         .unwrap();
     for (user, commands) in [("viewer", 0), ("operator", 1), ("administrator", 1)] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,?,0,9999999999999)")
-            .bind(user).bind(user).bind(commands).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&user)).bind(user).bind(commands).execute(&state.auth_db).await.unwrap();
     }
     HttpFixture { state, directory }
 }

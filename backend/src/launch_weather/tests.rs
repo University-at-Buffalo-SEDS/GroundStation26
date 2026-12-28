@@ -206,7 +206,7 @@ async fn station() -> (Dir, Arc<AppState>) {
     .unwrap();
     for (token, name) in [("sim-token", "sim"), ("viewer-token", "viewer")] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-            .bind(token).bind(name).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).execute(&state.auth_db).await.unwrap();
     }
     crate::sim_weather::load(&state, root.0.clone());
     (root, state)

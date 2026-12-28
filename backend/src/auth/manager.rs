@@ -211,12 +211,12 @@ impl AuthManager {
             // A destination may validate a portable session without a local row.
             // Keep a tombstone until expiry so logout cannot resurrect it.
             sqlx::query("INSERT INTO auth_sessions (token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES (?,?,'revoked',0,0,'[]',?,?) ON CONFLICT(token) DO UPDATE SET session_type='revoked',can_view_data=0,can_send_commands=0")
-                .bind(token).bind(claims.username).bind(now_ms()).bind(claims.expires_at_ms)
+                .bind(session_row_key(token)).bind(claims.username).bind(now_ms()).bind(claims.expires_at_ms)
                 .execute(db).await.map_err(|_| AuthFailure::Internal("failed to revoke paired session".into()))?;
             return Ok(());
         }
         sqlx::query("DELETE FROM auth_sessions WHERE token = ?")
-            .bind(token)
+            .bind(session_row_key(token))
             .execute(db)
             .await
             .map_err(|e| AuthFailure::Internal(format!("failed to remove session: {e}")))?;
@@ -322,7 +322,7 @@ impl AuthManager {
                 LIMIT 1
                 "#,
             )
-            .bind(token.trim())
+            .bind(session_row_key(token))
             .fetch_optional(db)
             .await
             .map_err(|e| AuthFailure::Internal(format!("failed to query session: {e}")))?;
@@ -339,7 +339,7 @@ impl AuthManager {
             let expires_at_ms = row.get::<i64, _>("expires_at_ms");
             if expires_at_ms <= now_ms() {
                 let _ = sqlx::query("DELETE FROM auth_sessions WHERE token = ?")
-                    .bind(token.trim())
+                    .bind(session_row_key(token))
                     .execute(db)
                     .await;
                 return Err(AuthFailure::Unauthorized(
@@ -842,7 +842,8 @@ pub(super) async fn create_session_for_user(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(&token)
+    // Only the digest is stored; the token itself goes back in the response.
+    .bind(session_row_key(&token))
     .bind(&user.username)
     .bind(session_type)
     .bind(permissions.view_data as i64)

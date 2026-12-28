@@ -31,7 +31,7 @@ async fn station() -> (Dir, Arc<AppState>) {
         ("viewer-token", "viewer", 0),
     ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,?,0,9999999999999)")
-            .bind(token).bind(name).bind(cmd).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).bind(cmd).execute(&state.auth_db).await.unwrap();
     }
     load(&state, root.0.clone());
     (root, state)

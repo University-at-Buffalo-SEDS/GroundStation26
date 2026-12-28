@@ -247,7 +247,7 @@ async fn cross_compiled_interlock_exchange_or_local_enum_contract() {
         crate::ensure_auth_sessions_table(&state.auth_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES ('cross-token','operator','password',1,1,0,9223372036854775807)").execute(&state.auth_db).await.unwrap();
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES (?,'operator','password',1,1,0,9223372036854775807)").bind(crate::auth::session_row_key("cross-token")).execute(&state.auth_db).await.unwrap();
         for (index, name) in NAMES.iter().enumerate() {
             // Actual normal-build HTTP ingress must proxy before local enum
             // deserialization (which was asserted unsupported above).

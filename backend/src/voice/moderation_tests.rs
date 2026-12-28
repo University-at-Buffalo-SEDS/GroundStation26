@@ -43,7 +43,7 @@ async fn moderated_with(bots: usize, max_participants: usize, admins: usize) -> 
     for i in 0..bots {
         for suffix in ["token", "second"] {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-                .bind(format!("bot{i}-{suffix}")).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
+                .bind(crate::auth::session_row_key(&format!("bot{i}-{suffix}"))).bind(format!("bot{i}")).execute(&app.auth_db).await.unwrap();
         }
     }
     let (address, state) = serve(&app, max_participants).await;

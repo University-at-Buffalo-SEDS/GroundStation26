@@ -497,7 +497,7 @@ mod tests {
         crate::ensure_auth_sessions_table(&app.auth_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES('replay-viewer','viewer','session',1,0,'[]',0,9999999999999)").execute(&app.auth_db).await.unwrap();
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES(?,'viewer','session',1,0,'[]',0,9999999999999)").bind(crate::auth::session_row_key("replay-viewer")).execute(&app.auth_db).await.unwrap();
         let upstream=Router::new().route("/{id}/{file}",get(|Path((id,file)):Path<(String,String)>,headers:HeaderMap,Query(query):Query<std::collections::HashMap<String,String>>|async move {
             assert_eq!(headers[header::AUTHORIZATION],"Basic Z3JvdW5kc3RhdGlvbjpzZWNyZXQ=");
             if file!="index.m3u8" {assert_eq!(query.get("session").map(String::as_str),Some("fixture"));}

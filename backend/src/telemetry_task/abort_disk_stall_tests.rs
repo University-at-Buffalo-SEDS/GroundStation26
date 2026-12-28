@@ -43,7 +43,7 @@ async fn rig() -> Rig {
         .unwrap();
     crate::telemetry_db::apply_sqlite_pragmas(&sessions).await;
     crate::ensure_auth_sessions_table(&sessions).await.unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('preauth-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("preauth-test"))
         .execute(&sessions)
         .await
         .unwrap();

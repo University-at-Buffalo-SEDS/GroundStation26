@@ -737,7 +737,7 @@ async fn api_gates_enable_never_gates_disable_and_answers_json() {
     )
     .unwrap();
     let now = crate::telemetry_task::get_current_timestamp_ms() as i64;
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('dac-test','dac-operator','session',1,1,?,?)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'dac-operator','session',1,1,?,?)").bind(crate::auth::session_row_key("dac-test"))
         .bind(now).bind(now + 60000).execute(&state.auth_db).await.unwrap();
     let router = Arc::new(sedsnet::router::Router::new(
         sedsnet::router::RouterConfig::new([]).with_sender("GS"),

@@ -178,7 +178,7 @@ async fn admin_routes_require_an_administrator() {
         ("operator-test", "operator"),
     ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
-            .bind(token).bind(name).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).execute(&state.auth_db).await.unwrap();
     }
     let app = routes().with_state(state.clone());
     let request = |uri: &str, token: &str, body: Option<&str>| {

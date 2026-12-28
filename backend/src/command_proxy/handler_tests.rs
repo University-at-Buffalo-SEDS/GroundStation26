@@ -372,7 +372,7 @@ async fn recovery_submission_rechecks_session_is_bounded_and_never_claims_device
         false,
         &["ToggleAvBayUnderglow", "ToggleFlightBuzzer"],
     );
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES ('fixture-token','operator','password',1,1,'[]',0,9223372036854775807)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES (?,'operator','password',1,1,'[]',0,9223372036854775807)").bind(crate::auth::session_row_key("fixture-token"))
         .execute(&state.auth_db).await.unwrap();
     let principal = state
         .auth
@@ -719,7 +719,7 @@ async fn authorized_rrls_stop_retains_without_primary_capability_or_clock_but_re
     let (root, _, _) = super::tests::fixtures();
     let state = crate::recording_export::tests::export_state(&root.0, false).await;
     user(&state.auth, true, false, false, &["Abort"]);
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES ('fixture-token','operator','password',1,1,'[]',0,9223372036854775807)").execute(&state.auth_db).await.unwrap();
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES (?,'operator','password',1,1,'[]',0,9223372036854775807)").bind(crate::auth::session_row_key("fixture-token")).execute(&state.auth_db).await.unwrap();
     let principal = state
         .auth
         .authorize_token(
@@ -1186,7 +1186,7 @@ async fn rrls_operator_abort_is_forwarded_to_the_primary_at_once_and_replaces_a_
         false,
         &["ToggleAvBayUnderglow", "Abort"],
     );
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES ('fixture-token','operator','password',1,1,'[]',0,9223372036854775807)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES (?,'operator','password',1,1,'[]',0,9223372036854775807)").bind(crate::auth::session_row_key("fixture-token"))
         .execute(&state.auth_db).await.unwrap();
     let principal = state
         .auth

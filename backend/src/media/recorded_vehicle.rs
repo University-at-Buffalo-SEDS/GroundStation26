@@ -758,7 +758,7 @@ mod tests {
         Arc::get_mut(&mut inner.app).unwrap().auth = Arc::new(crate::auth::AuthManager::new(users));
         for name in ["operator", "viewer"] {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,'[]',0,9999999999999)")
-                .bind(format!("fixture-{name}")).bind(name).execute(&state.app.auth_db).await.unwrap();
+                .bind(crate::auth::session_row_key(&format!("fixture-{name}"))).bind(name).execute(&state.app.auth_db).await.unwrap();
         }
         let id = "groundstation_recording_1.db";
         let (db, _) = crate::telemetry_db::open_telemetry_db(&root.0.join(id))
@@ -935,7 +935,7 @@ mod tests {
         ]})).unwrap()).unwrap();
         let inner = Arc::get_mut(&mut state).unwrap();
         Arc::get_mut(&mut inner.app).unwrap().auth = Arc::new(crate::auth::AuthManager::new(users));
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES('fixture-producer','producer','session',1,0,'[]',0,9999999999999)")
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES(?,'producer','session',1,0,'[]',0,9999999999999)").bind(crate::auth::session_row_key("fixture-producer"))
             .execute(&state.app.auth_db).await.unwrap();
         let id = "groundstation_recording_2.db";
         let (db, _) = crate::telemetry_db::open_telemetry_db(&root.0.join(id))

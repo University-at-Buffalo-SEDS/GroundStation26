@@ -412,7 +412,7 @@ async fn current_permission_revocation_and_ticket_expiry_have_no_board_or_journa
     let fixture = Fixture::new().await;
     fixture.query(Board::ActuatorBoard).await;
     let ticket = fixture.prepare("recover_abort", Some("AB")).await;
-    sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token='operator'")
+    sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token=?").bind(crate::auth::session_row_key("operator"))
         .execute(&fixture.http.state.auth_db)
         .await
         .unwrap();
@@ -430,7 +430,7 @@ async fn current_permission_revocation_and_ticket_expiry_have_no_board_or_journa
             .recovery_pending()
             .is_none()
     );
-    sqlx::query("UPDATE auth_sessions SET can_send_commands=1 WHERE token='operator'")
+    sqlx::query("UPDATE auth_sessions SET can_send_commands=1 WHERE token=?").bind(crate::auth::session_row_key("operator"))
         .execute(&fixture.http.state.auth_db)
         .await
         .unwrap();

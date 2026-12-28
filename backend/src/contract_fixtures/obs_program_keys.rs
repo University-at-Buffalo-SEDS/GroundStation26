@@ -48,7 +48,7 @@ async fn obs_program_keys_survive_restart_and_revoke_every_old_copy_on_rotation(
         .unwrap();
     crate::ensure_auth_sessions_table(&disk).await.unwrap();
     sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) SELECT ?,?,?,1,0,'[]',0,9999999999999")
-        .bind("administrator-token").bind("administrator").bind("session").execute(&disk).await.unwrap();
+        .bind(crate::auth::session_row_key(&"administrator-token")).bind("administrator").bind("session").execute(&disk).await.unwrap();
     Arc::get_mut(&mut state).unwrap().auth_db = disk;
     let app = crate::web::router(state.clone(), String::new());
     let (_, first) = call(
@@ -171,7 +171,7 @@ async fn obs_program_keys_refuse_viewers_stream_viewers_and_anonymous_requests()
     .unwrap();
     for name in ["producer", "watcher"] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-            .bind(format!("{name}-token"))
+            .bind(crate::auth::session_row_key(&format!("{name}-token")))
             .bind(name)
             .execute(&state.auth_db)
             .await

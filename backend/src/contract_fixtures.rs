@@ -224,7 +224,7 @@ pub(crate) async fn station(root: &Path) -> Arc<AppState> {
     .unwrap();
     for name in ["administrator", "operator", "viewer", "isolation"] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,1,0,9999999999999)")
-            .bind(format!("{name}-token"))
+            .bind(crate::auth::session_row_key(&format!("{name}-token")))
             .bind(name)
             .execute(&state.auth_db)
             .await

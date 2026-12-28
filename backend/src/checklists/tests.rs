@@ -395,7 +395,7 @@ async fn signed_in_collaborators_can_check_but_only_admins_can_edit_templates() 
         ("checklist-crew", "collaborator"),
         ("checklist-reviewer", "reviewer"),
     ] {
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)").bind(token).bind(name).execute(&state.auth_db).await.unwrap();
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)").bind(crate::auth::session_row_key(&token)).bind(name).execute(&state.auth_db).await.unwrap();
     }
     let mut headers = HeaderMap::new();
     headers.insert(

@@ -226,7 +226,7 @@ async fn studio_routes_edit_take_and_feed_the_programme() {
         ("studio-watcher", "watcher"),
     ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-            .bind(token).bind(user).execute(&app.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(user).execute(&app.auth_db).await.unwrap();
     }
     let state = test_state(app, &root.0);
     let router = contract::routes().merge(routes()).with_state(state.clone());

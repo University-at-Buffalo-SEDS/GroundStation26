@@ -670,7 +670,7 @@ mod tests {
             .unwrap();
         for (name, _) in accounts {
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,allowed_commands_json,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,'[]',0,9999999999999)")
-                .bind(format!("synthetic-{name}")).bind(name).execute(&app.auth_db).await.unwrap();
+                .bind(crate::auth::session_row_key(&format!("synthetic-{name}"))).bind(name).execute(&app.auth_db).await.unwrap();
         }
         let voice = Arc::new(crate::voice::VoiceHub::default());
         let routes = router(

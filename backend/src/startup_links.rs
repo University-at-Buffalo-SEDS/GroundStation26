@@ -44,6 +44,12 @@ pub(super) async fn ensure_auth_sessions_table(db: &sqlx::SqlitePool) -> anyhow:
             .await?;
     }
 
+    // Rows from before session tokens were hashed: store only the digest.
+    let hashed = crate::auth::hash_raw_session_rows(db).await?;
+    if hashed > 0 {
+        log::info!("auth sessions: replaced {hashed} stored token(s) with their digest");
+    }
+
     crate::web::disconnections::initialize(db).await?;
     crate::web::alert_reviews::initialize(db).await?;
     Ok(())

@@ -480,7 +480,7 @@ mod persistence_tests {
         )
         .unwrap();
         Arc::get_mut(&mut app).unwrap().auth = Arc::new(crate::auth::AuthManager::new(users));
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('phase-fixture','operator','session',1,1,0,9999999999999)")
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("phase-fixture"))
             .execute(&app.auth_db).await.unwrap();
         let state = media(app, &root.0);
         let seed = serde_json::from_value(serde_json::json!({
@@ -604,7 +604,7 @@ mod persistence_tests {
         let root = TestDirectory::new();
         let app = export_state(&root.0, true).await;
         std::fs::write(root.0.join("auth.json"),serde_json::json!({"anonymous":{"view_data":true},"users":[{"username":"producer","roles":["stream_master"],"password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true}}]}).to_string()).unwrap();
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('rundown-fixture','producer','session',1,0,0,9999999999999)").execute(&app.auth_db).await.unwrap();
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'producer','session',1,0,0,9999999999999)").bind(crate::auth::session_row_key("rundown-fixture")).execute(&app.auth_db).await.unwrap();
         let first = media(app.clone(), &root.0);
         let mut request = serde_json::to_value(contract::Broadcast::default()).unwrap();
         request["rundown"]["profiles"]["ground"]["cycle_seconds"] = serde_json::json!(9);

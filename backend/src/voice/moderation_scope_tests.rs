@@ -34,7 +34,7 @@ async fn scope_with(load: bool) -> Scope {
     .unwrap();
     for name in ["boss", "caster", "listener"] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-            .bind(format!("{name}-token")).bind(name).execute(&app.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&format!("{name}-token"))).bind(name).execute(&app.auth_db).await.unwrap();
     }
     let hub = Arc::new(VoiceHub::default());
     hub.set_mix(true, true).await;

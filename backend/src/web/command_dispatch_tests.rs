@@ -78,7 +78,7 @@ async fn http_command_reports_closed_worker_instead_of_acknowledging_a_lost_requ
         .to_string(),
     )
     .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('command-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("command-test"))
         .execute(&state.auth_db).await.unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -221,7 +221,7 @@ pub(crate) async fn preauth_fixture() -> (
         .await
         .unwrap();
     crate::ensure_auth_sessions_table(&db).await.unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('preauth-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("preauth-test"))
         .execute(&db).await.unwrap();
     std::fs::write(
         root.0.join("auth.json"),
@@ -403,7 +403,7 @@ async fn preauth_http_revocation_and_manual_stop_keep_authentication() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('preauth-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("preauth-test"))
         .execute(&state.auth_db).await.unwrap();
     let held = state.auth_db.acquire().await.unwrap();
     let stop = send_command(State(state.clone()), headers, Json(TelemetryCommand::Abort));
@@ -714,7 +714,7 @@ async fn preauth_websocket_frame_retains_origin_and_stop_is_independent() {
         .unwrap();
     assert!(state.manual_abort_intent.pending_epoch().is_none());
     assert!(rx.try_recv().is_err());
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('preauth-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("preauth-test"))
         .execute(&state.auth_db).await.unwrap();
     let held = state.auth_db.acquire().await.unwrap();
     socket
@@ -768,7 +768,7 @@ async fn a_supply_open_during_a_seeded_fc_hold_needs_the_confirmation() {
         .to_string(),
     )
     .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('supply-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("supply-test"))
         .execute(&state.auth_db).await.unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(header::AUTHORIZATION, "Bearer supply-test".parse().unwrap());
@@ -963,7 +963,7 @@ async fn a_proxied_supply_open_during_a_seeded_fc_hold_is_refused() {
         .to_string(),
     )
     .unwrap();
-    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('proxy-test','operator','session',1,1,0,9999999999999)")
+    sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("proxy-test"))
         .execute(&state.auth_db).await.unwrap();
     let mut headers = HeaderMap::new();
     headers.insert(header::AUTHORIZATION, "Bearer proxy-test".parse().unwrap());

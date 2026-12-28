@@ -16,7 +16,7 @@ async fn status_and_stop_routes_follow_the_sd_download_permissions() {
     .unwrap();
     for (token, user, commands) in [("view-token", "viewer", 0), ("cmd-token", "operator", 1)] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms)VALUES(?,?,'session',1,?,0,9999999999999)")
-            .bind(token).bind(user).bind(commands)
+            .bind(crate::auth::session_row_key(&token)).bind(user).bind(commands)
             .execute(&state.auth_db).await.unwrap();
     }
     let call = |method: &str, uri: &str, token: &str| {

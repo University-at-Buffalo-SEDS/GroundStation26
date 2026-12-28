@@ -60,7 +60,7 @@ impl Fixture {
         crate::ensure_auth_sessions_table(&state.auth_db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES('fill-token','fill-operator','session',1,1,0,9999999999999)").execute(&state.auth_db).await.unwrap();
+        sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'fill-operator','session',1,1,0,9999999999999)").bind(crate::auth::session_row_key("fill-token")).execute(&state.auth_db).await.unwrap();
         if blocked {
             std::fs::write(root.0.join("recordings"), b"owned blocker").unwrap();
         }
@@ -329,7 +329,8 @@ async fn actual_http_permission_loss_after_open_is_checked_and_retry_is_not_dedu
     let state = f.state.clone();
     let pending = tokio::spawn(async move { press(state, Some("fill-token")).await });
     held(arrived).await;
-    sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token='fill-token'")
+    sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token=?")
+        .bind(crate::auth::session_row_key("fill-token"))
         .execute(&f.state.auth_db)
         .await
         .unwrap();
@@ -339,7 +340,8 @@ async fn actual_http_permission_loss_after_open_is_checked_and_retry_is_not_dedu
     assert!(f.files().is_empty());
     f.pump();
     assert!(f.sent.lock().unwrap().is_empty());
-    sqlx::query("UPDATE auth_sessions SET can_send_commands=1 WHERE token='fill-token'")
+    sqlx::query("UPDATE auth_sessions SET can_send_commands=1 WHERE token=?")
+        .bind(crate::auth::session_row_key("fill-token"))
         .execute(&f.state.auth_db)
         .await
         .unwrap();
@@ -707,15 +709,15 @@ async fn accepted_zero_rechecks_permission_session_stop_reset_and_recording_rece
         assert!(f.state.auto_zero.lock().unwrap().pending(), "{revoke}");
         match revoke {
             "permission" => {
-                sqlx::query(
-                    "UPDATE auth_sessions SET can_send_commands=0 WHERE token='fill-token'",
-                )
-                .execute(&f.state.auth_db)
-                .await
-                .unwrap();
+                sqlx::query("UPDATE auth_sessions SET can_send_commands=0 WHERE token=?")
+                    .bind(crate::auth::session_row_key("fill-token"))
+                    .execute(&f.state.auth_db)
+                    .await
+                    .unwrap();
             }
             "session" => {
-                sqlx::query("DELETE FROM auth_sessions WHERE token='fill-token'")
+                sqlx::query("DELETE FROM auth_sessions WHERE token=?")
+                    .bind(crate::auth::session_row_key("fill-token"))
                     .execute(&f.state.auth_db)
                     .await
                     .unwrap();

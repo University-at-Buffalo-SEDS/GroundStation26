@@ -241,15 +241,15 @@ async fn actual_cold_flow_preparation_busy_retains_origin_and_all_revocations() 
             }
             "permission" => write_users(&f.users, true),
             "session_revoke" => {
-                sqlx::query("DELETE FROM auth_sessions WHERE token='cold-origin-token'")
+                sqlx::query("DELETE FROM auth_sessions WHERE token=?").bind(crate::auth::session_row_key("cold-origin-token"))
                     .execute(&f.state.auth_db)
                     .await
                     .unwrap();
             }
             "session_expired" => {
                 sqlx::query(
-                    "UPDATE auth_sessions SET expires_at_ms=1 WHERE token='cold-origin-token'",
-                )
+                    "UPDATE auth_sessions SET expires_at_ms=1 WHERE token=?",
+                ).bind(crate::auth::session_row_key("cold-origin-token"))
                 .execute(&f.state.auth_db)
                 .await
                 .unwrap();

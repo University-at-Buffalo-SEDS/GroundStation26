@@ -629,7 +629,7 @@ async fn an_unattended_client_uploads_with_a_narrow_token_over_http() {
         ("viewer-session", "viewer"),
     ] {
         sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,?,'session',1,0,0,9999999999999)")
-            .bind(token).bind(name).execute(&state.auth_db).await.unwrap();
+            .bind(crate::auth::session_row_key(&token)).bind(name).execute(&state.auth_db).await.unwrap();
     }
     let root = crate::recording_export::directory(&state);
     capture(&root, EventKind::Launch, "fire", T0 - 60_000, T0 + 90_000);

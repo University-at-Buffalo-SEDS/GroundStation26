@@ -467,6 +467,8 @@ mod stream_role_tests {
 
 #[cfg(test)]
 mod admin_authority_tests;
+#[cfg(test)]
+mod token_hash_tests;
 
 #[derive(Debug)]
 pub enum AuthFailure {
