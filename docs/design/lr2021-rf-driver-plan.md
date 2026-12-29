@@ -1,6 +1,7 @@
 # LR2021 RF board: radio driver plan
 
-Status: **plan only, for Rylan's approval** (msg549). There is no schematic
+Status: **plan only, for Rylan's approval** (msg549). Revision 2 answers the
+independent review; the mapping table is at the end. There is no schematic
 work and no code here, and nothing is flashed. The hardware is a work in
 progress, so every hardware statement below is an assumption to confirm
 (section 9).
@@ -272,9 +273,17 @@ timing:
   generalised to N phases. Inputs: each profile's airtime function, its MTU
   (255 B; the FIFO is 256 B, extendable to 1 KB, report B1) and turnaround
   times.
-- **Yields cost little here.** A YIELD is about 10 B, which takes 0.2 ms on
-  FLRC 650. So tail grants to ground nodes (round-robin among nodes with
-  backlog) are allowed on LR2021 profiles.
+- **Cycle structure** (radio-link-classes 5.3, rules Y1/Y2):
+  - the root phase;
+  - one fixed **safety reservation** per listed ground node, sized for its
+    safety budget plus guards: 2–11 ms on FLRC;
+  - then an **adaptive data region**.
+- **Data region.** Owners hand over by E or YIELD (about 10 B, 0.2 ms on
+  FLRC 650). Leftover time goes round-robin to nodes that reported backlog,
+  subject to the skipping rules in radio-link-classes 5.5.
+- **Safety frames never use the data region.** They wait for their node's
+  next reservation, so W_abort ≤ S + air(P) holds whatever the data region
+  does.
 - **Mesh size.** **N ≤ 8 nodes on FLRC profiles; N = 3 on LoRa SF ≥ 9**, where
   a phase holding a safety frame costs hundreds of ms (table in 4.2).
 - **Packing.** Several SEDSnet frames per LR2021 packet, up to the MTU, each
@@ -308,15 +317,32 @@ cycle S for its phase, then its own airtime. The bound is
 Airtimes are worked out in 4.2. The D column is an example downlink
 allowance, not a requirement.
 
-**HEARTBEAT vs the FC's 3 s timeout.** A timeout needs m consecutive losses
-with (m + 1)·500 + S ≥ 3000 ms (radio-link-classes 11.1).
+**HEARTBEAT vs the FC's 3 s timeout** (review H6). HEARTBEAT is IMMEDIATE +
+`latest_value`, sent every 500 ms.
 
-- FLRC: m ≥ 5.
-- SF9/500: m ≥ 4.
-- SF11/500 and SF12/500: at S ≥ 2.5 s, **one** loss already breaks 3 s.
+- **If S + air(heartbeat) ≤ 500 ms**, every heartbeat gets its own phase.
+  - After m losses, the receive gap is ≤ (m + 1)·500 + S + air.
+  - A timeout then needs m ≥ 5.
+- **If S > 500 ms**, a newer heartbeat replaces the older one in the queue.
+  - The effective cadence is S, and the gap is ≤ (m + 1)·S.
+  - A timeout needs only m ≥ ⌈3000/S⌉ − 1 losses.
 
-So **SF11 and SF12 are recovery-only profiles** and never used while the FC
-is counting ground liveness (section 5.4).
+| Profile | S | air(40 B) *(est.)* | losses needed for a 3 s timeout |
+|---|---|---|---|
+| FLRC 1300 / 650 | 50 ms | < 1 ms | 5 |
+| FLRC 260 | 100 ms | about 2 ms | 5 |
+| GFSK 100k | 250 ms | about 4 ms | 5 |
+| LoRa SF7/500 | 400 ms | about 22 ms | 5 (2500 + 422 = 2922 < 3000) |
+| LoRa SF9/500 | 1000 ms | about 72 ms | **2** (3 × 1000 = 3000) |
+| LoRa SF11/500, SF12/500 | ≥ 3000 ms | – | **0–1** |
+
+So:
+
+- **SF9/500 does not meet P2** (5.4). Revision 1 made it the home profile and
+  said "m ≥ 4", which was wrong.
+- **The home profile is now S3 (LoRa SF7/500).**
+- SF9/500 is a failing-link step only.
+- SF11 and SF12 are recovery-only.
 
 ### 3.4 Front end: band paths, sequencing and timings
 
@@ -415,10 +441,10 @@ Airtimes are by hand:
 | S1 | FLRC 650 kb/s CR 3/4 | 487 kb/s | −107 dBm | 1.20 ms | 4.33 ms | DTS *(expected; measure, report B2)* |
 | S2 | FLRC 260 kb/s CR 3/4 | 195 kb/s | −111 dBm | 2.99 ms | 10.83 ms | likely < 500 kHz → hopping *(est.)* |
 | S2b | GFSK 100 kb/s (dev 50 kHz) | 100 kb/s | −110.5 dBm | 6.00 ms | 21.28 ms | narrowband → hopping (optional step) |
-| S3 | LoRa SF7 / 500 kHz | 5.47 kb/s | −122 dBm | 29.5 ms | 99.9 ms | DTS (BW 500 kHz) |
-| S4 | LoRa SF9 / 500 kHz | 1.76 kb/s | −127.5 dBm | 97.5 ms | 312.6 ms | DTS; **home profile** |
-| S5 | LoRa SF11 / 500 kHz | 0.54 kb/s | −133 dBm | 328.7 ms | 1045.5 ms | DTS; recovery only |
-| S6 | LoRa SF12 / 500 kHz | 0.29 kb/s | −135.5 dBm | 616.5 ms | 1927.2 ms | DTS; recovery/beacon only |
+| S3 | LoRa SF7 / 500 kHz | 5.47 kb/s | −122 dBm | 29.5 ms | 99.9 ms | DTS *(expected; measure the 6 dB BW)*; **home profile** |
+| S4 | LoRa SF9 / 500 kHz | 1.76 kb/s | −127.5 dBm | 97.5 ms | 312.6 ms | DTS *(measure)*; failing link only (fails P2) |
+| S5 | LoRa SF11 / 500 kHz | 0.54 kb/s | −133 dBm | 328.7 ms | 1045.5 ms | DTS *(measure)*; recovery only |
+| S6 | LoRa SF12 / 500 kHz | 0.29 kb/s | −135.5 dBm | 616.5 ms | 1927.2 ms | DTS *(measure)*; recovery/beacon only |
 | – | LoRa SF10 / 125 kHz | | −136 dBm | 698.4 ms | 2295.8 ms | **not allowed** for 64 B in US 915: narrowband dwell ≤ 0.4 s per channel |
 | – | LoRa SF12 / 125 kHz | | −141.5 dBm | 2793 ms | 9019 ms | not allowed (same) |
 
@@ -438,8 +464,8 @@ A +30 dBm front end adds 8 dB.
 standby + SetPacketType + modulation and packet parameters over SPI
 (16 MHz, DS §3.7) *(est. 0.2–0.5 ms)*, plus the PLL lock (32 µs), plus any
 band recalibration. That is negligible against the coordination: a switch
-takes effect at a cycle boundary agreed at least 4 cycles ahead (5.3). At S4
-that is ≥ 4 s; at S1, ≥ 200 ms.
+takes effect at a cycle boundary agreed at least 4 cycles ahead (5.3). At S3
+that is ≥ 1.6 s; at S1, ≥ 200 ms.
 
 ### 4.3 Regulatory limits that matter (US; Part 15)
 
@@ -447,10 +473,16 @@ that is ≥ 4 s; at S1, ≥ 200 ms.
 
 - **Digital modulation (DTS)**: 6 dB BW ≥ 500 kHz. Limits: **1 W conducted**,
   PSD ≤ 8 dBm per 3 kHz, no hopping.
+  - Whether LoRa at a 500 kHz setting qualifies depends on its measured 6 dB
+    bandwidth, which sits close to the limit. **Every "DTS" mark in 4.2 must
+    be measured** before it is relied on. If it fails, those steps fall under
+    the hopping rules.
   - LoRa at BW 500 kHz: 8 + 10·log₁₀(500/3) ≈ 30.2 dBm, so the PSD limit is
     not binding.
-- **Otherwise frequency hopping**: ≥ 50 channels with dwell ≤ 0.4 s per 20 s
-  (or ≥ 25 channels if the 20 dB BW ≥ 250 kHz), 1 W with ≥ 50 channels.
+- **Otherwise frequency hopping**, one of two cases:
+  - **≥ 50 channels**: dwell ≤ 0.4 s per 20 s, 1 W.
+  - **≥ 25 channels, if the 20 dB BW ≥ 250 kHz**: dwell ≤ 0.4 s per 10 s,
+    **0.25 W**.
 - **Antenna gain** above 6 dBi reduces the conducted limit dB for dB. A
   10 dBi ground Yagi on a DTS profile → ≤ 26 dBm conducted.
 - **Hopping per cycle** for narrowband steps: at a 50 ms cycle, each channel
@@ -544,18 +576,34 @@ any profile or power outside it.
    cycle. A node that missed every COMMIT does not switch.
 4. **Switch at the cycle boundary.** Both ends reprogram in the guard before
    the boundary (≤ 0.5 ms *(est.)*).
-5. **Fallback.**
-   - After a switch, a node that hears no frame from the root (ground) or no
-     listed node (root) within **T_lost = max(3 cycles of the new profile,
-     1 s)** reverts to the previous profile.
-   - If it still hears nothing within **T_revert = max(3 cycles of the
-     previous profile, 2 s)**, it goes to the **home profile** (S4,
-     provisioned) and stays there, listening, until it hears the root.
-   - The root does the same. Everyone therefore converges on home.
-   - **Worst stranding time** = T_lost + T_revert + one home cycle. At S1 → S0
-     that is 1 + 2 + 1 = 4 s.
-   - A bad switch can never strand the link: every node has a timeout back to
-     a common provisioned profile.
+5. **Fallback, straight to home** (review H5, M7). There is no "previous
+   profile" step.
+   - **A ground node** that hears no frame from the root for **T_lost =
+     max(3 cycles of its current profile, 300 ms)** goes to the **home
+     profile** (S3, provisioned) and listens there.
+     - This covers a node that missed every COMMIT and stayed on the old
+       profile: it hears no root, and goes home.
+   - **The root** goes to home when any node it listed before the switch is
+     silent for T_lost on the new profile.
+     - In critical phases, the root also goes home whenever any listed node
+       is silent for T_lost, switch or not.
+     - So the root never keeps running a profile that a listed node (which
+       may be the GS) cannot follow.
+   - Once on home, the root announces the switch back in its beacon, and the
+     nodes rejoin.
+   - **Worst convergence** = max(T_lost on the old profile, T_lost on the new
+     profile) + one home cycle (400 ms).
+     - Between steps S0–S2: 300 + 400 = 0.7 s.
+     - With GFSK (250 ms cycles): 750 + 400 = 1.15 s.
+     - A node already on home simply stays.
+     - So **the bound is ≤ 1.2 s**.
+   - **Against the liveness timeouts.** The longest heartbeat gap across a
+     stranding is about 1.2 s + 0.5 s + S ≤ 2.1 s. That is under the FC's 3 s
+     and the AB/VB 5 s.
+   - **Switches only happen on a failing link in critical phases** (P1), so
+     stranding is itself a failing-link event.
+   - If home also fails, every node stays on home, and the application's
+     link-loss rules apply.
 6. **Authentication.**
    - PROPOSE, ACK, COMMIT, JOIN and the sleep/wake commands (section 7) carry
      a truncated MAC: 8 B (64-bit; open question 7).
@@ -588,8 +636,11 @@ any profile or power outside it.
   `SAFETY_BOUND_EXCEEDED` upward.
 - **Rule P3.** In the PQ design's critical window (fill to reset), profile
   PROPOSEs are allowed only by P1's failing-link exception.
-- With the example numbers, the critical set is **S0–S4**. S5 and S6 are
-  recovery-only.
+- With the example numbers, the critical set is **S0–S3**. S3 is home, with
+  a W_abort bound of 497 ms and 5 losses for the 3 s liveness timeout.
+  - S4 is allowed only on a failing link, with `SAFETY_BOUND_EXCEEDED`
+    reported.
+  - S5 and S6 are recovery-only.
 
 ### 5.5 Mixed profiles in the mesh
 
@@ -727,11 +778,13 @@ it was (msg552).
 
 **Persisted state: format and integrity.**
 
-- **Where.** Two 4 KB HyperFlash parameter sectors, A and B, which the
-  bootloader can lock until reset (board sketch §5). Or records in the
-  existing persistent store, if that is chosen for the recovery secret
-  (open question 16). The keys and the recovery secret themselves stay where
-  section 8 puts them. This record holds only state.
+- **Where.** Two 4 KB HyperFlash parameter sectors, A and B, that are
+  **not** bootloader-locked (review M8): the application writes them every
+  cycle. Or records in the existing persistent store.
+  - They are separate from any sectors the bootloader locks for the recovery
+    secret (section 8).
+  - The keys and the recovery secret themselves stay where section 8 puts
+    them. This record holds only state.
 - **Record**, 64 B, little-endian:
 
   | Field | Bytes |
@@ -762,18 +815,44 @@ it was (msg552).
   - A cut during an erase only hits the sector that is not active.
   - With no valid record at all, the board comes up **awake** in normal mode
     and reports it.
-- **Wear.** At 64 records per sector, a sector is erased once every 64 cycles.
-  At 100k erase cycles *(typical NOR; verify for the S26HL512T)* that is
-  about 12.8 M records, or about 24 years at a 60 s period.
+- **Wear.** Each cycle writes about two records: the epoch at boot, and the
+  state before sleep. At 64 records per sector, a sector is erased about once
+  every 32 cycles. At 100k erase cycles *(typical NOR; verify for the
+  S26HL512T)* that is about 12 years at a 60 s period.
+- **The phase after a power cut comes from this record** (review H7a). The
+  FC may itself be off, so the RF board's application never assumes a live
+  flight state. A **mode = 1** record is cleared (mode set to awake, written
+  at once) on any of these:
+  - a PB REFUSE for phase;
+  - any pre-launch or flight evidence: an FC or VB state other than Landed or
+    Recovery on CAN, the umbilical connected, a station heard on the home
+    profile reporting a pre-launch state, or a fill, arm or Launch sequence
+    seen;
+  - an operator "stop sleeping".
+
+  A stale record therefore cannot carry recovery sleep into a pad session, a
+  reflight or a battery swap. The PB's own phase check (below) is the second,
+  independent barrier.
 
 **PB sleep-request protocol** (SEDSnet over CAN; application-declared types).
 
+0. **Entering recovery sleep.** The ground's authenticated
+   `ENTER_RECOVERY_SLEEP` command (an application-declared critical type) is
+   addressed to **both** the RF board and the PB, as SEDSnet endpoints.
+   - The PB verifies it itself and persists "recovery sleep authorised" with
+     its own monotonic sequence.
+   - Without that record the PB refuses every sleep request. This is how the
+     PB knows sleep was entered by an authenticated command (review M8).
+   - "Stop sleeping" also goes to both, and clears the PB's record.
 1. `RECOVERY_SLEEP_REQUEST {duration_s, cycle, state_seq}`, RF → PB. This is
    an application-declared critical command type under the PQ critical-type
    MAC (PQ 14.3, 14.4).
 2. The PB checks, in order:
    - its own application phase allows it (rule S1);
-   - recovery sleep was entered by an authenticated command;
+   - it holds the "recovery sleep authorised" record;
+   - **freshness**: `cycle` is exactly the PB's last accepted cycle + 1, and
+     `state_seq` is above the last one it saw. The PB keeps both counters
+     monotonic in its own flash, so a replayed request is refused;
    - `duration_s` ≤ the PB-side maximum (provisioned on the PB, for example
      3600 s; open question 18);
    - `duration_s` ≥ a minimum (for example 5 s).
@@ -783,6 +862,11 @@ it was (msg552).
 3. After the accept, the RF board flushes the SD log, writes the state record,
    and sends `RECOVERY_SLEEP_COMMIT {cycle}`.
 4. The PB cuts power within 100 ms and starts its timer for `duration_s`.
+   - **If power is not cut** within 2 s of the COMMIT (review H7b), the RF
+     board logs it and resumes normal awake operation on the home profile.
+     It never idles awake but dead.
+   - It makes a new request after one full period. Its state record shows
+     the missed cut.
 5. **Default wake.**
    - When the timer expires, the PB **always** powers the RF board.
    - If an accepted request is not committed within 10 s, the PB leaves the
@@ -791,6 +875,18 @@ it was (msg552).
      powered.
    - If the PB resets, it comes up with the RF board powered.
    - So if requests stop arriving, the board stays awake. It is never left off.
+   - **Hardware requirement** (review H7c; section 9, item 5b): the RF
+     board's power switch must **default on**. Its enable is pulled to on,
+     and the PB actively holds it off. The PB's watchdog must also run in its
+     low-power mode. Only then does a PB crash or brown-out during a sleep
+     end with the RF board powered.
+6. **Link-loss reactions** (review M8). The planned periodic RF silence
+   after landing must not trigger the AB/VB link-loss reactions, or the FC's
+   ground-timeout reaction.
+   - The link-loss abort rules apply pre-launch (including Idle).
+   - Recovery sleep is allowed only in Landed or Recovery (S1), so they do
+     not overlap.
+   - Confirming this on each board is open question 19.
 
 **SD log, one record per cycle.** It is an append-only file with records
 carrying a CRC:
@@ -880,7 +976,8 @@ Reading the table:
 - **B.** Nothing extra. The beacon chain is not needed on the flight unit at
   all. The sleep floor matters, so the sketch's gating changes are what make
   B last.
-- **C.** A PB-switched supply to the RF board with the wake timer on the PB,
+- **C.** A PB-switched supply to the RF board that defaults on, with the
+  wake timer on the PB and the PB watchdog running in low-power mode,
   a GNSS backup supply (or sparse fixes), two HyperFlash parameter sectors
   (or persistent-store space) for the state record, and the SD card. Normal
   boot is used; no fast-boot path. The TCXO comes from the LR2021 LDO, so its
@@ -1015,6 +1112,8 @@ regional table, and refuses to transmit without one (2.3).
 5a. Option C: a PB-switched supply to the RF board and a PB wake timer; a
    GNSS backup supply (V_BCKP) kept by the PB; the HyperFlash parameter
    sectors' erase endurance.
+5b. Option C: the RF power switch defaults **on** (enable pulled on, PB
+   actively holds it off), and the PB watchdog runs in its low-power mode.
 6. GNSS part, its current per fix and hot-start time; the PPS pin.
 7. Flight battery capacity and voltage, and which rails the SIS line feeds.
 8. LR2021 FIFO size configured (256 B or 1 KB), and the DIO used for
@@ -1057,8 +1156,8 @@ regional table, and refuses to transmit without one (2.3).
 14. Confirm the profile-safety rules P1–P3 (5.4) and the sleep rules S1–S5
     (7.5), including the example bounds (1500 ms safety latency, 3000 ms
     liveness).
-15. Is the home profile LoRa SF9/500 (S4)? It meets the example 1500 ms bound
-    for N = 3.
+15. Is the home profile LoRa SF7/500 (S3)? It meets P2: W_abort 497 ms, and
+    5 losses for a 3 s timeout. SF9/500 is demoted to failing-link only.
 16. Recovery-secret storage: (a) the persistent store, or (b) locked
     HyperFlash parameter sectors?
 17. v1 with one mesh-wide profile, and per-neighbour profiles later?
@@ -1066,3 +1165,21 @@ regional table, and refuses to transmit without one (2.3).
     and minimum sleep durations (example 3600 s / 5 s); the 10 s commit
     timeout; and the list of ground-changeable settings (period, window,
     power, stop sleeping, stay awake, extra beacons)?
+19. Option C: confirm on AB, VB and FC that no link-loss reaction runs in
+    Landed or Recovery (6. in the PB protocol).
+
+## Review mapping (revision 2)
+
+| Review item | Where it is addressed | Change |
+|---|---|---|
+| H5 a node that missed every COMMIT was stranded | 5.3 item 5 | Straight-to-home fallback for every node; the root goes home when any listed node is silent for T_lost (always in critical phases) |
+| H6 the SF9/500 home profile failed P2 | 3.3 heartbeat table, 4.2, 5.4, OQ 15 | The heartbeat analysis is corrected for S > 500 ms (SF9/500 needs only 2 losses); the home profile is now S3 (SF7/500); the critical set is S0–S3 |
+| H7a a stale mode = 1 record | Option C, persisted state | The phase after a power cut comes from the record; the record is cleared by a PB refusal, any pre-launch or flight evidence, or "stop sleeping" |
+| H7b power not cut after COMMIT | Option C, protocol step 4 | The RF board resumes awake after 2 s and logs it |
+| H7c a PB reset must leave the RF board powered | Option C step 5, section 9 item 5b, 7.4 | Hardware requirement: switch defaults on, PB watchdog in low-power mode |
+| M7 worst stranding of 6 s | 5.3 item 5 | Bound ≤ 1.2 s; heartbeat gap ≤ 2.1 s, under 3 s (FC) and 5 s (AB/VB) |
+| M8 locked sectors, PB freshness and authorisation, link-loss | Option C persisted state, protocol steps 0, 2 and 6, OQ 19 | Unlocked state sectors; monotonic cycle and state_seq on the PB; the PB verifies `ENTER_RECOVERY_SLEEP` itself; link-loss rules are pre-launch only |
+| LOW option C wear | Option C, persisted state | About 2 records per cycle, about 12 years at 60 s |
+| LOW 4.3 regulatory | 4.2, 4.3 | LoRa 500 kHz DTS marked "measure"; the 25-channel case corrected to 0.4 s per 10 s at 0.25 W |
+| Data region and yields (follows from H1 in radio-link-classes) | 3.2 | Fixed safety reservations plus an adaptive data region |
+| VREFBUF note | – | Ignored per Rylan (msg551): the ban does not apply to this board |
