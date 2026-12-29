@@ -971,6 +971,10 @@ async fn only_a_real_nitrogen_test_pass_clears_filled() {
 /// checked empty again (`filled` clears).
 #[tokio::test]
 async fn the_operation_checks_reset_clears_the_fill_since_the_tank_was_empty() {
+    // HITL uses no operational qualification: its reset is refused there.
+    if crate::runtime_mode::is_hitl() {
+        return;
+    }
     let (dir, state, _commands, headers) =
         crate::web::command_dispatch_tests::preauth_fixture().await;
     *state.state.lock().unwrap() = crate::types::FlightState::Idle;

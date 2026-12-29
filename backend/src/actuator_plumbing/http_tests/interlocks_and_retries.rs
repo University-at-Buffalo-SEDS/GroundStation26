@@ -31,6 +31,8 @@ async fn hitl_safety_interlocks_actual_http_receiver_changes_require_permission_
         });
         runtime.observe_pressure(Some(0.));
         runtime.observe_mass(Some(0.));
+        // Not about the fill mass limit: its 50 kg cell counts as watched.
+        runtime.mass_lock.assume_watched_for_test();
     }
     f.set_host_worker_running(true);
     let worker = tokio::spawn(crate::telemetry_task::telemetry_task(

@@ -1314,11 +1314,20 @@ async fn a_self_test_opening_nitrous_sets_filled_and_the_nitrogen_test_pass_clea
     plant.until(|rt| rt.fresh_mass(rt.now()).is_some_and(|m| m.value >= 1.0));
     assert!(plant.state.gse.lock().unwrap().mass_lock.filled());
     assert!(handle_command(&plant.state, &TelemetryCommand::CancelFill));
-    plant.until(|rt| rt.engine.status.phase == Phase::Passed);
+    // HITL's Cancel fill ends the run (Cancelled) and restores no pass.
+    let hitl = crate::runtime_mode::is_hitl();
+    let ended = if hitl {
+        Phase::Cancelled
+    } else {
+        Phase::Passed
+    };
+    plant.until(|rt| rt.engine.status.phase == ended);
     for _ in 0..20 {
         plant.step();
     }
     let rt = plant.state.gse.lock().unwrap();
-    assert!(rt.engine.status.nitrogen_passed, "the pass was restored");
+    if !hitl {
+        assert!(rt.engine.status.nitrogen_passed, "the pass was restored");
+    }
     assert!(rt.mass_lock.filled(), "Cancel fill keeps it");
 }

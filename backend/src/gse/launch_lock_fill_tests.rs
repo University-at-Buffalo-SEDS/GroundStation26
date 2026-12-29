@@ -213,6 +213,8 @@ async fn sequences_the_launch_lock_refuses_leave_filled_as_it_was() {
 /// Nitrous close stays locked. The automatic zero's refusal does not change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_limit_closes_nitrous_through_the_launch_lock_as_without_it() {
+    // The modes of the fill mass limit's own close tests (fill_safety_tests).
+    crate::mode_suite!(Normal, TestFire, Testing);
     if crate::operator_queue::isolated_case(
         module_path!(),
         "the_limit_closes_nitrous_through_the_launch_lock_as_without_it",

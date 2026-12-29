@@ -42,6 +42,8 @@ pub(super) fn advance(state: &AppState, ms: u64, vent_dump_open: bool, mass: f32
     rt.observe_valve(2, vent_dump_open);
     rt.observe_mass(Some(mass));
     rt.observe_pressure(Some(psi));
+    // Not about the fill mass limit: its 50 kg cell counts as watched.
+    rt.mass_lock.assume_watched_for_test();
 }
 pub(super) fn test_state(state: &AppState) -> Option<State> {
     state.gse.lock().unwrap().fill_dump.state()

@@ -155,6 +155,13 @@ async fn station_utilities_remain_available_in_every_flight_state() {
 async fn hitl_published_gse_buttons_follow_manual_valve_availability() {
     crate::mode_suite!(Hitl);
     let state = test_app_state().await;
+    // Not about the fill mass limit: its 50 kg cell counts as watched.
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .mass_lock
+        .assume_watched_for_test();
     for flight_state in [
         FlightState::Startup,
         FlightState::Idle,

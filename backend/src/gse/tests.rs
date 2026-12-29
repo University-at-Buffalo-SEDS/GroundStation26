@@ -720,6 +720,13 @@ async fn fill_button_requires_nitrogen_pass_then_opens_only_after_confirmations_
 {
     crate::mode_suite!(Hitl);
     let (state, sent, peer) = button_test_state().await;
+    // Not about the fill mass limit: its 50 kg cell counts as watched.
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .mass_lock
+        .assume_watched_for_test();
     assert!(handle_command(&state, &TelemetryCommand::StartFill));
     assert!(sent.lock().unwrap().is_empty());
     {
@@ -826,6 +833,13 @@ async fn button_rejections_are_visible_and_do_not_enqueue_valve_actions() {
     crate::mode_suite!(Hitl);
     for cmd in [TelemetryCommand::NitrogenTest, TelemetryCommand::StartFill] {
         let (state, sent, peer) = button_test_state().await;
+        // The engine's own refusal: the fill mass limit's cell counts as watched.
+        state
+            .gse
+            .lock()
+            .unwrap()
+            .mass_lock
+            .assume_watched_for_test();
         state
             .gse
             .lock()
