@@ -35,7 +35,10 @@ fitted:
 - STM32H735 (550 MHz), HyperFlash plus **8 MB** HyperRAM, as on H7-Prototype;
 - Semtech **LR2021** radio, with a sub-GHz path and a 2.4 GHz path;
 - RF switches, an external PA and LNA, and forward/reflected power detectors;
-- a separate beacon transmit chain (DAC IF → PLL/mixer → PA);
+- a separate beacon transmit chain (DAC IF → PLL/mixer → PA) on the
+  flight unit: **TX-only**, a last-resort locator that the team picks up by
+  hand with a VNA. It is not a link and is **not used for coordination**
+  (Rylan, msg576);
 - dual-band GNSS with PPS;
 - a 32 MHz TCXO powered from the LR2021.
 
@@ -141,9 +144,18 @@ patent rights**.
 
 ---
 
-## 5. Beacon and post-landing options (undecided)
+## 5. Post-landing power options (B or C undecided)
 
-All three options share these safety rules:
+**Decided (Rylan, msg576):**
+
+- The main radio (the LR2021 link) is the **only link**, also after
+  landing. Nothing coordinates through the beacon, and nothing wakes on it.
+- The beacon is TX-only, on the rocket only: a last-resort locator, picked
+  up by hand with a VNA. It is independent of options B and C.
+- Option A (the ground transmits a beacon, the rocket listens) is
+  **dropped**.
+
+Both remaining options share these safety rules:
 
 - sleep or power-down **only after landing**, in phases the application
   declares; **never pre-launch or in flight**;
@@ -151,14 +163,14 @@ All three options share these safety rules:
 - the location keeps being sent;
 - sleep and wake commands are authenticated.
 
-| | A: ground transmits, rocket listens | B: AirTag style | C: Power Board power-cycles the RF board |
-|---|---|---|---|
-| How | Ground boards send a beacon; the rocket opens short listen windows and sends its location now and then | Rocket wakes, sends ID and position, listens briefly for a ground reply, sleeps; the ground listens all the time | Same job as B, but between wake-ups the Power Board cuts the RF board's power completely |
-| Rocket hardware | LR2021 duty-cycled receive (or the beacon chain as a receiver) | LR2021 only | LR2021 only; PB-switched supply |
-| Beacon chain on the flight unit | only if the LR2021 can't receive the beacon band | not needed (optional DF tone) | not needed (optional DF tone) |
-| What limits battery life | the board's sleep floor | the board's sleep floor | the boot energy per cycle; no floor |
-| Example life, 1000 mAh, 60 s period *(est.)* | about 3.5–13 days, depending on the floor | about 3.5–13 days | about 18 days |
-| Time for the ground to reach the rocket | ≤ one listen period | ≤ one period | ≤ one period + boot |
+| | B: AirTag style | C: Power Board power-cycles the RF board |
+|---|---|---|
+| How | Rocket wakes, sends ID and position on the main radio, listens briefly on it for a ground reply, sleeps; the ground listens all the time | Same job as B, but between wake-ups the Power Board cuts the RF board's power completely |
+| Rocket hardware | LR2021 only | LR2021 only; PB-switched supply |
+| Locator beacon | separate, TX-only last resort; not part of the cycle | separate, TX-only last resort; not part of the cycle |
+| What limits battery life | the board's sleep floor | the boot energy per cycle; no floor |
+| Example life, 1000 mAh, 60 s period *(est.)* | about 3.5–13 days, depending on the floor | about 18 days |
+| Time for the ground to reach the rocket | ≤ one period | ≤ one period + boot |
 
 **Option C, as Rylan described it.**
 
@@ -167,7 +179,7 @@ All three options share these safety rules:
   double-buffered with a sequence number and CRC, so it survives a power cut
   mid-write.
 - **On each power-up** (normal boot time is fine) the board does its job:
-  GNSS fix, beacon, short listen window. It **saves a record to SD**, then
+  GNSS fix, location report on the main radio, short listen window. It **saves a record to SD**, then
   asks the Power Board to cut its power for X seconds.
 - **The sleep request** is an authenticated SEDSnet command. The Power Board
   checks its live phase, caps the duration, and **always** powers the board
@@ -176,7 +188,7 @@ All three options share these safety rules:
 - **During the listen window the ground can change** the period, or tell the
   board to stop sleeping.
 
-**Board facts that shape all three options:**
+**Board facts that shape both options:**
 
 - The sleep floor is about 8–15 mA as drawn, about 1–2 mA with gating
   changes *(est.)*.
@@ -199,7 +211,9 @@ radio plan:
 3. **Front end.** The HMC7992 control lines; the PA and LNA parts, enables,
    bias and settle times; PA gain and current.
 4. **Beacon chain.**
-   - Which side transmits, on what band, at what IF rate?
+   - Answered (msg576): the flight unit transmits, TX-only, as a locator
+     found by hand with a VNA; nothing receives it in the system. Still
+     open: the band and the IF rate.
    - The H735 DAC is about 1 MSPS, not 10+ MSPS, and there is one DAC with
      two outputs. PA4 is taken by USB_FAULT, and the 12 V trim needs the
      other. Is an external DAC needed?
@@ -243,8 +257,8 @@ The VREFBUF ban does not apply to this board (Rylan, msg551).
    material?
 8. Mixed RFD900x/LR2021 fleets: documented only for now. Which way later:
    bridge at the GS, fly both RF boards, or replace everything?
-9. Beacon and post-landing: option A, B or C? Which band? Is a DF tone
-   wanted?
+9. Post-landing: option B or C (A dropped, msg576)? The locator beacon's
+   band, and what signal is easiest to find by hand with a VNA?
 10. The battery capacity, and the sleep currents of the MCU, GNSS and
     regulators?
 11. Is there an LSE crystal for the RTC in sleep? (Today VBAT is on 3V3D.)
@@ -276,7 +290,8 @@ The VREFBUF ban does not apply to this board (Rylan, msg551).
 - **FC 3 s ground timeout:** a profile needs a cycle ≤ 500 ms so that 5
   consecutive losses are needed. SF9/500 (1 s cycle) times out after 2.
 - **Post-landing energy per cycle** *(est.)*:
-  - location beacon (SF11/500, 40 B, +14 dBm): about 7 mA·s;
+  - location report on the main radio (SF11/500, 40 B, +14 dBm): about
+    7 mA·s;
   - plus MCU about 26 mA·s, plus GNSS hot fix about 60 mA·s;
   - option C adds about 46 mA·s for the boot and the SD write;
   - a GNSS cold fix (about 900 mA·s) wipes out option C's gain, so C needs a

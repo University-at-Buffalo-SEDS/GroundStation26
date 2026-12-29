@@ -7,7 +7,9 @@ rocket, one at the ground station, and one at the RRLS. Each has:
 - a Semtech LR2021 radio;
 - an amplifier and antenna-health sensing;
 - GNSS;
-- a separate beacon transmitter.
+- a separate beacon transmitter (used on the rocket only): TX-only, a
+  last-resort locator picked up by hand with a VNA, not used for
+  coordination.
 
 Today's RFD900x radios stay in use until this design is finished.
 
@@ -43,18 +45,20 @@ faults are reported.
   only to modes that keep ABORT and the flight computer's 3-second link
   check working.
 
-**After landing (needs a decision).**
+**After landing (needs a decision between B and C).**
 
-- **A.** The ground transmits a beacon, and the rocket listens now and then.
-- **B.** AirTag style: the rocket wakes, says where it is, listens briefly,
-  and sleeps again.
+The main radio stays the only link after landing (option A, a ground
+beacon the rocket listens for, is dropped).
+
+- **B.** AirTag style: the rocket wakes, says where it is on the main radio,
+  listens briefly, and sleeps again.
 - **C.** Like B, but the Power Board switches the radio board fully off
   between wake-ups.
   - The board remembers its state, does its job and logs to SD, then asks to
     be switched off for a while.
   - The Power Board always switches it back on.
 
-In every option there is no sleeping before launch or in flight, and if
+In both options there is no sleeping before launch or in flight, and if
 anything goes wrong the board stays awake.
 
 **Facts worth knowing.**
