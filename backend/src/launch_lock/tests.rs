@@ -44,6 +44,8 @@ fn locked(state: &AppState) {
         );
         assert!(!state.is_command_allowed(&cmd), "{cmd:?} must be refused");
     }
+    // Auto cold flow has its own routes; they ask by name (gse::cold_flow).
+    assert_eq!(refusal(state, "AutoColdFlow"), Some(SEQUENCE_REASON));
     // ABORT is never locked, nor are Cancel, Pause and the Launch itself.
     for cmd in [
         C::Abort,

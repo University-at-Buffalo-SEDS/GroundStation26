@@ -17,3 +17,5 @@ include!("cold_flow_tests/preparation_and_pause.rs");
 include!("cold_flow_tests/sequence_and_nitrogen_hold.rs");
 
 include!("cold_flow_tests/pressurise_refusals.rs");
+
+include!("cold_flow_tests/launch_lock.rs");

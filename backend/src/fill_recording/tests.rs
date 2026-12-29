@@ -948,10 +948,7 @@ async fn a_launch_during_the_recorded_fill_preparation_stops_the_fill_before_it_
         "the fill reached its last check: {status} {body}"
     );
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(
-        body.contains(crate::launch_lock::SEQUENCE_REASON),
-        "{body}"
-    );
+    assert!(body.contains(crate::launch_lock::SEQUENCE_REASON), "{body}");
     assert!(
         f.sent.lock().unwrap().is_empty(),
         "no fill output: {:?}",

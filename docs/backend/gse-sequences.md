@@ -191,8 +191,12 @@ Over the same window the sequences that move valves do not start either (Rylan,
 during launch: no sequence starts until the launch ends (Cancel, Pause and ABORT still
 work)". A recorded fill answers "StartFill not sent: " and that text, also when the
 Launch is pressed while the fill is being prepared: the station checks again right
-before the fill starts. `CancelFill`, `PauseFill`, `EndFillDumpTest` and `Abort` stay
-open.
+before the fill starts. Auto cold flow (`AutoColdFlow`) is locked the same way: its
+status serves `start_available: false` with that reason, and `POST
+/api/gse/cold-flow/start`, a Resume of a paused cold flow and `POST
+/api/gse/cold-flow/release` are refused with it (409); the start is checked again right
+before the run begins. `CancelFill`, `PauseFill`, `EndFillDumpTest`, the cold flow's
+Cancel and Pause, and `Abort` stay open.
 
 The lock holds while the press is admitted and handled, while it is held for the
 loadcell zero or waits for the quick disconnect, and after the Launch was sent. It ends:

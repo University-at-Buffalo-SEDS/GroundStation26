@@ -57,10 +57,11 @@ pub(crate) const LONGEST_MS: u64 = 20_000;
 const WAIT_MS: u64 = 2_000;
 
 /// The sequences that move valves, refused from the Launch press until the
-/// launch ends too (Rylan, 2026-12-28), and the fill and dump test's start and
-/// its Dump opening. Cancel fill, Pause fill, ending the fill and dump test and
-/// ABORT stay open.
-pub(crate) const SEQUENCES: [&str; 7] = [
+/// launch ends too (Rylan, 2026-12-28), the fill and dump test's start and its
+/// Dump opening, and Auto cold flow (start and Resume; its own routes ask
+/// here, `gse::cold_flow`). Cancel fill, Pause fill, ending the fill and dump
+/// test, the cold flow's Cancel and Pause and ABORT stay open.
+pub(crate) const SEQUENCES: [&str; 8] = [
     "StartFill",
     "ContinueFillSequence",
     "NitrogenTest",
@@ -68,6 +69,7 @@ pub(crate) const SEQUENCES: [&str; 7] = [
     "Turbocharge",
     "StartFillDumpTest",
     "OpenDumpForTest",
+    "AutoColdFlow",
 ];
 
 /// The commands by hand that the lock refuses (action-policy control names).

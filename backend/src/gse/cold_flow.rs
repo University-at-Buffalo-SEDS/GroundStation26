@@ -556,6 +556,13 @@ fn perform(
         if !ground_permitted(state) {
             return Err("Cold-flow admission changed or Stop/Launch is active".into());
         }
+        // A Resume or a release moves the cold flow's valves again: not
+        // during a launch. Cancel and Pause stay open.
+        if matches!(request, Request::Resume | Request::Release)
+            && let Some(reason) = crate::launch_lock::refusal(state, "AutoColdFlow")
+        {
+            return Err(reason.into());
+        }
         let retired = if matches!(request, Request::Resume) {
             super::try_commands_retired(state)
         } else {
@@ -697,6 +704,8 @@ pub(super) fn status(state: &AppState) -> Status {
         && crate::sequence_access::disabled_command(state, "AutoColdFlow")
     {
         crate::sequence_access::DISABLED_REASON
+    } else if !owned && crate::launch_lock::refusal(state, "AutoColdFlow").is_some() {
+        crate::launch_lock::SEQUENCE_REASON
     } else if let Some(reason) = fill_dump.filter(|_| !owned) {
         reason
     } else if owned || busy {
@@ -785,6 +794,10 @@ fn recording_preflight(
         return Err(PreparationError::Invalid(
             crate::sequence_access::DISABLED_REASON,
         ));
+    }
+    // No sequence starts during a launch (launch_lock).
+    if let Some(reason) = crate::launch_lock::refusal(state, "AutoColdFlow") {
+        return Err(PreparationError::Invalid(reason));
     }
     preparation_ownership(state, requested)?;
     if matches!(
@@ -946,6 +959,11 @@ async fn start(
                 return Err(PreparationError::Invalid(
                     crate::sequence_access::DISABLED_REASON,
                 ));
+            }
+            // Checked again right before the start: a Launch may have been
+            // pressed while the recording was prepared (launch_lock).
+            if let Some(reason) = crate::launch_lock::refusal(&state, "AutoColdFlow") {
+                return Err(PreparationError::Invalid(reason));
             }
             // Under the dispatch gate, as the OTA interlock is set.
             if state.ota_interlock.sequence_refusal().is_some() {
@@ -1181,6 +1199,8 @@ pub(super) fn controls(
         .ticket;
     let owned = permitted(state, ticket);
     let retired = commands_retired(state);
+    // Before the valves' lock is taken (launch_lock reads the flight state).
+    let launch_locked = crate::launch_lock::refusal(state, "AutoColdFlow");
     let rt = state.gse.lock().unwrap();
     let session = rt.cold_flow.as_ref().filter(|s| s.active())?;
     let input = input(&rt, state, simulation, interlocked);
@@ -1213,6 +1233,8 @@ pub(super) fn controls(
         ColdPhase::Paused if !retired || session.pending.is_some() => {
             Err(super::RETIREMENT_PENDING.into())
         }
+        // No valve-moving sequence starts again during a launch.
+        ColdPhase::Paused if launch_locked.is_some() => Err(launch_locked.unwrap_or_default().into()),
         // Shown before a press: Resume pressurises again (`perform` refuses
         // the same).
         ColdPhase::Paused => match super::overpressure::cold_flow_refusal(state, &rt) {

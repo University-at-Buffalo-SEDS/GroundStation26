@@ -793,8 +793,12 @@ Full description: [backend/gse-sequences.md](backend/gse-sequences.md#locked-dur
 - Over the same window `StartFill`, `ContinueFillSequence`, `NitrogenTest`, `ValveSelfTest`,
   `Turbocharge`, `StartFillDumpTest` and `OpenDumpForTest` are served with `enabled: false`
   and `disabled_reason` "Locked during launch: no sequence starts until the launch ends
-  (Cancel, Pause and ABORT still work)", and refused. `CancelFill`, `PauseFill`,
-  `EndFillDumpTest` and `Abort` stay available.
+  (Cancel, Pause and ABORT still work)", and refused. Auto cold flow too:
+  the GSE status's `cold_flow` serves `start_available: false` with that `reason`, the cold
+  flow's Resume control is served unavailable with it, and `POST /api/gse/cold-flow/start`,
+  Resume and `POST /api/gse/cold-flow/release` answer 409 with it. `CancelFill`,
+  `PauseFill`, `EndFillDumpTest`, the cold flow's Cancel and Pause, and `Abort` stay
+  available.
 - The station refuses those commands meanwhile (HTTP 403 or 409 with the reason in the body,
   and a notification); `Abort` is never locked. The policy is broadcast again when the lock
   begins and when it ends. An ABORT ends the lock at once, and it stays ended for that
