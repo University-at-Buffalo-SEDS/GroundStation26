@@ -849,3 +849,47 @@ fn frame_bound_and_signed_identity_role_tamper_checks() {
         .is_err()
     );
 }
+/// The radio writer recognises an RRLS operator's manual Abort in its sealed
+/// request (link v2: it is never dropped for size), and the bound of the
+/// largest one (MAX_ACTOR) is its real length.
+#[test]
+fn a_sealed_abort_request_is_recognised_and_bounded() {
+    let (_root, _p, r, _primary, rr, _pview, rview) = connected();
+    let actor = "u".repeat(wire::MAX_ACTOR);
+    let abort = rr
+        .request(
+            &r,
+            rview,
+            Mode::Hitl,
+            [6; 16],
+            actor.clone(),
+            Operation::Command("Abort".into()),
+        )
+        .unwrap();
+    assert!(is_abort_request_unchecked(&abort));
+    assert_eq!(abort.len(), MAX_ABORT_REQUEST_WIRE);
+    for command in ["Pilot", "StartFill"] {
+        let other = rr
+            .request(
+                &r,
+                rview,
+                Mode::Hitl,
+                [7; 16],
+                actor.clone(),
+                Operation::Command(command.into()),
+            )
+            .unwrap();
+        assert!(!is_abort_request_unchecked(&other), "{command}");
+    }
+    let short = rr
+        .request(
+            &r,
+            rview,
+            Mode::Hitl,
+            [8; 16],
+            "op".into(),
+            Operation::Command("Abort".into()),
+        )
+        .unwrap();
+    assert!(is_abort_request_unchecked(&short));
+}

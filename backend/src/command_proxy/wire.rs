@@ -216,6 +216,30 @@ fn append_observation(wire: &mut Vec<u8>, observation: &[u8]) -> Result<()> {
     wire.extend(observation);
     Ok(())
 }
+/// Bytes of a sealed envelope before its message: magic, message type, the
+/// three identities, session, sequence, request and boot ids.
+const ENVELOPE_HEAD: usize = 3 + 1 + 3 * 8 + 4 + 4 + 16 + 16;
+/// The operator command name of a manual Abort request.
+const ABORT_COMMAND: &str = "Abort";
+/// The largest sealed Abort request: the head, mode, the longest actor, the
+/// command and the signature (205 B with MAX_ACTOR 64).
+pub(crate) const MAX_ABORT_REQUEST_WIRE: usize =
+    ENVELOPE_HEAD + 2 + MAX_ACTOR + 2 + ABORT_COMMAND.len() + 64;
+/// A sealed Request whose operation is the manual Abort, judged from its
+/// layout alone (no signature check: for the writer's classification of a
+/// frame this station sealed, never for authorisation).
+pub(crate) fn is_abort_request_unchecked(wire: &[u8]) -> bool {
+    if !wire.starts_with(MAGIC) || wire.get(3) != Some(&2) {
+        return false;
+    }
+    let Some(&actor) = wire.get(ENVELOPE_HEAD + 1) else {
+        return false;
+    };
+    let op = ENVELOPE_HEAD + 2 + actor as usize;
+    wire.get(op) == Some(&0)
+        && wire.get(op + 1) == Some(&(ABORT_COMMAND.len() as u8))
+        && wire.get(op + 2..op + 2 + ABORT_COMMAND.len()) == Some(ABORT_COMMAND.as_bytes())
+}
 pub(super) fn launch_command(name: &str) -> bool {
     matches!(
         name,

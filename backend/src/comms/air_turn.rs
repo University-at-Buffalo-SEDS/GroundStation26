@@ -156,11 +156,15 @@ pub(crate) const MESH_CONTROL_GAP_WINDOW_MS: u64 = 60;
 /// (wrapped as AV-bay or uplink data) and every other frame in it is RR mesh
 /// control. A write of mesh control alone takes the turn gap unless
 /// `control_may_bypass` (it has waited MESH_CONTROL_TURN_HOLD_MS).
-/// A mesh write carries an ABORT (the station's own, or a relayed one).
+/// A mesh write carries an ABORT: the station's own, a relayed one, or an
+/// RRLS operator's manual Abort, which travels as a command-proxy request
+/// in HOST_CONTROL (kind 11).
 pub(super) fn mesh_write_carries_abort(first: &[u8], follower: Option<&[u8]>) -> bool {
-    let abort = |bytes: &[u8]| {
-        matches!(crate::rrls::kind_of(bytes), Some(2 | 5))
-            && crate::rrls::payload_unchecked(bytes).is_some_and(is_abort_frame)
+    let abort = |bytes: &[u8]| match crate::rrls::kind_of(bytes) {
+        Some(2 | 5) => crate::rrls::payload_unchecked(bytes).is_some_and(is_abort_frame),
+        Some(11) => crate::rrls::payload_unchecked(bytes)
+            .is_some_and(crate::command_proxy::is_abort_request_unchecked),
+        _ => false,
     };
     abort(first) || follower.is_some_and(abort)
 }

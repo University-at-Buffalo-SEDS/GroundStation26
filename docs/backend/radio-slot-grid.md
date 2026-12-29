@@ -179,6 +179,14 @@ budget (`slot_grid::PLAN_V2`; same radio timing and error budgets as above):
   than its budget but within the window is sent by its actual size (a
   manual ABORT always goes through); it just loses the reservation's
   guarantee and waits for a check at which it fits.
+- An RRLS operator's manual Abort travels as a command-proxy request in
+  HOST_CONTROL (`command_proxy::is_abort_request_unchecked`). It is an
+  Abort-carrying mesh write: never dropped for size. With an actor name
+  longer than 49 B it is larger than the RRLS's 200 B slot (215 B with the
+  longest, 64 B, `MAX_ABORT_REQUEST_WIRE` 205 B plus the 5 B CRC envelope
+  and the header), so it then starts at the slot's opening into an idle
+  modem and runs late, logged (`note_late_abort_write`). Its turn handling
+  is otherwise unchanged.
 - A chunked ABORT (one larger than the radio side's 192 B frame) is not
   Abort-critical in admission: its chunks are not SEDSnet packets
   (`air_turn::abort_critical_id` finds no packet id), so they go as

@@ -417,3 +417,118 @@ fn an_oversize_mesh_write_is_dropped_once_on_the_v2_grid() {
         "the oversize write never reached the wire"
     );
 }
+
+/// The layout of a sealed command-proxy Abort request with an actor of
+/// `actor` bytes (command_proxy::wire::seal); the signature is filler.
+fn proxy_abort_request(actor: usize) -> Vec<u8> {
+    let mut wire = b"CP\x01\x02".to_vec();
+    wire.resize(68, 0x11);
+    wire.push(0);
+    wire.push(actor as u8);
+    wire.extend(std::iter::repeat_n(b'u', actor));
+    wire.extend([0, 5]);
+    wire.extend(b"Abort");
+    wire.extend([0x5a; 64]);
+    wire
+}
+
+/// Coordinator re-review (row A4, a manual ABORT always goes through): an
+/// RRLS operator's manual Abort travels as a command-proxy request in
+/// HOST_CONTROL. With the longest actor (64 B) it is larger than the RRLS's
+/// 200 B slot: the late path is needed, and it is taken.
+#[test]
+fn the_largest_proxy_abort_needs_the_late_path_on_the_v2_rrls_slot() {
+    let counted = |actor: usize| {
+        proxy_abort_request(actor).len()
+            + crate::rrls::RR_CRC_OVERHEAD
+            + link_frame_v2::HEADER_BYTES
+    };
+    assert_eq!(
+        proxy_abort_request(64).len(),
+        crate::command_proxy::MAX_ABORT_REQUEST_WIRE
+    );
+    let slot = slot_grid::PLAN_V2.largest_write(SlotOwner::Rrls, false, false) as usize;
+    assert_eq!(counted(64), 215);
+    assert!(
+        counted(64) > slot,
+        "the largest proxy Abort exceeds the slot"
+    );
+    assert!(
+        counted(49) <= slot && counted(50) > slot,
+        "actors up to 49 B fit"
+    );
+}
+
+/// Coordinator re-review: a manual Abort from an RRLS operator with a 64 B
+/// username is never dropped for size on v2; it goes at the slot's opening
+/// (late, logged) and reaches the wire.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_proxy_abort_with_the_longest_username_is_never_dropped_on_v2() {
+    if !in_child("a_proxy_abort_with_the_longest_username_is_never_dropped_on_v2") {
+        return;
+    }
+    let _v2 = V2::on();
+    let (mut peer, port) = serialport::TTYPort::pair().unwrap();
+    peer.set_timeout(Duration::from_millis(5)).unwrap();
+    let mesh = Arc::new(Mutex::new(crate::rrls::Mesh::new(
+        crate::rrls::Role::Rrls,
+        1,
+    )));
+    let mut uart = UartComms::test_mesh_pty(port, mesh.clone());
+    uart.raw_uart_frame_wait.framing = LinkFraming::V2;
+    {
+        let mut capacity = rfd_capacity::Capacity::new(64000, 100, 16)
+            .with_turn_period(slot_grid::PLAN_V2.grid.period_ms);
+        capacity.enable_turn_gate();
+        uart.write_lock.lock().unwrap().radio_capacity = Some(capacity);
+    }
+    uart.enable_radio_capacity_control();
+    crate::rrls::set_takeover_for_test(false);
+    let payload = proxy_abort_request(64);
+    {
+        let mut mesh = mesh.lock().unwrap();
+        let now = mesh.now();
+        assert!(mesh.queue_command_proxy(&payload, now));
+    }
+    let refusals = slot_grid::mesh_status().size_refusals;
+    let dropped = mesh.lock().unwrap().dropped_frames_for_test();
+    let late = slot_grid::late_abort_writes_for_test();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 512];
+    for step in 0..60u64 {
+        // In and around the RRLS's slot of successive turns.
+        let local = slot_grid::local_ms(Instant::now(), crate::simulation_clock_ms());
+        slot_grid::lock_grid_for_test(Some((local, 250 * step + 185 + step % 20)));
+        let _ = uart.flush_recovery_output(0);
+        while let Ok(n) = peer.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        if out.windows(payload.len()).any(|w| w == &payload[..]) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        out.windows(payload.len()).any(|w| w == &payload[..]),
+        "the proxy Abort reached the wire"
+    );
+    assert_eq!(
+        slot_grid::mesh_status().size_refusals,
+        refusals,
+        "never refused"
+    );
+    assert_eq!(
+        mesh.lock().unwrap().dropped_frames_for_test(),
+        dropped,
+        "never dropped"
+    );
+    assert_eq!(
+        slot_grid::late_abort_writes_for_test(),
+        late + 1,
+        "sent late, logged"
+    );
+}

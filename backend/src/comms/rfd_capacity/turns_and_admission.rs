@@ -223,6 +223,21 @@ impl Capacity {
             .slot_write_fits(bytes as u64, wall, virtual_ms)
         })
     }
+    /// An Abort-carrying write larger than any window may start now, late
+    /// (TurnGate::late_abort_write_may_start). Outside the slot rules: always.
+    pub(crate) fn late_abort_write_may_start(
+        &self,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        self.gate().is_none_or(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
+            }
+            .late_abort_write_may_start(wall, virtual_ms)
+        })
+    }
     /// FEC repairs behind a write may go now (TurnGate::repair_fits).
     /// Outside the slot rules: never.
     pub(crate) fn repair_fits(

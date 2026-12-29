@@ -318,6 +318,26 @@ impl TurnGate {
         let largest = plan.largest_write(owner, safety, self.slot_alone && !safety);
         (bytes > largest).then_some((owner, largest))
     }
+    /// An Abort-carrying write larger than any window of this link may start
+    /// now, late (link version 2; a manual ABORT always goes through): at
+    /// the window's opening into an idle modem with no Abort owed, as
+    /// version 1's oversize exception. True when the slot rules do not apply.
+    pub(crate) fn late_abort_write_may_start(
+        &self,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        use super::slot_grid::WRITE_LATENCY_MS;
+        let Some(open) = self.slot_gate(wall, virtual_ms) else {
+            return true;
+        };
+        let Some((turn, phase, window)) = self.slot_window(wall, virtual_ms) else {
+            return true;
+        };
+        open && phase <= window.open_ms + WRITE_LATENCY_MS
+            && self.slot_cursor.idle(turn)
+            && !self.slot_abort_first
+    }
     /// A write of `bytes` started now fits this link's window (true when the
     /// slot rules do not apply). Link version 1: a write larger than the
     /// whole window may start at the window's opening, into an idle modem

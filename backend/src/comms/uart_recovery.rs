@@ -271,16 +271,17 @@ impl UartComms {
             // Link version 2: a mesh write no window of this link can carry
             // is dropped once, with one log line (row A4), instead of being
             // held at the head of the queue for ever. A write carrying an
-            // ABORT is never dropped (its size is bounded under the window).
+            // ABORT (an RRLS operator's command-proxy Abort included) is never
+            // dropped: a manual ABORT always goes through. If it is that
+            // large it starts at the window's opening and runs late, logged.
             let impossible = write_state.radio_capacity.as_ref().and_then(|cap| {
                 cap.slot_write_impossible(slot_bytes, false, capacity_wall, capacity_clock)
             });
-            if let Some((owner, largest)) = impossible.filter(|_| {
-                !mesh_write_carries_abort(
-                    &transmission.frame().bytes,
-                    transmission.follower_frame().map(|f| &f.bytes[..]),
-                )
-            }) {
+            let carries_abort = mesh_write_carries_abort(
+                &transmission.frame().bytes,
+                transmission.follower_frame().map(|f| &f.bytes[..]),
+            );
+            if let Some((owner, largest)) = impossible.filter(|_| !carries_abort) {
                 if let Some(cap) = write_state.radio_capacity.as_mut() {
                     cap.set_turn_bypass(false);
                 }
@@ -291,10 +292,15 @@ impl UartComms {
                     .drop_bounded_transmission(transmission);
                 continue;
             }
+            let late_abort = impossible.filter(|_| carries_abort);
             let refused = stale_gap
                 || write_state.radio_capacity.as_ref().is_some_and(|cap| {
                     !cap.turn_bypassed()
-                        && !cap.slot_write_fits(slot_bytes, capacity_wall, capacity_clock)
+                        && if late_abort.is_some() {
+                            !cap.late_abort_write_may_start(capacity_wall, capacity_clock)
+                        } else {
+                            !cap.slot_write_fits(slot_bytes, capacity_wall, capacity_clock)
+                        }
                 })
                 || write_state.radio_capacity.as_ref().is_some_and(|cap| {
                     if readback {
@@ -347,6 +353,9 @@ impl UartComms {
                     .unwrap()
                     .finish_bounded_transmission(transmission, false);
                 break;
+            }
+            if let Some((owner, largest)) = late_abort {
+                slot_grid::note_late_abort_write(owner, slot_bytes as u64, largest);
             }
             let frame_count = 1 + usize::from(transmission.follower_frame().is_some());
             let result = (|| -> TelemetryResult<()> {
