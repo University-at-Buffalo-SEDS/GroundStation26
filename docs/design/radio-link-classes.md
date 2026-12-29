@@ -1,8 +1,8 @@
 # Content-agnostic radio link: design and implementation plan
 
-Status: **implementation plan, revision 7** (msg560). Radio FEC is now
+Status: **implementation plan, revision 9** (msg560, msg561). Radio FEC is
 SEDSnet side FEC (3.8, 11), and Stage 1 is broken down item by item (12).
-The mapping is in Appendix E. One question for Rylan is left (section 14).
+The mapping is in Appendix E. No questions for Rylan are open (section 14).
 
 - Rylan answered the design questions in msg555 and msg556 (mapping in
   Appendix D).
@@ -92,7 +92,8 @@ formulas. None comes from a build.
   by the application. It covers every frame except time sync, and its repairs
   are ordinary SEDSnet frames that the driver pulls. With it, the 500 ms
   ABORT figures at 5–20 % raw loss become 0.64–1.22 s (nominal repair
-  spacing), and 4.5 s at 50 %.
+  spacing), and 2.9 s at 50 %; per window (A6) 1.4 s at 50 %. Urgent-class
+  retransmits get a repair too (msg561).
   Burst fades get no help from FEC.
 
 ---
@@ -302,7 +303,9 @@ options, never from the payload:
 - timing_sensitive;
 - retransmission: set on **every** retransmit, hop-reliable replays and
   end-to-end retransmits alike, end-to-end child retries included. A
-  re-originated send is a first send, not a retransmission (3.8 item 2).
+  re-originated send is a first send, not a retransmission. A retransmission
+  is not an FEC symbol unless the side's retransmit-repair option covers its
+  class (3.8 item 2).
 
 **`SendOptions`:**
 
@@ -457,12 +460,25 @@ unchanged.
        `send_queued_to_side_with_progress`), plus the `enqueue_e2e_child`
        retries.
      - **12.0 sets the `retransmission` hint on hop and end-to-end
-       retransmits alike, end-to-end child retries included.** None of them
-       is a symbol. The ABORT stop's owner retransmits and A6's per-window
-       retransmits are end to end. Without this rule, A6 would quietly
-       implement the "protect retransmits" option of section 14.
+       retransmits alike, end-to-end child retries included.** By default
+       none of them is a symbol. The ABORT stop's owner retransmits and A6's
+       per-window retransmits are end to end.
+     - **Exception: the retransmit-repair option** (msg561). It is a per-side
+       class mask, `FecParams.retransmit_repair_classes`, and it is **off by
+       default** (empty mask).
+       - On a side where it is set, a retransmit write whose frames are all
+         of a scheduling class in the mask **is** a symbol. Like the first
+         send, it is a k = 1 block (item 3), so its repair is a copy.
+       - The radio pull side sets it to the urgent classes, −2 and −1.
+         Which types those are comes from declarations (3.3); the library
+         holds no type names.
+       - Receipts, discovery and ordinary data (class 0 and data classes)
+         keep the first-send-only policy.
+       - The repairs stop as the first send's does (item 6): at the ack,
+         on cancel (the application cancels at Pilot due and at
+         auto-aborts-off), or by expiry.
      - **A re-originated ABORT** (3.4: new origin and sequence) is a new
-       first send, so it gets its one repair.
+       first send, so it gets its repair.
      - The reason for the policy is SEDSnet's loss simulation: protecting
        retransmissions raised p95 at 5 % loss from 98 to 141 ms with no
        fewer retransmissions, and at 50 % the extra air saturated the link.
@@ -543,7 +559,9 @@ unchanged.
        + 4 = 93 B, in different windows.
      - **RF's 60 ms burst:** about 24 ms more per window in which RF
        forwards an urgent frame (7 ms for the extra packet, 17.4 ms for a
-       FLIGHT_STATE repair). Urgent frames are commands, their state and
+       FLIGHT_STATE repair). An urgent **retransmit** from RF adds its own
+       repair in the next window as well, about 17.4 ms for a FLIGHT_STATE
+       size write. Urgent frames are commands, their state and
        ABORT. If a board sends FLIGHT_STATE periodically on the downlink,
        every such window pays this while loss is ≥ 3 %. Stage 5 measures
        it against the 5.3 RF capacity figures. The 5.2 envelope is not
@@ -556,10 +574,11 @@ unchanged.
 let radio = router.add_side_pull("radio", RouterSideOptions { max_frame_bytes: 192, .. });
 router.set_side_fec(radio, FecParams::new(2, 1, 0)   // k = 2, r = 1, no millisecond flush
     .with_flush_windows(1)                           // 12.0: the partner comes from the next window at most
-    .with_adaptive(true))?;                          // off below 2 % loss, on at 3 %, probes
+    .with_adaptive(true)                             // off below 2 % loss, on at 3 %, probes
+    .with_retransmit_repairs(ClassMask::URGENT))?;   // 12.0: classes −2 and −1 also get a repair per retransmit (default: none)
 ```
 
-C: `seds_router_set_side_fec(r, side, &(SedsFecParams){ .k = 2, .r = 1, .flush_windows = 1, .adaptive = 1 })`.
+C: `seds_router_set_side_fec(r, side, &(SedsFecParams){ .k = 2, .r = 1, .flush_windows = 1, .adaptive = 1, .retransmit_repair_classes = SEDS_CLASS_MASK_URGENT })`.
 
 - On a pull side the unit is always the write. Nothing else needs setting.
 - Explicit parameters send on a side with several peers (station, RRLS and
@@ -582,15 +601,28 @@ without (5.2).
 - **At a 500 ms retransmit**, window n + 1 holds no ABORT retransmit:
   windows are at most 330 ms apart. So the repair fits: 195 B, or 275 B at
   the budget, against 297 B.
-- **With A6**, window n + 1 also holds the retransmit, which is older and so
-  goes first. A real pair plus its repair is 185 + 195 = 380 B:
-  - **without an RRLS (531 B)** both fit;
-  - **with an RRLS (297 B)** the repair waits. It expires after two windows,
-    or is dropped at the ack. The RRLS repeat is then the extra copy.
+  The same holds for each retransmit's repair: a retransmit in window m has
+  its repair in window m + 1, at most 330 ms later, and the next retransmit
+  is at least 500 ms later. So the station sends at most one ABORT repair
+  per window.
+- **With A6**, each window holds the retransmit (older, so first) and the
+  repair of the previous window's write. A real pair plus a repair is
+  185 + 195 = 380 B, and a budget pair plus its repair is 247 + 275 = 522 B:
+  - **without an RRLS (531 B)** both fit, every window until the ack;
+  - **with an RRLS (297 B)** the repair does not fit. Each window's
+    retransmit is older than the waiting repair, so the repair keeps
+    waiting and expires after two windows, or is dropped at the ack. At
+    most two such repairs are queued. The RRLS repeat is then the extra
+    copy.
 
-**Bound.** There is at most one repair per protected write. For ABORT that is
-one copy per origination, on the first transmission only, never one per
-window. It is dropped at the ack.
+**Bound.** There is at most one repair per protected write, and only first
+sends and urgent-class retransmits are protected.
+
+- For ABORT that is one copy per transmission of the pair.
+- Under A6 without an RRLS, that means about two copies of the pair per
+  window until the ack.
+- Every repair stops at the ack, on cancel (Pilot due, auto-aborts-off), or
+  two windows after its block closed.
 
 ---
 
@@ -865,7 +897,7 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 | L14 | Station `reliable_retransmit_ms` | 400 ms × 12 | 500 ms × 10: span 5 s nominal, up to about 8.3 s at the worst attempt spacing of 830 ms | approved (msg560) |
 | L16 | Runtime property merging (H-A) | n/a | learned properties never change classes, the Safety link class or safety bits; only max waits merge | approved (msg560) |
 | L17 | Launch frames through a hop that has not learned the schema (M-B) | n/a | cannot happen on the relays and consumers that compile the essentials in; elsewhere forwarded as unknown at priority 0 with no reliable handling at that hop | approved (msg560) |
-| L18 | FEC on Launch frames (M3) | not covered (the writer's command exclusion) | SEDSnet side FEC on the radio pull side (3.8). The first transmission of a Launch write is a k = 1 block (class −1), so its repair is a copy of the write, made by SEDSnet. It goes in a write of its own, normally in the next window. Retransmissions, hop and end to end, are not protected. A queued repair is dropped at the hop ack, when its handles are cancelled, or two windows after its block closed | approved (msg560) |
+| L18 | FEC on Launch frames (M3) | not covered (the writer's command exclusion) | SEDSnet side FEC on the radio pull side (3.8). Every transmission of a Launch write (first send and each retransmit, through the radio side's retransmit-repair option for classes −2/−1, msg561) is a k = 1 block (class −1), so its repair is a copy of the write, made by SEDSnet. It goes in a write of its own, normally in the next window. Receipts keep first-send-only. A queued repair is dropped at the hop ack, when its handles are cancelled, or two windows after its block closed | approved (msg560) |
 | L15 | Launch round trip vs retransmit | about 400 ms retransmit | the worst round trip (369 + FC + 280 ms) can exceed 500 ms; more absorbed and re-receipted FLIGHT_COMMAND retransmits | approved (msg560) |
 
 **Unchanged:**
@@ -909,7 +941,7 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 | A24 | Automatic ABORT after Launch acceptance (H-B) | n/a | never re-originated after Launch acceptance; pending send cancelled at the auto-aborts-off point | approved (msg560) |
 | A25 | FC handling of a re-delivered untimed ABORT (M-A) | the FC's untimed path calls `fc_recovery_manual_stop(0)` (`fc_recovery_owner.c:520`), and its same-source check excludes 0 (`:134`), so `advance_epoch()` runs on every delivery | the header stamp is passed on the untimed path; the same stamp is acknowledged only (as A20) | approved (msg560) |
 | A26 | Runtime property merging (H-A) | n/a | as L16 | approved (msg560) |
-| A27 | FEC on ABORT and its FLIGHT_STATE (M3) | not covered (the writer's ABORT-critical exclusion) | SEDSnet side FEC (3.8). The first ABORT pair write is a k = 1 block (class −2), so its XOR repair is a copy of the write: 190 B for a real pair (one frame), 265 B at the budget (two pieces). SEDSnet's FEC makes it, in a write of its own, normally in the next window. **One per origination (a re-origination is a new one), never one per window.** Retransmissions, hop and end to end, are not protected. Dropped at the hop ack, when its handles are cancelled (Pilot, auto-aborts-off), or two windows after its block closed. With A6 and an RRLS it usually does not fit beside the retransmit, and is dropped | approved (msg560) |
+| A27 | FEC on ABORT and its FLIGHT_STATE (M3) | not covered (the writer's ABORT-critical exclusion) | SEDSnet side FEC (3.8). Every ABORT pair write (first send, each retransmit, and each re-origination) is a k = 1 block (class −2), so its XOR repair is a copy of the write: 190 B for a real pair (one frame), 265 B at the budget (two pieces). SEDSnet's FEC makes it, in a write of its own, normally in the next window. Retransmits are covered through the radio side's retransmit-repair option for classes −2/−1 (msg561; off by default). **One repair per write**: under A6 without an RRLS, about two copies of the pair per window until the ack. Dropped at the hop ack, when its handles are cancelled (Pilot due, auto-aborts-off), or two windows after its block closed. With A6 and an RRLS the repair does not fit beside the retransmit, and expires | approved (msg560) |
 
 ---
 
@@ -977,24 +1009,26 @@ All of these follow from three things:
   plus a 330 ms wait (free yields): 830 ms with a 500 ms retransmit, and
   330 ms with A6.
 - **FEC model, from the 3.8 rules:**
-  1. **Only the first transmission is a symbol.** Retransmissions, hop
-     and end to end, are not protected. Today SEDSnet skips only hop
-     replays; 12.0 extends the rule to end-to-end retransmits (3.8 item 2).
-  2. **ABORT and Launch writes are k = 1 blocks** (class −2 and −1). So the repair is a copy of the write, in a modem packet of its
-     own. The first attempt fails only if both the write and its repair are
-     lost: **p²**. Later attempts fail with **p**.
+  1. **Every ABORT and Launch transmission is a symbol.** That covers the
+     first send and every retransmit: the radio side's retransmit-repair
+     option covers classes −2 and −1 (3.8 item 2, msg561). Receipts and
+     data keep first-send-only.
+  2. **ABORT and Launch writes are k = 1 blocks** (class −2 and −1). So
+     each repair is a copy of its write, in a modem packet of its own. An
+     attempt fails only if both the write and its repair are lost:
+     **p²** per attempt.
   3. **Nominal repair spacing: the repair arrives one window (250 ms)
      after the write**, as in revision 6. It falls due at the next window
      start, and goes first unless an older Safety frame is due.
      - **Worst case.** The next `link_begin_window` can be 330 ms away, and
        under A6 the repair then shares that window with the retransmit.
        With a 330 ms repair delay the FEC columns become:
-       - ABORT at 500 ms: 720, 720, 1220, 2050, 3710 and 4540;
-       - per-window: 720, 720, 720, 1050, 1710 and 2040;
-       - Launch: 699, 699, 1199, 2029, 3689 and 4519.
+       - ABORT at 500 ms: 720, 720, 1220, 1550, 2380 and 2880;
+       - per-window: 720, 720, 720, 1050, 1380 and 1380;
+       - Launch: 699, 699, 1199, 1529, 2359 and 2859.
 
-       Only the 5 % and 10 % rows change; for example, per-window at 5 %
-       is 720, not 640.
+       No row moves by more than 80 ms; for example, per-window at 5 % is
+       720, not 640.
      - **Best case, and a caveat.** With free yields the next window can
        start about 76 ms later. A repair that close behind its write tends
        to fall in the same fade, so it is less independent than the model
@@ -1005,16 +1039,19 @@ All of these follow from three things:
      (297 B), the repair does not fit beside the next window's retransmit
      and expires (3.8). The RRLS repeat then gives the "with RRLS" row
      below, which is better anyway.
-- **What changed from revision 6.** Revision 6 protected every attempt and
-  used a k = 2 partner (residual p·(1 − (1 − p)²)). SEDSnet's own rules give
-  one copy-repair on the first attempt only. The numbers improve at 10–30 %
-  and get worse at 40–50 % (at 500 ms: 4540 ms against 3710 ms at 50 %).
+- **What changed from revisions 6 and 7.**
+  - Revision 6 protected every attempt with a k = 2 partner: residual
+    p·(1 − (1 − p)²).
+  - Revision 7 gave a copy-repair to the first attempt only.
+  - Revision 9 (msg561) gives a copy-repair to every urgent attempt:
+    residual p². At 50 %, ABORT at 500 ms is 2880 ms, against 3710
+    (revision 6) and 4540 (revision 7).
 - The 99 % figure is the first time at which the probability of no delivery
   is ≤ 1 %, counting direct copies and the repair.
 
 | raw loss *p* | 5 % | 10 % | 20 % | 30 % | 40 % | 50 % |
 |---|---|---|---|---|---|---|
-| first attempt after FEC (p²) | 0.25 % | 1 % | 4 % | 9 % | 16 % | 25 % |
+| each urgent attempt after FEC (p²) | 0.25 % | 1 % | 4 % | 9 % | 16 % | 25 % |
 
 ### 11.3 ABORT and Launch at 99 %, worst case (ms; real pair, direct path)
 
@@ -1023,29 +1060,30 @@ All of these follow from three things:
 | 5 % | 1220 | 640 | 720 | 640 | 1199 | 619 | 460 / 638 |
 | 10 % | 1220 | 640 | 720 | 640 | 1199 | 619 | 460 / 638 |
 | 20 % | 2050 | 1220 | 1050 | 720 | 2029 | 1199 | 660 / 1038 |
-| 30 % | 2880 | 2050 | 1380 | 1050 | 2859 | 2029 | 860 / 1438 |
-| 40 % | 4540 | 3710 | 2040 | 1710 | 4519 | 3689 | 1260 / 2238 |
-| 50 % | 5370 | 4540 | 2370 | 2040 | 5349 | 4519 | 1460 / 2638 |
+| 30 % | 2880 | 1470 | 1380 | 970 | 2859 | 1449 | 860 / 1438 |
+| 40 % | 4540 | 2300 | 2040 | 1300 | 4519 | 2279 | 1260 / 2238 |
+| 50 % | 5370 | 2880 | 2370 | 1380 | 5349 | 2859 | 1460 / 2638 |
 
 How each row is worked out. The first copy is at 390 ms (369 ms for
-Launch), attempt *i* is at 390 + *i*·s, and the repair is at 390 + 250. The
-answer is the first event after which the miss probability is ≤ 1 %. Two
-examples:
+Launch), attempt *i* is at 390 + *i*·s, and its repair is 250 ms after
+it. The answer is the first event after which the miss probability is
+≤ 1 %. Three examples:
 
 - **20 %, 500 ms, FEC.** 390: 0.2; 640: 0.04; 1220: 0.008 ≤ 0.01 → 1220.
-- **50 %, per-window, FEC.** 390: 0.5; 640: 0.25; 720: 0.125; 1050: 0.0625;
-  1380: 0.031; 1710: 0.016; 2040: 0.0078 → 2040.
+- **50 %, 500 ms, FEC.** 390: 0.5; 640: 0.25; 1220: 0.125; 1470: 0.0625;
+  2050: 0.031; 2300: 0.016; 2880: 0.0078 → 2880.
+- **50 %, per-window, FEC.** 390: 0.5; 640: 0.25; 720: 0.125; 970: 0.0625;
+  1050: 0.031; 1300: 0.016; 1380: 0.0078 → 1380.
 
 Other rows:
 
 - **With RRLS (RAW):** ABORT at 500 ms is 559, 1389, 1389, 2219, 3049 and
   3879 ms for 5–50 % loss; per-window it is 559, 889, 889, 1219, 1549 and
   1879 ms. Repairs are not relay-repeated.
-- **If retransmissions of Safety and Control writes were protected too**
-  (section 14), the FEC columns would be:
-  - ABORT at 500 ms: 640, 640, 1220, 1470, 2300 and 2880;
-  - per-window: 640, 640, 720, 970, 1300 and 1380;
-  - Launch: 619, 619, 1199, 1449, 2279 and 2859.
+- **First send only** (the option off, as in revision 7), for comparison:
+  - ABORT at 500 ms: 640, 640, 1220, 2050, 3710 and 4540;
+  - per-window: 640, 640, 720, 1050, 1710 and 2040;
+  - Launch: 619, 619, 1199, 2029, 3689 and 4519.
 - **Reliable span.** The ABORT and Launch columns at 500 ms need ≤ 7
   attempts, which is within the 10 retries (5 s nominal span, up to 8.3 s at
   the worst 830 ms spacing). So **neither exhausts**, even at 50 % RAW.
@@ -1066,12 +1104,12 @@ The worst case is the fade, plus the next attempt, plus the air time.
 
 ### 11.5 What it means
 
-- **A6 is approved**, so ABORT runs per window (end-to-end retransmits,
-  not symbols: 3.8 item 2). Direct, with FEC and no
-  RRLS, that gives 0.64–0.72 s at 5–20 % loss, and 2.0 s at 50 %. With an
-  RRLS it is 0.56–0.89 s and 1.9 s.
+- **A6 is approved**, so ABORT runs per window, and each retransmit gets a
+  repair (3.8 item 2). Direct, with FEC and no RRLS, that gives 0.64–0.72 s
+  at 5–20 % loss, and 1.4 s at 50 %. With an RRLS the repairs rarely fit,
+  and the RRLS row applies: 0.56–0.89 s, and 1.9 s.
 - **Launch** stays on the 500 ms cadence. With FEC it gets 0.62–1.20 s at
-  5–20 % and 4.5 s at 50 %.
+  5–20 %, and 2.9 s at 50 %.
 - **Launch stays inside its retry span at 99 % for independent loss.** 7
   attempts are needed and 11 are available (the first send plus 10
   retries).
@@ -1263,12 +1301,16 @@ sync. The FEC rework (3.8) folds into Stage 1.
 
 - **Contents:**
   - the write symbol and `link_receive_write` recovery;
-  - `FecParams.flush_windows`, in Rust, C (`SedsFecParams`) and Python;
-  - k = 1 blocks for Safety- and Control-class writes;
+  - `FecParams.flush_windows` and `FecParams.retransmit_repair_classes`
+    (a class mask, empty by default), in Rust, C (`SedsFecParams`) and
+    Python;
+  - k = 1 blocks for class −2/−1 writes;
+  - the `retransmission` hint on hop and end-to-end retransmits, which are
+    symbols only when the class mask covers them;
   - repair class, priority and age;
   - repair-only writes;
-  - drop at the ack, and expiry after two windows;
-  - no urgent and ordinary frames in one write while repairs are on;
+  - drop at the ack, on cancel, and expiry after two windows;
+  - no class −2/−1 and other frames in one write while repairs are on;
   - explicit parameters on a side with several peers;
   - the compact-bundle exception does not apply to pull sides.
 - **Tests:**
@@ -1291,13 +1333,27 @@ sync. The FEC rework (3.8) folds into Stage 1.
   9. Two producers on one side (station and RRLS) decode independently.
   10. Ordinary blocks: k = 2 over windows n and n + 1, closed partial when
       no partner comes.
-  11. **End-to-end retransmits are not symbols:** an `EndToEndReplay`
-      retransmit, an A6 per-window retransmit and an `enqueue_e2e_child`
-      retry each carry the `retransmission` hint and get no repair. This
-      fails on 11.0, where end-to-end retransmits on a packed side are
-      protected.
-  12. **A re-originated ABORT** (new origin and sequence, same stamp) is a
-      first send and gets exactly one repair.
+  11. **The option off keeps first-send-only:** with an empty
+      `retransmit_repair_classes`, an `EndToEndReplay` retransmit, an A6
+      per-window retransmit, an `enqueue_e2e_child` retry and a hop replay
+      each carry the `retransmission` hint and get no repair. This fails on
+      11.0, where end-to-end retransmits on a packed side are protected.
+  12. **The option on, for classes −2/−1 only:**
+      - a class −2 or −1 end-to-end retransmit write (A6 per-window
+        included) is a k = 1 block, and its repair is a copy;
+      - a class 0 retransmit (a receipt) and a data retransmit on the same
+        side get none;
+      - another side with the option off gets none;
+      - the option names classes only. A test type declared −1 under any
+        name gets repairs, and an ABORT-named type declared class 0 gets
+        none.
+  12b. **A re-originated ABORT** (new origin and sequence, same stamp) is a
+      first send and gets its repair.
+  12c. **Retransmit repairs stop:** a queued repair of an urgent retransmit
+      is dropped at the hop ack, at end-to-end `Delivered`, when the handles
+      are cancelled (driven by the application's Pilot-due cancel and its
+      auto-aborts-off cancel), and two windows after its block closed. After
+      the Pilot-due cancel, no repair of that ABORT is pulled.
   13. **Cancel drops the repair:** cancelling the handles of a queued ABORT
       k = 1 repair's frames (the Pilot cancel) drops it, and nothing of it
       is pulled afterwards.
@@ -1490,7 +1546,7 @@ approved row:
 
 - **ABORT and Launch latency under heavy loss** roughly doubles with "stop at
   the ack" + 500 ms (section 11). A6 (approved) covers ABORT; Launch keeps
-  500 ms, and gets 4.5 s at 50 % raw loss with FEC.
+  500 ms, and gets 2.9 s at 50 % raw loss with FEC.
 - **Repairs ordered by class** may take window time from the station's
   ordinary writes (the rf-mesh model measured p50 +22 ms for managed-variable
   writes with repairs right behind data). This happens only while loss is
@@ -1510,32 +1566,22 @@ approved row:
 
 1. **The RRLS's application kinds as SEDSnet types:** a follow-up (answer
    11).
-2. **Protecting retransmissions of Safety and Control writes** (section 14).
-3. **Measured, not open:** RF net RAM (Stage 4), the time-to-learn from
+2. **Measured, not open:** RF net RAM (Stage 4), the time-to-learn from
    discovery (Risks), and RF downlink under full ground load (5.3).
 
 ---
 
 ## 14. Questions for Rylan (plain language)
 
-One real choice is left.
+None open.
 
-1. **FEC on ABORT and Launch retransmits.** Today SEDSnet's FEC skips
-   hop-reliable replays, because its loss simulation showed no fewer
-   retransmissions, worse p95, and saturation at 50 % loss. End-to-end
-   retransmits are protected today. This plan extends the skip to them
-   (3.8 item 2), so only the first send of a frame, or of a re-originated
-   ABORT, gets a repair. Should retransmits of urgent-class writes (ABORT,
-   its FLIGHT_STATE, Launch and the other −1 commands) get a repair
-   too?
-   - **Yes:** ABORT at 500 ms improves from 4.5 s to 2.9 s at 50 % loss
-     (Launch the same), and per-window from 2.0 s to 1.4 s with no RRLS.
-     The cost is one extra copy-repair per retransmit. Under A6 that is
-     about two copies of the pair per window until the ack.
-   - **No:** one copy-repair per origination, as in this note.
-   - **Recommend no.** A6 already covers ABORT in heavy loss, and with an
-     RRLS the extra repair rarely fits beside the retransmit. It also adds
-     repeats under no-needless-repeats.
+- **msg561 answered the last one: yes.** Retransmits of urgent writes
+  (class −2/−1, k = 1) also get a parity copy. Receipts and ordinary data
+  keep SEDSnet's first-send-only policy.
+- It is a per-side class-mask option, off by default, which the radio side
+  sets to the urgent classes (3.8 item 2).
+- Its repairs are bounded like the first send's: they stop at the ack, on
+  cancel, and when Pilot is due.
 
 ---
 
@@ -1711,3 +1757,14 @@ Earlier review mappings (revisions 2 and 3) are in commit 0e267d08.
 | LOW repair spacing | 11.2 (3), 11.3 headers | columns labelled nominal; 330 ms worst-case figures given; the 76 ms fade-correlation caveat |
 | LOW which ack | 3.8 item 6 | the hop receipt; end-to-end `Delivered` also counts |
 | LOW fec_sim | Stage 1 item 1.9 | re-run with the write as the symbol |
+
+### Revision 9 (msg561)
+
+| Item | Where | Change |
+|---|---|---|
+| Urgent retransmits get a repair | 3.4, 3.8 item 2, parameters | per-side class mask `retransmit_repair_classes`, off by default; the radio side sets −2/−1; receipts and data keep first-send-only; no type names |
+| Stop conditions | 3.8 items 2 and 6, Bound | ack, cancel (Pilot due, auto-aborts-off), expiry, as for the first send |
+| Budgets | 3.8 "Does it fit", item 7 | station: at most one ABORT repair per window at 500 ms; under A6 pair + repair 380 B (522 B at budget) fits only without an RRLS; RF: +17.4 ms per urgent retransmit |
+| Timing | summary, 11.2, 11.3, 11.5, Risks | p² per urgent attempt: ABORT 500 ms 2.9 s and per-window 1.4 s at 50 %; Launch 2.9 s; 330 ms worst-case figures recomputed; first-send-only kept for comparison |
+| Tests | Stage 1 tests 11, 12, 12b, 12c | option off keeps first-send-only; option on only for the masked classes; repairs stop at ack, cancel and Pilot due |
+| L18, A27, 13, 14 | 9, 10, 13, 14 | wording updated; question answered, none open |
