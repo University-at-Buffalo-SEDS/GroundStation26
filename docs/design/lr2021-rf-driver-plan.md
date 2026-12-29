@@ -657,7 +657,7 @@ in 7.5 and the per-cycle building blocks in 7.1.
 | GNSS hot fix (about 2 s at about 30 mA) | **60 mA·s** *(est.; part not chosen)* | |
 | GNSS cold fix (about 30 s at about 30 mA) | **900 mA·s** *(est.)* | |
 | Board floor while the RF board sleeps but stays powered | **8–15 mA as drawn, 1–2 mA with the sketch's gating changes** | board sketch §3 |
-| Cold boot to radio-ready on a trimmed recovery path (C) | about 0.25 s at about 40 mA = **10 mA·s** *(est.)* | below |
+| Normal boot (C) + SD record | about 1 s at about 40 mA + 0.1 s at about 60 mA = **46 mA·s** *(est.)* | below |
 
 A **wake with a position** costs E_wake ≈ 6.66 + 1.77 + 26 + 60 =
 **94.4 mA·s**, or 34.4 mA·s if it reuses the last fix.
@@ -703,60 +703,145 @@ sleeps again. The ground listens all the time and answers inside the window.
   so power is no concern there. The ground beacon chain is not used.
 - **Average current.** E_wake/T_b, plus the floor.
 
-**Option C: like B, but the Power Board (PB) power-cycles the whole RF board
-between wake-ups.**
+**Option C: like B, but the Power Board (PB) cuts the RF board's power
+between wake-ups.** The PB holds the wake timer. The RF board remembers where
+it was (msg552).
 
-- **Cycle.** The PB powers the RF board every T_b. The board cold-boots,
-  transmits, keeps its RX window, reports over CAN/SEDSnet and is powered
-  off.
-- **Floor.** Zero quiescent on the RF board. Only the PB's own sleep current
-  and its switch remain (open question 18).
-- **Fast cold boot** (a trimmed recovery path):
-  - **LaunchCore.** It verifies the confirmed slot. Proposal: CRC plus the
-    HASH-peripheral SHA-256 of the image, with the signature check
-    (ML-DSA-44, about 7 ms) kept every boot.
-  - **SparkCore POST trimmed.** Rails, LR2021 present and version, PA off and
-    the detector floor. No memory march, SD or CAN loop-back.
-  - **Then:**
-    - TCXO up through the LR2021 LDO (the H7 boots on HSI, then switches to
-      HSE);
-    - LR2021 cold start (6 ms) and a calibration, cached if the
-      calibration values can be kept;
-    - straight to the recovery profile.
-  - **Target:** about 250 ms to radio-ready *(est.)*.
-  - The pending-image confirmation (section 2) is never done on this path.
-- **PB ↔ RF coordination** over CAN with SEDSnet. The RF board, with its
-  application in the allowed phase, asks the PB for a recovery power-cycle
-  with `{T_b}`. The PB application checks its own phase (7.5). After each
-  wake the RF board sends "done" (or a received ground command) and the PB
-  cuts power. If no "done" arrives within a timeout (for example 5 s), the PB
-  cuts power anyway, and the cycle repeats.
-- **What survives a power cycle** (flash only):
-  - provisioning, keys and the recovery secret (section 8);
-  - the SEDSnet origin epoch: the PQ design's case-2 power-loss path applies,
-    so each boot starts a new epoch from the persisted counter;
-  - the last GNSS fix (see the next point);
-  - the cycle parameters, which the PB also keeps.
-- **GNSS.** A cold fix every cycle costs about 900 mA·s, which wipes out the
-  gain. Option C therefore needs either a GNSS backup supply (V_BCKP) kept on
-  by the PB, giving hot starts, or a fix only every Nth cycle (hardware
-  question, section 9).
-- **Flight beacon chain:** not needed (same as B).
+- **Cycle.**
+  1. The PB powers the RF board when its timer expires.
+  2. The board boots normally: full LaunchCore verification and the normal
+     POST. No special fast-boot path.
+  3. It reads its persisted state (below) and sees that it is in recovery
+     sleep, with cycle n and its schedule.
+  4. It does its job: a GNSS fix, the beacon TX (ID and position), and a short
+     listen window for the ground.
+  5. It appends a record to the SD log.
+  6. It saves its state.
+  7. It asks the PB to cut its power for X seconds.
+- **Floor.** Zero on the RF board between cycles. Only the PB's sleep
+  current and its switch remain (open question 18).
+- **Boot energy.** A normal boot takes about 1 s at about 40 mA (40 mA·s), and
+  the SD write about 0.1 s at about 60 mA (6 mA·s) *(est.)*. The TCXO starts
+  through the LR2021 LDO on every boot (the H7 boots on HSI, then switches to
+  HSE). The pending-image confirmation (section 2) is never done in this mode.
+
+**Persisted state: format and integrity.**
+
+- **Where.** Two 4 KB HyperFlash parameter sectors, A and B, which the
+  bootloader can lock until reset (board sketch §5). Or records in the
+  existing persistent store, if that is chosen for the recovery secret
+  (open question 16). The keys and the recovery secret themselves stay where
+  section 8 puts them. This record holds only state.
+- **Record**, 64 B, little-endian:
+
+  | Field | Bytes |
+  |---|---|
+  | magic `RSLP` | 4 |
+  | format version | 1 |
+  | mode (0 awake, 1 recovery sleep, 2 stop requested) | 1 |
+  | flags | 2 |
+  | record sequence | 4 |
+  | cycle count | 4 |
+  | period (s) | 4 |
+  | listen window (ms) | 2 |
+  | TX power step | 1 |
+  | profile id | 1 |
+  | last fix: time (Unix s), latitude and longitude (1e-7 deg), altitude (dm), fix quality, number of satellites | 16 |
+  | SEDSnet epoch counter (the PQ case-2 power-loss path: incremented and saved **before** the first TX of every boot) | 4 |
+  | highest accepted ground-command sequence (anti-replay across power cuts) | 4 |
+  | SD log position (file index, record index) | 8 |
+  | reserved | 4 |
+  | CRC32 over all bytes before it | 4 |
+
+- **Writing.** Records are appended in the active sector. When the sector is
+  full, the next record goes into the other sector, which is erased first.
+- **Reading at boot.** Scan both sectors. The valid record (magic, version
+  and CRC all good) with the highest sequence wins.
+  - A power cut in the middle of a write leaves a record with a bad CRC. It is
+    ignored, and the previous record stands.
+  - A cut during an erase only hits the sector that is not active.
+  - With no valid record at all, the board comes up **awake** in normal mode
+    and reports it.
+- **Wear.** At 64 records per sector, a sector is erased once every 64 cycles.
+  At 100k erase cycles *(typical NOR; verify for the S26HL512T)* that is
+  about 12.8 M records, or about 24 years at a 60 s period.
+
+**PB sleep-request protocol** (SEDSnet over CAN; application-declared types).
+
+1. `RECOVERY_SLEEP_REQUEST {duration_s, cycle, state_seq}`, RF → PB. This is
+   an application-declared critical command type under the PQ critical-type
+   MAC (PQ 14.3, 14.4).
+2. The PB checks, in order:
+   - its own application phase allows it (rule S1);
+   - recovery sleep was entered by an authenticated command;
+   - `duration_s` ≤ the PB-side maximum (provisioned on the PB, for example
+     3600 s; open question 18);
+   - `duration_s` ≥ a minimum (for example 5 s).
+
+   It replies `RECOVERY_SLEEP_ACCEPT {duration_s, cycle}` or a
+   `…_REFUSE {reason}`.
+3. After the accept, the RF board flushes the SD log, writes the state record,
+   and sends `RECOVERY_SLEEP_COMMIT {cycle}`.
+4. The PB cuts power within 100 ms and starts its timer for `duration_s`.
+5. **Default wake.**
+   - When the timer expires, the PB **always** powers the RF board.
+   - If an accepted request is not committed within 10 s, the PB leaves the
+     power on.
+   - If the RF board is powered and sends no request, it simply stays
+     powered.
+   - If the PB resets, it comes up with the RF board powered.
+   - So if requests stop arriving, the board stays awake. It is never left off.
+
+**SD log, one record per cycle.** It is an append-only file with records
+carrying a CRC:
+
+- cycle count and boot time;
+- GNSS fix and its time;
+- battery and rail voltages;
+- RSSI, SNR and frequency error of any ground frame heard;
+- ground commands accepted or refused;
+- the requested sleep duration and the PB's answer;
+- estimated energy used.
+
+The file is synced before the COMMIT. An SD failure is logged in the state
+flags and reported in the beacon. It never stops the cycle.
+
+**What the ground can change in the listen window.** Each change is an
+authenticated command (an application-declared critical type, PQ 14.3/14.4),
+checked against the stored ground-command sequence. It is saved in the state
+record before it is acknowledged, so it survives the next power cut.
+
+- **Period.** Within the RF board's limits and the PB's maximum.
+- **Listen window length and TX power step.** Within the regional table.
+- **"Stop sleeping."** The mode goes back to awake. The board stays powered
+  in full mesh on the home profile and sends no more sleep requests.
+- **"Stay awake for N minutes."** The board stays awake for a ground team
+  closing in, then resumes the cycle.
+- **"Send extra beacons now."** For direction finding at close range.
+
+**GNSS.** Each cycle starts GNSS from cold power. The saved last fix and time
+help: they enable aided or warm starts on many receivers. But a full cold fix
+(about 900 mA·s) every cycle would wipe out the gain. So option C wants
+either a GNSS backup supply (V_BCKP) kept on by the PB, giving hot starts, or
+a fix only every Nth cycle, sending the stored position in between (hardware
+question, section 9).
+
+**Flight beacon chain:** not needed (same as B).
 
 ### 7.3 Energy, battery life and time to locate
 
 Energy per cycle: A = 5.9 mA·s per window plus 94.4 mA·s per location frame;
-B = 94.4 mA·s; C = 104.4 mA·s (B plus the cold boot), or 944 mA·s with a GNSS
-cold fix.
+B = 94.4 mA·s; C = 140.4 mA·s (B plus a normal boot and the SD record), or
+980.4 mA·s with a GNSS cold fix.
 
 Battery life on 1000 mAh, in hours, at three board floors (*all estimates*):
 
 | Period (T_l for A, T_b for B/C) | A, floor 0 / 1.5 / 10 mA | B, floor 0 / 1.5 / 10 mA | C (no floor), GNSS hot / cold |
 |---|---|---|---|
-| 10 s | 462 / 273 / 82 | 106 / 91 / 51 | 96 / 11 |
-| 30 s | 565 / 306 / 85 | 318 / 215 / 76 | 287 / 32 |
-| 60 s | 598 / 315 / 86 | 636 / 325 / 86 | 575 / 64 |
-| 300 s | 628 / 323 / 86 | 3178 / 551 / 97 | 2874 / 318 |
+| 10 s | 462 / 273 / 82 | 106 / 91 / 51 | 71 / 10 |
+| 30 s | 565 / 306 / 85 | 318 / 215 / 76 | 214 / 31 |
+| 60 s | 598 / 315 / 86 | 636 / 325 / 86 | 427 / 61 |
+| 300 s | 628 / 323 / 86 | 3178 / 551 / 97 | 2137 / 306 |
 
 A's location frames go every 60 s, so its column flattens out at long T_l.
 
@@ -765,8 +850,11 @@ Reading the table:
 - **With the board floor as drawn (8–15 mA), the period barely matters.** All
   options last about 3–4 days, because the floor dominates.
 - **With the gating changes (1–2 mA)**, B at 300 s gives about 23 days.
-- **C removes the floor.** At 60 s it gives about 24 days (575 h), and at
-  300 s about 120 days, if GNSS hot starts are kept.
+- **C removes the floor**, at the cost of a full boot every cycle. At 60 s
+  it gives about 18 days (427 h), and at 300 s about 89 days, if GNSS hot
+  starts are kept. It beats B whenever B's floor is above about
+  (140.4 − 94.4)/T_b mA, which is 0.77 mA at 60 s. So it beats B even with
+  the gating changes.
 - **A pays for listening on top of its location frames.** It wins only when
   the ground must reach the rocket much more often than the rocket needs to
   report.
@@ -777,7 +865,7 @@ Reading the table:
 |---|---|---|---|---|---|
 | A | ≤ T_r | ≤ T_l + one beacon frame | LR2021 RX duty cycle (R1) or the chain as a receiver (R2) | beacon chain TX (or the LR2021) | only with R2 |
 | B | ≤ T_b + fix time | ≤ T_b + 0.3 s window | LR2021 only | LR2021, continuous RX | no (optional DF carrier) |
-| C | ≤ T_b + boot (about 0.25 s) + fix time (hot about 2 s; cold about 30 s) | ≤ T_b + boot + 0.3 s | LR2021 only; PB switches power | LR2021, continuous RX | no (optional DF carrier) |
+| C | ≤ T_b + boot (about 1 s) + fix time (hot about 2 s; cold about 30 s) | ≤ T_b + boot + fix + 0.3 s | LR2021 only; PB switches power | LR2021, continuous RX | no (optional DF carrier) |
 
 - **Missed exchanges.** With loss *p* per exchange, the chance the ground has
   still not heard the rocket after k cycles is *p*^k.
@@ -792,9 +880,11 @@ Reading the table:
 - **B.** Nothing extra. The beacon chain is not needed on the flight unit at
   all. The sleep floor matters, so the sketch's gating changes are what make
   B last.
-- **C.** A PB-switched supply to the RF board, a GNSS backup supply (or
-  sparse fixes), and a fast cold-boot path in LaunchCore and the main image.
-  The TCXO comes from the LR2021 LDO, so its start-up is inside every boot.
+- **C.** A PB-switched supply to the RF board with the wake timer on the PB,
+  a GNSS backup supply (or sparse fixes), two HyperFlash parameter sectors
+  (or persistent-store space) for the state record, and the SD card. Normal
+  boot is used; no fast-boot path. The TCXO comes from the LR2021 LDO, so its
+  start-up is inside every boot.
 - **An optional direction-finding carrier** (for B or C): the flight unit's
   beacon chain could send a short ASK/FSK tone after each LoRa beacon, for
   handheld DF gear. Only if Rylan wants DF. It adds the chain's PA energy per
@@ -819,9 +909,11 @@ Reading the table:
   application-declared critical type under the PQ critical-type MAC and
   command authentication (PQ 14.3, 14.4). Nobody without the keys can put the
   rocket radio to sleep, or keep it awake to drain the battery.
-- **S5 (C).** A PB that loses contact with the RF board, or sees a
-  disallowed phase, leaves the RF board **powered**. Failure means awake,
-  never off.
+- **S5 (C).** The PB cuts the RF board's power only after an
+  authenticated, accepted and committed request. The duration is capped by
+  the PB's maximum. The PB always restores power when the timer expires, and
+  on its own reset. If requests stop arriving, the board stays awake.
+  Failure means awake, never off.
 - **Driver role in every option.** The driver only runs the duty cycle it is
   given (`enter_duty_cycle` / `exit_duty_cycle`). The beacon and location
   contents are generic SEDSnet frames declared by the application.
@@ -920,9 +1012,9 @@ regional table, and refuses to transmit without one (2.3).
    whether its IF needs an external DAC; and, depending on the option
    (section 7), whether it is populated on the flight unit at all (A with R2:
    as a receiver; B/C: only for an optional DF carrier).
-5a. Option C: a PB-switched supply to the RF board; a GNSS backup supply
-   (V_BCKP) kept by the PB; whether LR2021 calibration values can be kept
-   across a power cycle.
+5a. Option C: a PB-switched supply to the RF board and a PB wake timer; a
+   GNSS backup supply (V_BCKP) kept by the PB; the HyperFlash parameter
+   sectors' erase endurance.
 6. GNSS part, its current per fix and hot-start time; the PPS pin.
 7. Flight battery capacity and voltage, and which rails the SIS line feeds.
 8. LR2021 FIFO size configured (256 B or 1 KB), and the DIO used for
@@ -970,6 +1062,7 @@ regional table, and refuses to transmit without one (2.3).
 16. Recovery-secret storage: (a) the persistent store, or (b) locked
     HyperFlash parameter sectors?
 17. v1 with one mesh-wide profile, and per-neighbour profiles later?
-18. Option C: the PB's own sleep current and its switch, the no-"done"
-    timeout, and the cold-boot trimming (which POST checks are skipped on the
-    recovery path)?
+18. Option C: the PB's own sleep current and switch; the PB-side maximum
+    and minimum sleep durations (example 3600 s / 5 s); the 10 s commit
+    timeout; and the list of ground-changeable settings (period, window,
+    power, stop sleeping, stay awake, extra beacons)?
