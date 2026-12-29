@@ -4675,6 +4675,7 @@
       "lat_index": 0,
       "lon_index": 1
     },
+    "launch_capture_window_ms": 600000,
     "live_diagram": "flight",
     "live_diagrams": {
       "integrated_ground_test": "ground_test",

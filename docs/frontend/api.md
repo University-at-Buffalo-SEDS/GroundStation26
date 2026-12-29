@@ -322,6 +322,10 @@ Critical expectations:
     - `network-topology`
 - Do not list `checklists` or `data-export`: the UI adds those tabs itself and rejects them in `main_tabs`.
 - Tab IDs must be unique.
+- `launch_capture_window_ms` (set for the served mode, `layout/normalize.rs`): how long after
+  the launch-clock anchor the dashboard keeps its launch capture, 30 000 in a test fire and
+  600 000 otherwise. Display only. A layout without it (older station, saved file): the app
+  uses the same values from `test_fire_mode`.
 - `actions_tab.actions` order is authoritative and must be rendered in-order by the frontend.
 - Action layout entries may include:
   - `illuminated: bool` to request backend-driven default illumination for that action.

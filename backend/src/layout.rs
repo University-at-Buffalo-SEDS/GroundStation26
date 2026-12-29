@@ -17,6 +17,11 @@ pub struct LayoutConfig {
     pub flight_phase_version: u8,
     #[serde(default)]
     pub test_fire_mode: bool,
+    /// How long after the launch-clock anchor the dashboard keeps its launch
+    /// capture, in ms: set for the served mode
+    /// ([`launch_capture_window_ms`]). Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_capture_window_ms: Option<u32>,
     /// Integrated ground test (served layout only; omitted when false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub igt_mode: bool,

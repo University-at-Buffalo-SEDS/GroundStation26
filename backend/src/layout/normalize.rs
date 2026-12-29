@@ -113,11 +113,21 @@ pub(super) fn normalize_flight_phases(layout: &mut LayoutConfig) -> Result<(), S
     layout.flight_phase_version = crate::types::FLIGHT_PHASE_VERSION;
     Ok(())
 }
+/// The dashboard's launch capture window for `mode`, in ms: a test fire's
+/// burn fits in 30 s, a flight is kept for 10 min.
+pub(crate) fn launch_capture_window_ms(mode: crate::station_mode::Mode) -> u32 {
+    if mode == crate::station_mode::Mode::TestFire {
+        30_000
+    } else {
+        600_000
+    }
+}
 pub(super) fn apply_runtime_layout_overrides(
     layout: &mut LayoutConfig,
     mode: crate::station_mode::Mode,
 ) {
     layout.test_fire_mode = mode == crate::station_mode::Mode::TestFire;
+    layout.launch_capture_window_ms = Some(launch_capture_window_ms(mode));
     layout.igt_mode = mode == crate::station_mode::Mode::IntegratedGroundTest;
     layout.live_diagram = Some(live_diagram_for(layout, mode));
     if crate::rrls::is_rrls() {

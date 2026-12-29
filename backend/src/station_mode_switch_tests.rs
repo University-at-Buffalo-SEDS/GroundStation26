@@ -1123,11 +1123,19 @@ async fn integrated_ground_test_is_an_in_process_switch_with_its_own_layout() {
 async fn layout_follows_the_mode_after_an_in_process_switch() {
     let _mode = thread_mode(Mode::Normal);
     let f = fixture().await;
+    let window = || {
+        crate::layout::load_layout()
+            .unwrap()
+            .launch_capture_window_ms
+    };
     assert!(!crate::layout::load_layout().unwrap().test_fire_mode);
+    assert_eq!(window(), Some(600_000));
     switch_in_process(&f, "administrator", "test_fire").await;
     assert!(crate::layout::load_layout().unwrap().test_fire_mode);
+    assert_eq!(window(), Some(30_000));
     switch_in_process(&f, "administrator", "hitl").await;
     assert!(!crate::layout::load_layout().unwrap().test_fire_mode);
+    assert_eq!(window(), Some(600_000));
 }
 
 /// The switch notes the new layout for a seeded FC hold at once (a layout
