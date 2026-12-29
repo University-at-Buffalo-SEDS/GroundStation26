@@ -379,31 +379,30 @@ fn bundle_followers_keep_backlog_order_and_stop_before_an_abort() {
     assert!(!rest.contains(&abort));
     assert_eq!(order.len(), 4);
 }
+/// Every 500 ms station HEARTBEAT goes on the radio (radio link design,
+/// answer 7): the writer never drops one from a write, whatever shares it.
+/// The FC's GND_TIMEOUT (3000 ms) then needs 5 consecutive radio losses,
+/// not 2 as with the old 1 s skip.
 #[test]
-fn a_heartbeat_is_dropped_only_beside_other_traffic_and_within_the_gap() {
-    let hb = bundle_test_frame("HEARTBEAT", "HEART_BEAT", 1, &[]);
-    let gps = bundle_test_frame("GPS_DATA", "FLIGHT_CONTROLLER", 2, &[0; 12]);
-    let gap = RADIO_HEARTBEAT_MAX_GAP_MS;
-    // FC's GND_TIMEOUT (3000 ms) must hold two consecutive radio losses.
-    assert!(3 * gap <= 3000);
-    assert_eq!(
-        radio_heartbeats_to_drop(&[&hb, &gps], Some(gap - 1)),
-        vec![0]
-    );
-    assert_eq!(radio_heartbeats_to_drop(&[&gps, &hb], Some(0)), vec![1]);
-    assert!(
-        radio_heartbeats_to_drop(&[&gps, &hb], Some(gap)).is_empty(),
-        "the gap is never exceeded"
-    );
-    assert!(
-        radio_heartbeats_to_drop(&[&gps, &hb], None).is_empty(),
-        "the first one always goes"
-    );
-    assert!(
-        radio_heartbeats_to_drop(&[&hb], Some(0)).is_empty(),
-        "never the write's only content"
-    );
-    assert!(radio_heartbeats_to_drop(&[&hb, &hb], Some(0)).is_empty());
+fn the_radio_writer_never_drops_a_station_heartbeat() {
+    let sources = [
+        include_str!("../workers.rs"),
+        include_str!("../transport.rs"),
+        include_str!("../../radio_io.rs"),
+    ];
+    for needle in [
+        "heartbeats_to_drop",
+        "heartbeat_skip",
+        "GS_RADIO_HEARTBEAT_SKIP",
+        "complete_skipped_heartbeat",
+    ] {
+        assert!(
+            sources.iter().all(|source| !source.contains(needle)),
+            "the radio writer still skips heartbeats ({needle})"
+        );
+    }
+    // 500 ms cadence, a loss margin of 5 inside 3 s.
+    assert!(5 * 500 < 3000);
 }
 #[test]
 fn bundle_followers_respect_the_size_and_class_limits() {

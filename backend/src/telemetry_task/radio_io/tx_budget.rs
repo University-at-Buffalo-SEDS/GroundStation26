@@ -52,14 +52,6 @@ impl TxDeadline {
         let now = Self::now();
         self.ready_at(now.wall, now.simulated_ms)
     }
-    /// Milliseconds since this instant, on the same clock as `ready`.
-    pub(super) fn elapsed_ms(self) -> u64 {
-        let now = Self::now();
-        match (self.simulated_ms, now.simulated_ms) {
-            (Some(then), Some(now)) => now.saturating_sub(then),
-            _ => now.wall.saturating_duration_since(self.wall).as_millis() as u64,
-        }
-    }
 }
 /// Bounds accepted bytes until the generic worker finishes the physical write.
 /// The router retains ownership of frames rejected with backpressure.

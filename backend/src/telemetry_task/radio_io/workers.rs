@@ -54,8 +54,6 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
             // Preserve their relative order on every generic packed link.
             let mut backlog = WireBacklog::new(true);
             let mut ordinary_balance = OrdinaryServiceBalance::default();
-            // Last radio write that carried the station HEARTBEAT.
-            let mut radio_heartbeat_written: Option<TxDeadline> = None;
             // Station clock (simulation_clock_ms in a sim), as the backlog's own deadlines.
             let mut last_owed_settings_turn: Option<TxDeadline> = None;
             let mut failed_writes=retained_write_retries::Retained::default();
@@ -375,28 +373,8 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                         .filter(|(p, b)| !discard_retired_write(comms_handle.tx_budget.as_deref(), comms_handle.transport_activity.as_deref(), *p, b));
                         extras.extend(follower.into_iter().chain(third));
                     }
-                    // A HEARTBEAT that shares the write with other station
-                    // traffic is dropped while the last one on the radio is
-                    // younger than RADIO_HEARTBEAT_MAX_GAP_MS (see there).
-                    let since_heartbeat_ms = radio_heartbeat_written
-                        .map(|at| at.elapsed_ms());
-                    let drop = if bundling && radio_heartbeat_skip_enabled() {
-                        let all: Vec<&[u8]> = core::iter::once(&payload[..])
-                            .chain(extras.iter().map(|(_, f)| &f[..]))
-                            .collect();
-                        radio_heartbeats_to_drop(&all, since_heartbeat_ms)
-                    } else {
-                        Vec::new()
-                    };
-                    let mut all: Vec<(u8, Vec<u8>)> = core::iter::once((priority, payload)).chain(extras).collect();
-                    for index in drop.into_iter().rev() {
-                        let (p, f) = all.remove(index);
-                        complete_skipped_heartbeat(comms_handle.tx_budget.as_deref(), comms_handle.transport_activity.as_deref(), p, &f);
-                    }
-                    let extras = all.split_off(1);
-                    let (priority, payload) = all.pop().expect("the first frame is never dropped alone");
-                    let carries_heartbeat = is_station_heartbeat_frame(&payload)
-                        || extras.iter().any(|(_, f)| is_station_heartbeat_frame(f));
+                    // Every station HEARTBEAT goes on the radio: no frame is
+                    // dropped from the write here (radio link answer 7).
                     let mut frames = vec![(priority, &payload[..])];
                     frames.extend(extras.iter().map(|(p, b)| (*p, &b[..])));
                     let leases: Vec<_> = frames.iter().filter_map(|(_, bytes)|
@@ -422,9 +400,6 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                             }
                             log_link_control_send(worker_name, &payload);
                             log_radio_command_event("radio TX sent", worker_name, &payload);
-                            if carries_heartbeat {
-                                radio_heartbeat_written = Some(TxDeadline::now());
-                            }
                             for (next_priority, next_payload) in extras.iter() {
                                 if let Some(budget) = &comms_handle.tx_budget {
                                     budget.complete(*next_priority, next_payload);

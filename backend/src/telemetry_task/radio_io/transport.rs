@@ -1,4 +1,4 @@
-//! Retired writes, heartbeat skipping, recovery-control classification and transport activity.
+//! Retired writes, recovery-control classification and transport activity.
 
 use super::*;
 
@@ -35,53 +35,6 @@ pub(super) fn discard_retired_write(
         activity.complete_frame(payload);
     }
     true
-}
-/// Longest the station leaves the AV-bay radio without a HEARTBEAT when it
-/// skips one that would share a write with other station traffic. FC treats
-/// the ground as lost after GND_TIMEOUT = 3000 ms without a GS HEARTBEAT (the
-/// only liveness it counts); AB/VB allow 5000 ms but hear the umbilical copy.
-/// One heartbeat per second keeps two consecutive radio losses inside FC's
-/// window. Skipping happens only on a negotiated compact-bundle link, so the
-/// HEARTBEAT is never the write's only content when it is dropped.
-pub(crate) const RADIO_HEARTBEAT_MAX_GAP_MS: u64 = 1000;
-/// `GS_RADIO_HEARTBEAT_SKIP=0` keeps every station HEARTBEAT on the radio.
-pub(super) fn radio_heartbeat_skip_enabled() -> bool {
-    std::env::var("GS_RADIO_HEARTBEAT_SKIP").map_or(true, |value| value.trim() != "0")
-}
-pub(super) fn is_station_heartbeat_frame(payload: &[u8]) -> bool {
-    !sedsnet::side_peek::is_side_transport_frame(payload)
-        && serialize::peek_frame_info_unchecked(payload)
-            .is_ok_and(|info| info.envelope.ty == crate::telemetry_schema::data_type("HEARTBEAT"))
-}
-/// Indices of station HEARTBEATs to drop from one write: only when the write
-/// also carries other station traffic and the last HEARTBEAT on the radio
-/// went out less than RADIO_HEARTBEAT_MAX_GAP_MS ago.
-pub(super) fn radio_heartbeats_to_drop(
-    frames: &[&[u8]],
-    since_last_heartbeat_ms: Option<u64>,
-) -> Vec<usize> {
-    if since_last_heartbeat_ms.is_none_or(|ms| ms >= RADIO_HEARTBEAT_MAX_GAP_MS)
-        || frames.iter().all(|f| is_station_heartbeat_frame(f))
-    {
-        return Vec::new();
-    }
-    (0..frames.len())
-        .filter(|&i| is_station_heartbeat_frame(frames[i]))
-        .collect()
-}
-/// A skipped HEARTBEAT is complete: it is best effort and the next one is due.
-pub(super) fn complete_skipped_heartbeat(
-    budget: Option<&TxQueueBudget>,
-    activity: Option<&TransportTxActivity>,
-    priority: u8,
-    payload: &[u8],
-) {
-    if let Some(budget) = budget {
-        budget.complete(priority, payload);
-    }
-    if let Some(activity) = activity {
-        activity.complete_frame(payload);
-    }
 }
 pub(super) fn send_owned_write(
     comms: &mut dyn CommsDevice,
