@@ -635,3 +635,46 @@ fn drain(router: &Router) {
         }
     }
 }
+/// The launch lock is for commands by hand: a fill auto-close the telemetry
+/// worker takes while valves by hand are locked for a launch still goes out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fill_auto_close_goes_out_while_valves_by_hand_are_locked_for_launch() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    if elsewhere("a_fill_auto_close_goes_out_while_valves_by_hand_are_locked_for_launch") {
+        return;
+    }
+    let mut rig = Rig::new().await;
+    crate::launch_lock::sent(&rig.state);
+    let locked = crate::launch_lock::active(&rig.state)
+        && !rig.state.is_command_allowed(&TelemetryCommand::NitrousClose);
+    let (commands, receiver) = tokio::sync::mpsc::channel(4);
+    let (_db_tx, db_rx) = tokio::sync::mpsc::channel(8);
+    commands
+        .try_send(TelemetryCommand::AutomaticNitrousClose {
+            generation: automatic_generation(&rig.state),
+        })
+        .unwrap();
+    let worker = tokio::spawn(crate::telemetry_task::telemetry_task(
+        rig.state.clone(),
+        rig.router.clone(),
+        vec![],
+        receiver,
+        db_rx,
+        rig.state.shutdown_subscribe(),
+    ));
+    let sent = until(|| {
+        rig.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(kind, byte)| kind == "ACTUATOR_COMMAND" && *byte == 13)
+    })
+    .await;
+    let still_locked = crate::launch_lock::active(&rig.state);
+    rig.state.request_shutdown();
+    tokio::time::timeout(WAIT, worker).await.unwrap().unwrap();
+    assert!(locked, "locked for the launch when the close was queued");
+    assert!(sent, "the station's own close went out: {:?}", rig.sent.lock().unwrap());
+    assert!(still_locked, "and the lock for commands by hand stays");
+    rig.wire = channel().1;
+}

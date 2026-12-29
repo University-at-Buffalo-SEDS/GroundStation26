@@ -99,7 +99,7 @@ pub(super) async fn send_local_ground_station_launch(
     // Station mode changes stay refused until the countdown starts.
     state.launch_mode_gate.mark_sent();
     // Valves and igniter by hand stay locked until the launch ends.
-    crate::launch_lock::sent(&state);
+    let lock_sent = crate::launch_lock::sent(&state);
     let queued = crate::unpin::blocking(|| {
         crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, vec![packet])
     });
@@ -107,7 +107,7 @@ pub(super) async fn send_local_ground_station_launch(
         state.clear_launch_sequence_command_pending();
         state.launch_mode_gate.clear_sent();
         if refusal.admitted == 0 {
-            crate::launch_lock::unsent(&state);
+            crate::launch_lock::unsent(&state, lock_sent);
         }
         report_refused_launch(&state, attempt, refusal, launch_packet_count(1));
         return;
@@ -291,14 +291,14 @@ pub(super) async fn send_flight_computer_launch(
     // admitted Launch below keeps refusing them: a packet may be on its way.
     state.launch_mode_gate.mark_sent();
     // Valves and igniter by hand stay locked until the launch ends.
-    crate::launch_lock::sent(&state);
+    let lock_sent = crate::launch_lock::sent(&state);
     let queued = crate::unpin::blocking(|| {
         crate::gse::queue_admitted_launch_packets_counted(&state, &router, ticket, packets)
     });
     if let Err(refusal) = queued {
         // None taken: it reached no board, the lock ends (a refused press).
         if refusal.admitted == 0 {
-            crate::launch_lock::unsent(&state);
+            crate::launch_lock::unsent(&state, lock_sent);
         }
         // An accepted first packet remains an honest SDK owner. Only a
         // zero-owner CoreBusy suffix was re-offered (inside the same window);

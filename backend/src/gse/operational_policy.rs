@@ -499,6 +499,7 @@ pub(super) fn operational_tick(state: &Arc<AppState>, interlock: bool) -> bool {
             })
             .is_err()
     {
+        crate::launch_lock::not_handed(state);
         state.add_notification("Queued launch was not dispatched: command queue unavailable");
     }
     skip

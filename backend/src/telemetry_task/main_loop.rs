@@ -145,6 +145,8 @@ pub async fn telemetry_task(
                     crate::operator_queue::serve(&state, &mut rx, request);
                 }
                 Some(cmd) = rx.recv() => {
+                    // A queued Launch press is in hand from here (launch_lock).
+                    let _launch_in_hand = crate::launch_lock::dequeued(&state, &cmd);
                     // Before any drop below: a dropped press takes its permit with it.
                     let supply_permit = crate::gse::overpressure::take_dequeued_supply_permit(&state, &cmd);
                     if crate::fill_recording::dispatch_queued(&state, &cmd) { continue; }
@@ -324,6 +326,8 @@ pub async fn telemetry_task(
                         state.broadcast_action_policy_snapshot();
                     }
                     if crate::runtime_mode::is_testing() && matches!(crate::sequences::command_name(&cmd), "Launch" | "GroundStationLaunch") && flight_sim::sim_mode_enabled() {
+                        // Valves and igniter by hand stay locked from here.
+                        let _locked = crate::launch_lock::press(&state);
                         let original_utc=match crate::system_clock::required_control_network_utc_ms(&router){Ok(value)=>value,Err(error)=>{emit_notification_warning(&state,error.to_string());continue;}};
                         if let Err(error) = crate::gse::simulated_launch_preflight(&state) { emit_notification_warning(&state, error); continue; }
                         let ticket = match crate::gse::inhibit_automatic_actions_for_launch_revision(&state,launch_revision) {
@@ -334,7 +338,7 @@ pub async fn telemetry_task(
                         // The flight starts from the site configured now.
                         flight_sim::refresh_origin(&state);
                         match crate::gse::admit_simulated_launch(&state, ticket, || flight_sim::handle_command_stamped(&cmd,original_utc,observed_utc)) {
-                            Ok(_) => crate::launch_lock::sent(&state),
+                            Ok(_) => drop(crate::launch_lock::sent(&state)),
                             Err(error) => emit_notification_warning(&state, error),
                         }
                         // Even a declined model command cannot fall through

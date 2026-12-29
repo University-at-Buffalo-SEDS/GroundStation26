@@ -342,7 +342,7 @@ pub(crate) fn pause_fill_for_proximity(state: &Arc<AppState>) -> bool {
 }
 /// A Launch waiting for the quick disconnect keeps valves and igniter by hand
 /// locked (launch_lock); a cancelled wait ends that.
-fn renew_launch_wait(state: &AppState) {
+pub(super) fn renew_launch_wait(state: &AppState) {
     let waiting = {
         let rt = state.gse.lock().unwrap();
         rt.operational.qd.queued() && rt.operational.qd_launch_admission.is_some()

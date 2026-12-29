@@ -187,13 +187,23 @@ never locked.
 The lock holds while the press is admitted and handled, while it is held for the
 loadcell zero or waits for the quick disconnect, and after the Launch was sent. It ends:
 
-* at once with an ABORT (an operator's press, the station's own or a board's);
-* when the press is refused (also a Launch none of whose packets the network took),
-  or a waiting Launch is cancelled;
+* at once with an ABORT (an operator's press, the station's own or a board's), also
+  while a press is still admitted or in hand. A lock ended by an ABORT stays ended for
+  that Launch: clearing the ABORT later does not bring it back; only a new Launch press
+  locks again;
+* when the station refuses the press (also a Launch none of whose packets the network
+  took; an earlier Launch's lock then goes on as before), or a waiting Launch is
+  cancelled. "Refused" here means refused by the station only: no board reports that
+  it denied a Launch, so a Launch a board did not take ends by the 20 s limit below;
 * when the Valve Board reports that its launch sequence has ended (a report of "not
   running" counts only after it reported the sequence running);
-* with Reset all boards;
-* at the latest 20 s after the Launch was sent. The Valve Board ends its sequence
+* with any board recovery that completes, Reset all boards included (the reset
+  generation moves on). Reset all boards is open at Launch once the station's own work
+  has drained and no ABORT or valve, actuator or flight command is still owed; the
+  flight computer reset is open in every phase. So a recovery can end the lock during a
+  launch, the flight-computer-only reset included;
+* at the latest 20 s after the Launch was sent, or after a Launch that waited for the
+  quick disconnect was handed to the command worker and the worker never took it. The Valve Board ends its sequence
   11.5 s after the Launch's stamp; with its clock 1 s off and the SDK's 4.8 s of
   delivery that is 17.3 s.
 

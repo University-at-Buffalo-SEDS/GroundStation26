@@ -486,6 +486,10 @@ async fn queued_flight_launch_scenario(revoke: &str) {
         received.try_recv().is_err(),
         "queued launch cannot run before a fresh QD ACK"
     );
+    assert!(
+        crate::launch_lock::active(&state),
+        "valves and igniter by hand are locked while the Launch waits"
+    );
     let mut seen = Vec::new();
     while let Ok(messages) = notices.try_recv() {
         seen.extend(messages);
@@ -618,13 +622,26 @@ async fn queued_flight_launch_scenario(revoke: &str) {
         }
         drop(rt);
         operational_tick(&state, true);
+        crate::gse::tick::renew_launch_wait(&state);
         if should_launch {
-            assert!(matches!(received.try_recv(),
+            let queued = received.try_recv();
+            assert!(matches!(&queued,
                 Ok(TelemetryCommand::QueuedOperator { generation, command , .. })
-                    if generation == crate::gse::automatic_generation(&state)
-                        && matches!(*command, TelemetryCommand::Launch)));
+                    if *generation == crate::gse::automatic_generation(&state)
+                        && matches!(**command, TelemetryCommand::Launch)));
+            // Handed to the worker: locked until it takes it, however long.
+            crate::launch_lock::age_for_test(&state, 10_000);
+            assert!(crate::launch_lock::active(&state), "{revoke}: handed over");
+            // The worker takes it (and here sends nothing): the lock ends.
+            drop(crate::launch_lock::dequeued(&state, &queued.unwrap()));
+            assert!(!crate::launch_lock::active(&state), "{revoke}: taken");
         } else {
             assert!(received.try_recv().is_err());
+            assert_eq!(
+                crate::launch_lock::active(&state),
+                advance == before,
+                "{revoke} at {advance}: locked only while the Launch waits"
+            );
         }
     }
     if !matches!(revoke, "none" | "one-second-valves") {

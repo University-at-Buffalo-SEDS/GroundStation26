@@ -105,3 +105,71 @@ async fn refused_launch_press_leaves_no_lock() {
     }
     state.request_shutdown();
 }
+
+async fn until(done: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    done()
+}
+
+/// The command worker itself: a queued Launch press is in hand from the
+/// moment the worker takes it and through the Launch branch; once accepted,
+/// a valve command by hand queued behind it is refused with the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_worker_takes_the_launch_press_in_hand_and_names_the_lock_when_it_refuses() {
+    isolated!(the_worker_takes_the_launch_press_in_hand_and_names_the_lock_when_it_refuses);
+    let (tx, commands) = mpsc::channel(8);
+    let rig = super::held_launch_tests::rig_with(false, Some(tx.clone())).await;
+    let state = rig.state.clone();
+    let (_db_tx, db_rx) = mpsc::channel(8);
+    let worker = tokio::spawn(super::telemetry_task(
+        state.clone(),
+        rig.router.clone(),
+        vec![],
+        commands,
+        db_rx,
+        state.shutdown_subscribe(),
+    ));
+    let queued = |command: TelemetryCommand| TelemetryCommand::QueuedOperator {
+        launch_hold: None,
+        recovery_origin: None,
+        launch_revision: crate::board_abort::capture_launch_revision_named(
+            &state,
+            crate::sequences::command_name(&command),
+        ),
+        plumbing_origin: None,
+        generation: crate::gse::automatic_generation(&state),
+        command: Box::new(command),
+    };
+    let launch = if crate::runtime_mode::is_test_fire() {
+        TelemetryCommand::GroundStationLaunch
+    } else {
+        TelemetryCommand::Launch
+    };
+    let before = crate::launch_lock::presses_taken_for_test(&state);
+    tx.send(queued(launch)).await.unwrap();
+    let accepted = until(|| state.launch_indicator_latched()).await;
+    let taken = crate::launch_lock::presses_taken_for_test(&state) - before;
+    let locked_after = crate::launch_lock::active(&state);
+    tx.send(queued(TelemetryCommand::Dump)).await.unwrap();
+    let expected = format!("Dump not sent: {REASON}");
+    let named = until(|| {
+        state
+            .notifications_snapshot()
+            .iter()
+            .any(|n| n.message == expected)
+    })
+    .await;
+    state.request_shutdown();
+    tokio::time::timeout(Duration::from_secs(10), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(accepted, "{:?}", state.notifications_snapshot());
+    // Taken off the queue, then in the Launch branch.
+    assert!(taken >= 2, "presses taken: {taken}");
+    assert!(locked_after);
+    assert!(named, "{:?}", state.notifications_snapshot());
+}

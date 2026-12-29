@@ -440,7 +440,7 @@ const LAUNCH: &[Spec] = &[
         summary: "From the accepted Launch press until the launch ends, every valve and igniter command by hand is refused, closes, Dump and Vent included: only ABORT works.",
         details: &[
             "It holds while the press is admitted and handled, while it is held for the loadcell zero or waits for the quick disconnect, and after the Launch was sent until the Valve Board reports that its sequence has ended.",
-            "An ABORT ends it at once (an operator's press, the station's own or a board's), and so do a refused press, a waiting Launch that is cancelled and Reset all boards. Without the Valve Board's report it ends 20 s after the Launch was sent: Vent and Dump are never locked for good.",
+            "An ABORT ends it at once (an operator's press, the station's own or a board's), also while a press is still admitted or in hand, and it stays ended for that Launch when the ABORT is cleared. A press the station refuses, a waiting Launch that is cancelled and any completed board recovery (Reset all boards, the flight computer reset) end it too. No board reports a denied Launch: without the Valve Board's report it ends 20 s after the Launch was sent, so Vent and Dump are never locked for good.",
             "After a restart of the station with a Launch on record it holds until the Valve Board reports its sequence not running, at most 20 s.",
             "The station's own supply closes, Cancel fill, the plumbing retraction a Launch waits for and the Launch itself are not locked. ABORT is never locked.",
         ],

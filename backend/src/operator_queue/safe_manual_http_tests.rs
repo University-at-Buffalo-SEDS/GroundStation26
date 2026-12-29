@@ -771,3 +771,28 @@ async fn launch_lock_refuses_valves_and_igniter_by_hand_but_never_abort() {
     assert!(status.is_success(), "ABORT goes through: {status} {body}");
     assert!(!body.contains(reason), "{body}");
 }
+/// A Launch pressed while a safe direction by hand is on its way to the send
+/// (after the first check): the check right before the send refuses it.
+#[tokio::test]
+async fn launch_lock_is_checked_again_right_before_the_send() {
+    let reason = crate::launch_lock::REASON;
+    let (_root, state, headers, observed, _commands) = fixture().await;
+    state.set_umbilical_valve_state(0, true);
+    *crate::operator_queue::safe_manual::BEFORE_LATE_CHECK
+        .lock()
+        .unwrap() = Some((
+        Arc::as_ptr(&state) as usize,
+        Box::new(|state| drop(crate::launch_lock::sent(state))),
+    ));
+    let (status, body) = http_answer(&state, &headers, "Pilot").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, format!("Pilot not sent: {reason}"));
+    assert!(observed.lock().unwrap().is_empty(), "nothing sent");
+    assert!(
+        state
+            .notifications_snapshot()
+            .iter()
+            .any(|n| n.message.contains(reason)),
+        "the refusal is shown"
+    );
+}

@@ -84,6 +84,25 @@ impl Intent {
     }
 }
 
+/// Runs once for its station right before the late launch-lock check.
+#[cfg(test)]
+type LateHook = (usize, Box<dyn FnOnce(&AppState) + Send>);
+#[cfg(test)]
+pub(crate) static BEFORE_LATE_CHECK: std::sync::Mutex<Option<LateHook>> =
+    std::sync::Mutex::new(None);
+#[cfg(test)]
+fn before_late_check(state: &Arc<AppState>) {
+    let mut slot = BEFORE_LATE_CHECK.lock().unwrap();
+    if slot
+        .as_ref()
+        .is_some_and(|(owner, _)| *owner == Arc::as_ptr(state) as usize)
+        && let Some((_, hook)) = slot.take()
+    {
+        drop(slot);
+        hook(state);
+    }
+}
+
 pub(crate) async fn dispatch(
     state: Arc<AppState>,
     principal: &crate::auth::AuthPrincipal,
@@ -123,6 +142,7 @@ pub(crate) async fn dispatch(
             "Safe manual command worker busy; no command sent".into(),
         );
     };
+    let (command, late) = (intent.command, state.clone());
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let now = crate::system_clock::required_control_network_utc_ms(&intent.router)
@@ -157,6 +177,13 @@ pub(crate) async fn dispatch(
         const BUSY: &str = "SDK core stayed busy; safe manual command was not sent";
         crate::core_busy::retry_blocking(
             || {
+                #[cfg(test)]
+                before_late_check(&state);
+                // Checked again right before the send: a Launch may have been
+                // pressed since the check above (launch_lock).
+                if let Some(reason) = crate::launch_lock::refusal(&state, intent.command) {
+                    return Err(reason);
+                }
                 let packet = packet.clone();
                 let (accepted, _claim) = crate::gse::admit_safe_manual_unless_unadmitted(
                     &state,
@@ -181,6 +208,11 @@ pub(crate) async fn dispatch(
     .await;
     match result {
         Ok(Ok(())) => (StatusCode::ACCEPTED, "Safe direction accepted by SDK; board confirmation remains separate. Recovery is still retained.".into()),
+        Ok(Err(error)) if error == crate::launch_lock::REASON => {
+            let message = format!("{command} not sent: {error}");
+            crate::web::emit_notification_warning(&late, &message);
+            (StatusCode::CONFLICT, message)
+        }
         Ok(Err(error)) => (StatusCode::CONFLICT, error.into()),
         Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "Safe manual worker failed; inspect board confirmation before retrying".into()),
     }

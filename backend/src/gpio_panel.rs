@@ -213,7 +213,12 @@ fn setup_callbacks(
 
         // The press holds station mode changes from here (launch_mode_gate).
         let launch_hold = match state_launch.launch_mode_gate.admit() {
-            Ok(hold) => hold,
+            Ok(hold) => {
+                // Valves and igniter by hand are locked from here; only a
+                // newer ABORT press ends that (launch_lock).
+                crate::launch_lock::begin(&state_launch);
+                hold
+            }
             Err(reason) => {
                 emit_notification_warning(
                     &state_launch,
