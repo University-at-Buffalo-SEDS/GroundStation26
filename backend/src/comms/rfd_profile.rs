@@ -58,15 +58,17 @@ impl Profile {
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
-    /// True for the embedded profile: the settings the deployed modems run.
-    /// Its link version 2 twin (`<name>-link-v2`,
+    /// True for the embedded profile: the settings the deployed modems run
+    /// (its name and modem; unchanged from before link version 2). Its link
+    /// version 2 twin (`<name>-link-v2`,
     /// config/radio/rfd-async-64k-link-v2.json) counts too: the same
     /// profile in every field but the name, the link version (2) and the
     /// turn period (250 ms).
     pub(crate) fn is_embedded_default(&self) -> bool {
         Self::parse(include_bytes!("../../comms/rfd-profile.json")).is_ok_and(|d| {
+            // The shipped name: the modem decides, as before link version 2.
             if d.name == self.name {
-                return d.modem == self.modem && d.transport == self.transport;
+                return d.modem == self.modem;
             }
             let twin = Transport {
                 turn_period_ms: super::slot_grid::PLAN_V2.grid.period_ms,
@@ -443,6 +445,15 @@ mod tests {
         let mut v = v2.clone();
         v["name"] = "something-else".into();
         assert!(!parse(&v).unwrap().is_embedded_default());
+        // Version 1 as on dev: the shipped name with its modem is the
+        // embedded default whatever its transport.
+        let mut v: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+        v["transport"]["packet_gap_ms"] = 20.into();
+        assert!(
+            parse(&v).unwrap().is_embedded_default(),
+            "an edited transport on the shipped profile"
+        );
     }
     #[test]
     fn shared_profile_preserves_raw_frame_boundaries_and_bounded_capacity() {
