@@ -24,7 +24,12 @@
 //! * in any case [`LONGEST_MS`] after the Launch was sent, so Vent and Dump are
 //!   never locked for good.
 //!
-//! Only commands by hand are refused. The station's automatic closes, Cancel
+//! The sequences that move valves ([`SEQUENCES`]: Start fill, Continue fill,
+//! the nitrogen test, the valve self test and Supercharge) are refused over
+//! the same window, with [`SEQUENCE_REASON`] (Rylan, 2026-12-28); Cancel fill
+//! and Pause fill stay open.
+//!
+//! Only operator commands are refused. The station's automatic closes, Cancel
 //! fill, the plumbing retraction a Launch waits for and the Launch itself do
 //! not ask here. The Valve Board's own report of a running sequence keeps the
 //! older, wider rule (`operator_queue::fill_launch_active`).
@@ -37,12 +42,25 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::Instant;
 
 pub(crate) const REASON: &str = "Locked during launch: only ABORT works";
+/// For the sequences that move valves (Rylan, 2026-12-28).
+pub(crate) const SEQUENCE_REASON: &str = "Locked during launch: no sequence starts until the launch ends (Cancel, Pause and ABORT still work)";
 /// The Valve Board opens PILOT 10 s after the Launch's stamp and ends its
 /// sequence 1.5 s later. It takes a Launch that looks up to 1 s early, and the
 /// SDK offers one for 4.8 s: 17.3 s with the worst clock, and a margin.
 pub(crate) const LONGEST_MS: u64 = 20_000;
 /// A Launch waiting for the quick disconnect is renewed by every GSE tick.
 const WAIT_MS: u64 = 2_000;
+
+/// The sequences that move valves, refused from the Launch press until the
+/// launch ends too (Rylan, 2026-12-28). Cancel fill, Pause fill and ABORT stay
+/// open.
+pub(crate) const SEQUENCES: [&str; 5] = [
+    "StartFill",
+    "ContinueFillSequence",
+    "NitrogenTest",
+    "ValveSelfTest",
+    "Turbocharge",
+];
 
 /// The commands by hand that the lock refuses (action-policy control names).
 pub(crate) const LOCKED: [&str; 9] = [
@@ -283,7 +301,17 @@ pub(crate) fn active(state: &AppState) -> bool {
 /// Why this command by hand is refused now.
 // Safety catalog (About safety): launch-valve-lock. Keep backend/src/safety_catalog_rules.rs in step.
 pub(crate) fn refusal(state: &AppState, name: &str) -> Option<&'static str> {
-    (LOCKED.contains(&name) && active(state)).then_some(REASON)
+    let reason = reason(name)?;
+    active(state).then_some(reason)
+}
+fn reason(name: &str) -> Option<&'static str> {
+    if LOCKED.contains(&name) {
+        Some(REASON)
+    } else if SEQUENCES.contains(&name) {
+        Some(SEQUENCE_REASON)
+    } else {
+        None
+    }
 }
 pub(crate) fn command_refusal(state: &AppState, cmd: &TelemetryCommand) -> Option<&'static str> {
     // The explicit closes share their toggle's control name.
@@ -301,9 +329,9 @@ pub(crate) fn project_policy(state: &AppState, policy: &mut crate::sequences::Ac
         return;
     }
     for control in &mut policy.controls {
-        if LOCKED.contains(&control.cmd.as_str()) {
+        if let Some(reason) = reason(&control.cmd) {
             control.enabled = false;
-            control.disabled_reason = Some(REASON.into());
+            control.disabled_reason = Some(reason.into());
             control.attempt_message = None;
             control.blink = crate::sequences::BlinkMode::None;
         }

@@ -27,13 +27,28 @@ fn locked(state: &AppState) {
         );
         assert!(!state.is_command_allowed(&cmd), "{cmd:?} must be refused");
     }
-    // ABORT is never locked, nor is anything that is not a valve or igniter.
+    // The sequences that move valves, with their own reason.
+    for cmd in [
+        C::StartFill,
+        C::ContinueFillSequence,
+        C::NitrogenTest,
+        C::ValveSelfTest,
+        C::Turbocharge,
+    ] {
+        assert_eq!(
+            command_refusal(state, &cmd),
+            Some(SEQUENCE_REASON),
+            "{cmd:?}"
+        );
+        assert!(!state.is_command_allowed(&cmd), "{cmd:?} must be refused");
+    }
+    // ABORT is never locked, nor are Cancel, Pause and the Launch itself.
     for cmd in [
         C::Abort,
         C::Launch,
         C::CancelFill,
+        C::PauseFill,
         C::RetractPlumbing,
-        C::StartFill,
     ] {
         assert_eq!(command_refusal(state, &cmd), None, "{cmd:?}");
     }
@@ -41,7 +56,7 @@ fn locked(state: &AppState) {
 
 #[track_caller]
 fn released(state: &AppState) {
-    for cmd in by_hand() {
+    for cmd in by_hand().into_iter().chain([C::StartFill, C::Turbocharge]) {
         assert_eq!(command_refusal(state, &cmd), None, "{cmd:?} must be free");
     }
     assert!(!active(state));

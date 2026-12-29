@@ -401,3 +401,82 @@ fn the_record_is_the_same_when_built_outside_the_lock() {
     assert_eq!(record["relief_opened"], true);
     assert!(record["series"].is_array());
 }
+
+/// Rylan (2026-12-28): from the Launch press until the launch ends the
+/// sequences that move valves do not start either, with a clear reason, and
+/// start again afterwards; Cancel, Pause and ABORT stay open meanwhile.
+#[tokio::test]
+async fn the_valve_moving_sequences_are_locked_during_launch_but_cancel_pause_and_abort_are_not() {
+    let state = startable().await;
+    let sequences = [
+        TelemetryCommand::StartFill,
+        TelemetryCommand::ContinueFillSequence,
+        TelemetryCommand::NitrogenTest,
+        TelemetryCommand::ValveSelfTest,
+        TelemetryCommand::Turbocharge,
+    ];
+    let open = [
+        TelemetryCommand::CancelFill,
+        TelemetryCommand::PauseFill,
+        TelemetryCommand::Abort,
+    ];
+    let allowed = |state: &AppState, cmds: &[TelemetryCommand]| {
+        cmds.iter()
+            .map(|cmd| state.is_command_allowed(cmd))
+            .collect::<Vec<_>>()
+    };
+    let before = allowed(&state, &sequences);
+    let open_before = allowed(&state, &open);
+    println!(
+        "launch-lock sequences {:?}: {before:?} open {open_before:?}",
+        crate::runtime_mode::current()
+    );
+    if !crate::runtime_mode::is_hitl() {
+        assert!(
+            before[0],
+            "StartFill starts on this station before the Launch"
+        );
+    }
+    assert!(open_before[2], "ABORT is always open");
+    // A Launch press admitted at the door, then in the worker's hands, sent.
+    let hold = state.launch_mode_gate.admit().unwrap();
+    crate::launch_lock::begin(&state);
+    let held = crate::launch_lock::press(&state);
+    crate::launch_lock::sent(&state);
+    drop((held, hold));
+    let policy = state.action_policy_snapshot();
+    for cmd in &sequences {
+        let name = crate::sequences::command_name(cmd);
+        assert_eq!(
+            crate::launch_lock::command_refusal(&state, cmd),
+            Some(crate::launch_lock::SEQUENCE_REASON),
+            "{name}"
+        );
+        assert!(!state.is_command_allowed(cmd), "{name} must be refused");
+        if let Some(control) = policy.controls.iter().find(|c| c.cmd == name) {
+            assert!(!control.enabled, "{name}");
+            assert_eq!(
+                control.disabled_reason.as_deref(),
+                Some(crate::launch_lock::SEQUENCE_REASON),
+                "{name}"
+            );
+        }
+    }
+    for cmd in &open {
+        assert_eq!(
+            crate::launch_lock::command_refusal(&state, cmd),
+            None,
+            "{cmd:?}"
+        );
+    }
+    assert_eq!(
+        allowed(&state, &open),
+        open_before,
+        "Cancel, Pause and ABORT stay open"
+    );
+    // The Valve Board reports its sequence's end: they start again.
+    crate::launch_lock::report(&state, true);
+    crate::launch_lock::report(&state, false);
+    assert!(!crate::launch_lock::active(&state));
+    assert_eq!(allowed(&state, &sequences), before);
+}

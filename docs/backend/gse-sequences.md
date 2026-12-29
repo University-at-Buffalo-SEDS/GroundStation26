@@ -184,6 +184,12 @@ Commands from the app, the physical panel, an RRLS and the API meet the same che
 refused command is answered with the reason and shown as a notification. `Abort` is
 never locked.
 
+Over the same window the sequences that move valves do not start either (Rylan,
+2026-12-28): `StartFill` (a recorded fill included), `ContinueFillSequence`,
+`NitrogenTest`, `ValveSelfTest` and `Turbocharge` are served disabled and refused with
+"Locked during launch: no sequence starts until the launch ends (Cancel, Pause and ABORT
+still work)". `CancelFill`, `PauseFill` and `Abort` stay open.
+
 The lock holds while the press is admitted and handled, while it is held for the
 loadcell zero or waits for the quick disconnect, and after the Launch was sent. It ends:
 
