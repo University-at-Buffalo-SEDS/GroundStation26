@@ -831,3 +831,131 @@ async fn a_size_refused_write_is_dropped_once_and_the_queue_moves_on() {
         "every owner released"
     );
 }
+
+/// The station HEARTBEAT timestamps in what the radio writer put on the
+/// wire: v1 frames, each an RR envelope around a SEDSnet frame or a compact
+/// bundle of them.
+#[cfg(target_os = "linux")]
+fn heartbeats_on_wire(mut wire: &[u8]) -> Vec<u64> {
+    let heartbeat = crate::telemetry_schema::data_type("HEARTBEAT");
+    let mut out = Vec::new();
+    while wire.len() >= 4 {
+        let len = u16::from_le_bytes([wire[2], wire[3]]) as usize;
+        if !matches!((wire[0], wire[1]), (0xA5, 0x5A) | (0xA6, 0x5B)) || wire.len() < 4 + len {
+            wire = &wire[1..];
+            continue;
+        }
+        let body = &wire[4..4 + len];
+        wire = &wire[4 + len..];
+        let inner = crate::rrls::decode(body).map_or(body, |(_, inner)| inner);
+        let frames = if sedsnet::wire_bundle::is_bundle(inner) {
+            sedsnet::wire_bundle::unpack_bundle_frames(inner).unwrap_or_default()
+        } else {
+            vec![inner.to_vec()]
+        };
+        for frame in frames {
+            if let Ok(packet) = serialize::unpack_packet(&frame)
+                && packet.data_type() == heartbeat
+            {
+                out.push(packet.timestamp());
+            }
+        }
+    }
+    out
+}
+
+/// Answer 7 (commit "send every station HEARTBEAT"), on the real radio
+/// writer: a station HEARTBEAT every 500 ms that shares its write with other
+/// station traffic on a compact-bundle link reaches the wire every time.
+/// Before, the writer dropped it while the last one was under 1 s old.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn every_station_heartbeat_reaches_the_radio_wire() {
+    use std::io::Read;
+    crate::telemetry_schema::initialize().unwrap();
+    let shared = Arc::new(Mutex::new(crate::rrls::Mesh::new(
+        crate::rrls::Role::Primary,
+        42,
+    )));
+    let (mut peer, port) = serialport::TTYPort::pair().unwrap();
+    serialport::SerialPort::set_timeout(&mut peer, Duration::from_millis(10)).unwrap();
+    let mut uart = crate::comms::UartComms::test_mesh_pty(port, shared.clone());
+    uart.set_side_id(0);
+    let tx = uart.try_clone_tx().unwrap().unwrap();
+    let state = crate::state::tests::test_app_state().await;
+    let router = Arc::new(Router::new(Default::default()));
+    let side = router.add_side_packed("rocket_comms", |_| Ok(()));
+    router.set_side_compact_bundle(side, true).unwrap();
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let budget = Arc::new(TxQueueBudget::new(1 << 20));
+    let workers = spawn_comms_worker_threads(
+        router,
+        state.clone(),
+        CommsWorkerHandle {
+            transport_activity: None,
+            name: "rocket_comms",
+            tx_budget: Some(budget.clone()),
+            comms: Arc::new(Mutex::new(Box::new(uart))),
+            tx_comms: Some(Arc::new(Mutex::new(tx))),
+            side_id: side,
+            tx_rx: receiver,
+            legacy_single_worker: false,
+            prioritize_rx: false,
+            dedicated_radio_io: false,
+        },
+    )
+    .unwrap();
+    let pack = |name: &str, endpoint: &str, ts: u64, payload: &[u8]| {
+        serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type(name),
+                &[crate::telemetry_schema::endpoint(endpoint)],
+                "GS",
+                ts,
+                Arc::from(payload),
+            )
+            .unwrap(),
+        )
+        .to_vec()
+    };
+    // Six heartbeats 500 ms apart, each queued with other station traffic
+    // right behind it, so they share a write.
+    const HEARTBEATS: u64 = 6;
+    let feeder_budget = budget.clone();
+    let feeder = std::thread::spawn(move || {
+        for i in 0..HEARTBEATS {
+            let heartbeat = pack("HEARTBEAT", "HEART_BEAT", 1_000 + i, &[]);
+            let gps = pack("GPS_DATA", "FLIGHT_CONTROLLER", 50_000 + i, &[i as u8; 12]);
+            let _ = feeder_budget.try_send(&sender, LIVENESS_PRIORITY, &heartbeat);
+            let _ = feeder_budget.try_send(&sender, LIVENESS_PRIORITY, &gps);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        drop(sender);
+    });
+    let wire = tokio::task::spawn_blocking(move || {
+        let start = std::time::Instant::now();
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while start.elapsed() < Duration::from_millis(500 * HEARTBEATS + 500) {
+            if let Ok(n) = peer.read(&mut chunk) {
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+        }
+        bytes
+    })
+    .await
+    .unwrap();
+    feeder.join().unwrap();
+    state.request_shutdown();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let mut seen = heartbeats_on_wire(&wire);
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        (0..HEARTBEATS).map(|i| 1_000 + i).collect::<Vec<_>>(),
+        "every station HEARTBEAT reaches the radio"
+    );
+}
