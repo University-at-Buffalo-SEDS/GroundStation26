@@ -52,6 +52,7 @@ pub(crate) mod recording_owner;
 mod rolling;
 #[cfg(test)]
 pub(crate) use radio_io::RouterServiceForTest;
+pub(crate) use radio_io::actuator_commands_gave_up;
 pub use radio_io::{
     CommsWorkerHandle, RecoveryFrameClassifier, TransportTxActivity, TxQueueBudget,
     radio_tx_budget_diagnostics, register_radio_tx_budget, set_radio_paced_bytes_per_s,

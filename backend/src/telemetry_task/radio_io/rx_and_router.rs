@@ -397,6 +397,26 @@ impl OrderedExhaustion {
 /// this nothing showed it (an Ordered one surfaces as the TX pass's error).
 pub(super) static UNORDERED_EXHAUSTED: Mutex<std::collections::BTreeMap<String, u64>> =
     Mutex::new(std::collections::BTreeMap::new());
+/// Actuator commands SEDSnet gave up so far (Unordered and Ordered, with the
+/// Ordered ones it could not attribute to a type). Only grows; the fill mass
+/// limit compares it before and after its close (`gse::mass_lock`).
+pub(crate) fn actuator_commands_gave_up() -> u64 {
+    let key = format!(
+        "{:?}",
+        crate::telemetry_schema::data_type("ACTUATOR_COMMAND")
+    );
+    let unordered = UNORDERED_EXHAUSTED
+        .lock()
+        .unwrap()
+        .get(&key)
+        .copied()
+        .unwrap_or(0);
+    let ordered = {
+        let state = ORDERED_EXHAUSTION.state.lock().unwrap();
+        state.1.get(&key).copied().unwrap_or(0) + state.1.get("unsampled").copied().unwrap_or(0)
+    };
+    unordered + ordered
+}
 pub(super) fn unordered_exhausted_counts() -> serde_json::Value {
     serde_json::json!(*UNORDERED_EXHAUSTED.lock().unwrap())
 }

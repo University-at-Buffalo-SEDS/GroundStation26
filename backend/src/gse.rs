@@ -4,6 +4,7 @@ pub(crate) mod cold_flow;
 pub(crate) mod fill_dump;
 pub(crate) mod fill_source;
 pub(crate) mod fill_zero;
+pub(crate) mod kg50_guard;
 pub(crate) mod mass_lock;
 pub(crate) mod mode_switch;
 pub(crate) mod overpressure;
@@ -564,7 +565,7 @@ pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool>
     // The fixed fill mass limit locks every Nitrous open, from every path;
     // a fill never starts with the 1000 kg cell as its source.
     if mass_lock::refusal_now(state, cmd).is_some()
-        || fill_source::start_refusal(state.fill_targets_snapshot().fill_source, cmd).is_some()
+        || fill_source::start_refusal_now(state, cmd).is_some()
     {
         return Some(false);
     }
@@ -770,8 +771,8 @@ fn handle_command_inner(
     // also sets the update state, so a start is admitted or refused whole.
     // The fill mass limit and the fill source, also for a start that did not
     // come through the command policy (a fill after an automatic zero).
-    if let Some(reason) = mass_lock::refusal_now(state, cmd)
-        .or_else(|| fill_source::start_refusal(state.fill_targets_snapshot().fill_source, cmd))
+    if let Some(reason) =
+        mass_lock::refusal_now(state, cmd).or_else(|| fill_source::start_refusal_now(state, cmd))
     {
         state.add_temporary_notification(format!(
             "{} refused: {reason}",

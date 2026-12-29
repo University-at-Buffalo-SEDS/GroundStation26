@@ -181,11 +181,17 @@ pub(super) async fn set_loadcell_calibration(
         return refusal;
     }
     let cfg = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut current = state.loadcell_calibration.lock().unwrap();
         let mut cfg = match loadcell::merge_channel_update(&current, &update) {
             Ok(cfg) => cfg,
             Err(refusal) => return calibration_refusal_response(refusal),
         };
+        // The fill mass limit reads the 50 kg cell: never re-zero or
+        // re-calibrate it while the tank may hold nitrous.
+        if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &current, &cfg) {
+            return (StatusCode::CONFLICT, reason).into_response();
+        }
         if let Err(err) = loadcell::save(&mut cfg) {
             return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
         }
@@ -394,6 +400,7 @@ pub(super) async fn set_mcp_reference(
     // Compare, convert, save and replace under one lock so a concurrent
     // calibration write is neither lost nor given the same revision.
     let (cfg, changed) = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut current = state.loadcell_calibration.lock().unwrap();
         let mut cfg = current.clone();
         let changed = cfg.mcp_vref_v != req.mcp_vref_v;
@@ -407,6 +414,11 @@ pub(super) async fn set_mcp_reference(
         let note = note.unwrap_or_else(|| cfg.mcp_vref_note.clone());
         if changed || cfg.mcp_vref_note != note {
             cfg.mcp_vref_note = note;
+            // The fill mass limit reads the 50 kg cell: never re-zero or
+            // re-calibrate it while the tank may hold nitrous.
+            if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &current, &cfg) {
+                return (StatusCode::CONFLICT, reason).into_response();
+            }
             if let Err(err) = loadcell::save(&mut cfg) {
                 return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
             }
@@ -488,6 +500,7 @@ pub(super) async fn set_kg50_input(
             .into_response();
     }
     let cfg = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut current = state.loadcell_calibration.lock().unwrap();
         let mut cfg = current.clone();
         if cfg.kg50_input == req.input {
@@ -498,6 +511,11 @@ pub(super) async fn set_kg50_input(
         loadcell::switch_kg50_input(&mut cfg, req.input);
         cfg.kg50_input_stamp_ms = crate::telemetry_task::get_current_timestamp_ms()
             .max(cfg.kg50_input_stamp_ms.saturating_add(1));
+        // The fill mass limit reads the 50 kg cell: never re-zero or
+        // re-calibrate it while the tank may hold nitrous.
+        if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &current, &cfg) {
+            return (StatusCode::CONFLICT, reason).into_response();
+        }
         if let Err(err) = loadcell::save(&mut cfg) {
             return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
         }
@@ -604,6 +622,7 @@ pub(super) async fn capture_loadcell_zero(
         return refusal;
     }
     let updated = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut current = state.loadcell_calibration.lock().unwrap();
         if let Err(refusal) = loadcell::check_base(
             &current,
@@ -635,6 +654,11 @@ pub(super) async fn capture_loadcell_zero(
         };
         loadcell::record_capture_temperature(&mut cfg, &req.sensor_id, 0.0, req.raw, temperature);
         loadcell::capture_zero(&mut cfg, &req.sensor_id, raw);
+        // The fill mass limit reads the 50 kg cell: never re-zero or
+        // re-calibrate it while the tank may hold nitrous.
+        if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &current, &cfg) {
+            return (StatusCode::CONFLICT, reason).into_response();
+        }
         if let Err(err) = loadcell::save(&mut cfg) {
             return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
         }
@@ -670,6 +694,7 @@ pub(super) async fn capture_loadcell_span(
         return refusal;
     }
     let updated = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut current = state.loadcell_calibration.lock().unwrap();
         if let Err(refusal) = loadcell::check_base(
             &current,
@@ -707,6 +732,11 @@ pub(super) async fn capture_loadcell_span(
             temperature,
         );
         loadcell::capture_span(&mut cfg, &req.sensor_id, raw, req.known_kg);
+        // The fill mass limit reads the 50 kg cell: never re-zero or
+        // re-calibrate it while the tank may hold nitrous.
+        if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &current, &cfg) {
+            return (StatusCode::CONFLICT, reason).into_response();
+        }
         if let Err(err) = loadcell::save(&mut cfg) {
             return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
         }
@@ -802,6 +832,7 @@ pub(super) async fn capture_thermal_zero(
     let raw = settling.raw.unwrap() as f32;
     let temperature = settling.temperature_c.unwrap() as f32;
     let updated = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut slot = state.loadcell_calibration.lock().unwrap();
         let check = crate::thermal_settling::from_rows(&rows, &slot, &req.sensor_id, now);
         if !check.ready {
@@ -815,6 +846,11 @@ pub(super) async fn capture_thermal_zero(
         if let Err(err) = loadcell::capture_thermal_zero(&mut cfg, &req.sensor_id, raw, temperature)
         {
             return (StatusCode::BAD_REQUEST, err).into_response();
+        }
+        // The fill mass limit reads the 50 kg cell: never re-zero or
+        // re-calibrate it while the tank may hold nitrous.
+        if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &slot, &cfg) {
+            return (StatusCode::CONFLICT, reason).into_response();
         }
         if let Err(err) = loadcell::save(&mut cfg) {
             return (StatusCode::INTERNAL_SERVER_ERROR, err).into_response();
@@ -908,6 +944,7 @@ pub(super) async fn long_zero_apply(
         return admission_refused(&state, "Applying the long zero");
     };
     let updated = {
+        let fill_mass_hold = crate::gse::kg50_guard::tank_may_hold_now(&state);
         let mut slot = state.loadcell_calibration.lock().unwrap();
         if let Some(captured) = state
             .loadcell_processing
@@ -928,6 +965,11 @@ pub(super) async fn long_zero_apply(
             req.tau_ms,
         ) {
             return (StatusCode::BAD_REQUEST, e).into_response();
+        }
+        // The fill mass limit reads the 50 kg cell: never re-zero or
+        // re-calibrate it while the tank may hold nitrous.
+        if let Some(reason) = crate::gse::kg50_guard::refusal(fill_mass_hold, &slot, &cfg) {
+            return (StatusCode::CONFLICT, reason).into_response();
         }
         if let Err(e) = loadcell::save(&mut cfg) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();

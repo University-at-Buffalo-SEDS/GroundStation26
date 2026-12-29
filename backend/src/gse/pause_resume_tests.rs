@@ -1063,9 +1063,14 @@ async fn the_fill_mass_limit_stops_a_fill_with_a_target_above_it() {
         plant.step();
         assert_eq!(plant.phase(), Phase::Filling);
         plant.until(|rt| rt.engine.status.phase == Phase::Paused);
-        assert!((8.9..11.0).contains(&plant.mass), "{}", plant.mass);
+        // Stopped on the first reading at or above the limit: at most one
+        // plant step of flow (0.5 kg) past it, and nothing after the close.
+        assert!((8.9..9.4).contains(&plant.mass), "{}", plant.mass);
+        let stopped_at = plant.mass;
         plant.step();
         assert!(!plant.valves[4], "Nitrous closed");
+        plant.step();
+        assert_eq!(plant.mass, stopped_at, "no flow after the close");
         {
             let rt = plant.state.gse.lock().unwrap();
             assert!(rt.fill_trim.is_none(), "not a completed fill");
@@ -1097,4 +1102,49 @@ async fn the_fill_mass_limit_stops_a_fill_with_a_target_above_it() {
             assert_eq!(plant.phase(), Phase::Filling);
         }
     }
+}
+
+/// Review M3: the fill pause at the limit is the lock's own close. With the
+/// close delivered and Nitrous still reading open while the valve moves, the
+/// station sends no second (automatic) close.
+#[tokio::test]
+async fn the_limits_fill_pause_is_its_one_close() {
+    let (mut state, sent, peer) = super::tests::button_test_state().await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    Arc::get_mut(&mut state).unwrap().cmd_tx = tx;
+    let mut plant = Plant::from_station(state, sent, peer);
+    for (cmd, done) in [
+        (TelemetryCommand::ValveSelfTest, Phase::Idle),
+        (TelemetryCommand::NitrogenTest, Phase::Passed),
+    ] {
+        assert!(handle_command(&plant.state, &cmd));
+        plant.until(|rt| rt.engine.status.phase == done);
+    }
+    let mut targets = plant.state.fill_targets_snapshot();
+    targets.nitrous.target_mass_kg = 12.0;
+    plant.state.set_fill_targets(targets);
+    plant.step();
+    assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+    plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+    plant.mass = 8.3;
+    let mut received =
+        plant.until(|rt| matches!(rt.engine.status.phase, Phase::PauseSetup | Phase::Paused));
+    assert!(plant.state.gse.lock().unwrap().mass_lock.locked());
+    // The valve is slow: Nitrous reads open for another second after the
+    // pause's close was delivered (SEDSnet idle again).
+    for _ in 0..10 {
+        received.extend(plant.receive());
+        plant.valves[4] = true;
+        plant.elapsed += plant.step_ms;
+        plant.state.gse.lock().unwrap().test_now_ms = Some(plant.elapsed);
+        plant.observe();
+        tick(&plant.state, true);
+    }
+    received.extend(plant.receive());
+    let closes = received.iter().filter(|c| **c == (4, false)).count();
+    assert_eq!(closes, 1, "{received:?}");
+    let automatic = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|c| matches!(c, TelemetryCommand::AutomaticNitrousClose { .. }))
+        .count();
+    assert_eq!(automatic, 0, "no second close after the pause's own");
 }

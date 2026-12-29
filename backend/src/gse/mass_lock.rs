@@ -38,9 +38,6 @@ pub(crate) const FRESH_MS: u64 = 2_000;
 /// is frozen: it is not watched and never releases the lock.
 pub(crate) const FROZEN_MS: u64 = 3_000;
 pub(crate) const FROZEN_COUNT: u32 = 10;
-/// A refused automatic close is sent again only this long after the last one,
-/// once SEDSnet holds no actuator command any more (it delivered or gave up).
-pub(crate) const CLOSE_RETRY_MS: u64 = 5_000;
 /// The readings the zero warning looks at (`fill_zero`).
 pub(crate) const WINDOW_MS: u64 = 3_000;
 
@@ -79,10 +76,41 @@ pub struct MassLock {
     same_count: u32,
     window: std::collections::VecDeque<Sample>,
     ignore: Option<Ignore>,
-    close_sent_at: Option<u64>,
+    close: CloseTrack,
+    /// The fill ran (FillSetup or Filling) at the last tick.
+    filling: bool,
     /// Where a lock is kept through a restart; None keeps nothing (tests).
     path: Option<PathBuf>,
     pub(crate) persist_error: Option<String>,
+}
+
+/// The station's own Nitrous close for this lock: one close, and at most one
+/// more, only when SEDSnet gave up on actuator commands or the Actuator Board
+/// was away since the first (review M2). A delivered close is the end: a
+/// valve that still reads open is the operator's to check.
+#[derive(Clone, Debug, Default)]
+struct CloseTrack {
+    /// When the first close went out (the lock's own fill pause or an
+    /// automatic close).
+    sent_at: Option<u64>,
+    /// SEDSnet's count of actuator commands it gave up, at the last send.
+    gave_up_at_send: u64,
+    /// The Nitrous report went stale (the board was away) since the last send.
+    away_since_send: bool,
+    /// The one further close went out.
+    retried: bool,
+}
+
+/// What the station sees of the actuator command delivery when it decides on
+/// a close.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Delivery {
+    /// SEDSnet holds no actuator command.
+    pub(crate) idle: bool,
+    /// A Nitrous close (an operator's, a Cancel's) is waiting for the report.
+    pub(crate) close_pending: bool,
+    /// SEDSnet's count of actuator commands it gave up so far.
+    pub(crate) gave_up: u64,
 }
 
 #[derive(serde::Deserialize, Serialize)]
@@ -158,7 +186,7 @@ impl MassLock {
             self.below_since = None;
             if !self.locked {
                 self.locked = true;
-                self.close_sent_at = None;
+                self.close = CloseTrack::default();
                 self.persist();
                 return Change::Locked;
             }
@@ -179,7 +207,7 @@ impl MassLock {
         if now.saturating_sub(since) >= RELEASE_HOLD_MS {
             self.locked = false;
             self.below_since = None;
-            self.close_sent_at = None;
+            self.close = CloseTrack::default();
             self.persist();
             return Change::Released;
         }
@@ -203,27 +231,49 @@ impl MassLock {
     pub(crate) fn end_ignore(&mut self) -> bool {
         let was = self.ignore.take().is_some();
         if was {
-            self.close_sent_at = None;
+            self.close = CloseTrack::default();
         }
         was
     }
 
     /// Whether the station closes a Nitrous it sees open (or opening) now.
-    /// One close per lock; another only [`CLOSE_RETRY_MS`] later, and only
-    /// when SEDSnet holds no actuator command (`delivery_idle`).
-    pub(crate) fn close_due(&self, now: u64, nitrous_open: bool, delivery_idle: bool) -> bool {
-        self.refuses_open()
-            && nitrous_open
-            && self
-                .close_sent_at
-                .is_none_or(|at| delivery_idle && now.saturating_sub(at) >= CLOSE_RETRY_MS)
+    /// Never while a close is on its way (SEDSnet holds an actuator command,
+    /// or a Nitrous close waits for its report). The first close of a lock
+    /// goes then; one more only if SEDSnet gave up on an actuator command or
+    /// the board was away since; never a third.
+    pub(crate) fn close_due(&self, nitrous_open: bool, delivery: Delivery) -> bool {
+        if !self.refuses_open() || !nitrous_open || !delivery.idle || delivery.close_pending {
+            return false;
+        }
+        match self.close.sent_at {
+            None => true,
+            Some(_) => {
+                !self.close.retried
+                    && (delivery.gave_up > self.close.gave_up_at_send || self.close.away_since_send)
+            }
+        }
     }
-    pub(crate) fn close_sent(&mut self, now: u64) {
-        self.close_sent_at = Some(now);
+    /// A Nitrous close went out for this lock (the fill pause's or the
+    /// station's own); `gave_up` is SEDSnet's count then.
+    pub(crate) fn close_sent(&mut self, now: u64, gave_up: u64) {
+        if self.close.sent_at.is_some() {
+            self.close.retried = true;
+        } else {
+            self.close.sent_at = Some(now);
+        }
+        self.close.gave_up_at_send = gave_up;
+        self.close.away_since_send = false;
     }
-    /// Nitrous reads closed: the next open seen is a new one.
-    pub(crate) fn nitrous_closed(&mut self) {
-        self.close_sent_at = None;
+    /// Whether the Nitrous report is fresh now: a stale one after a close
+    /// means the board was away.
+    pub(crate) fn note_report(&mut self, fresh: bool) {
+        if self.close.sent_at.is_some() && !fresh {
+            self.close.away_since_send = true;
+        }
+    }
+    /// Whether a close for this lock went out already.
+    pub(crate) fn closing(&self) -> bool {
+        self.close.sent_at.is_some()
     }
 
     pub(crate) fn restore(&mut self, path: PathBuf) {
@@ -360,10 +410,22 @@ pub(crate) fn end_ignore(state: &AppState, why: &str) {
 /// paused (the caller's tick ends there).
 pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
     use crate::rocket_commands::ActuatorBoardCommands as A;
-    let nitrous_pending_open =
-        state.get_pending_umbilical_valve_state(A::NitrousOpen as u8) == Some(true);
+    let pending = state.get_pending_umbilical_valve_state(A::NitrousOpen as u8);
+    let nitrous_pending_open = pending == Some(true);
+    let gave_up = crate::telemetry_task::actuator_commands_gave_up();
     let effects = {
         let mut rt = state.gse.lock().unwrap();
+        // A fill that stops (paused, faulted, cancelled, done) ends the
+        // ignore switch: it is for the fill it was switched on in.
+        let filling = matches!(rt.engine.status.phase, Phase::FillSetup | Phase::Filling);
+        let stopped = std::mem::replace(&mut rt.mass_lock.filling, filling) && !filling;
+        if stopped && rt.mass_lock.end_ignore() {
+            drop(rt);
+            state.add_notification(
+                "Fill mass limit in force again (the fill stopped); the ignore switch is off.",
+            );
+            rt = state.gse.lock().unwrap();
+        }
         if !rt.mass_lock.refuses_open() {
             return false;
         }
@@ -378,18 +440,23 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
                 ),
             };
             rt.fill_cutoff.reset();
-            Some(pause_for_failure(&mut rt, input, &reason))
+            let effects = pause_for_failure(&mut rt, input, &reason);
+            // The pause closes Nitrous: that is this lock's first close (no
+            // automatic close follows it while it is delivered).
+            if effects.valves.contains(&(4, false)) {
+                let now = rt.now();
+                rt.mass_lock.close_sent(now, gave_up);
+            }
+            Some(effects)
         } else {
             let now = rt.now();
             let nitrous = rt.valves[4]
                 .filter(|v| v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS);
-            if nitrous.is_some_and(|v| !v.open) && !nitrous_pending_open {
-                rt.mass_lock.nitrous_closed();
-            }
+            rt.mass_lock.note_report(nitrous.is_some());
             let open = nitrous.is_some_and(|v| v.open) || nitrous_pending_open;
             drop(rt);
             if open {
-                close_nitrous(state, now);
+                close_nitrous(state, now, pending == Some(false), gave_up);
             }
             None
         }
@@ -403,7 +470,7 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
     }
 }
 
-fn close_nitrous(state: &Arc<AppState>, now: u64) {
+fn close_nitrous(state: &Arc<AppState>, now: u64, close_pending: bool, gave_up: u64) {
     if !automatic_abort_allowed(state)
         || state
             .launch_history
@@ -420,23 +487,35 @@ fn close_nitrous(state: &Arc<AppState>, now: u64) {
             ))
             .is_ok_and(|pending| !pending)
     });
-    {
+    let delivery = Delivery {
+        idle,
+        close_pending,
+        gave_up,
+    };
+    let again = {
         let rt = state.gse.lock().unwrap();
-        if !rt.mass_lock.close_due(now, true, idle) {
+        if !rt.mass_lock.close_due(true, delivery) {
             return;
         }
-    }
+        rt.mass_lock.closing()
+    };
     let generation = automatic_generation(state);
     match state
         .cmd_tx
         .try_send(TelemetryCommand::AutomaticNitrousClose { generation })
     {
         Ok(()) => {
-            state.gse.lock().unwrap().mass_lock.close_sent(now);
+            state.gse.lock().unwrap().mass_lock.close_sent(now, gave_up);
             state.add_notification_with_persistence(
-                format!(
-                    "Fill mass limit: Nitrous was open with the tank at {FILL_MASS_LIMIT_KG} kg or more; the station is closing it."
-                ),
+                if again {
+                    format!(
+                        "Fill mass limit: Nitrous still reads open and the last close was not delivered (SEDSnet gave up or the Actuator Board was away); the station sends the close once more, the last time."
+                    )
+                } else {
+                    format!(
+                        "Fill mass limit: Nitrous was open with the tank at {FILL_MASS_LIMIT_KG} kg or more; the station is closing it."
+                    )
+                },
                 true,
             );
         }
@@ -487,7 +566,7 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
         serde_json::json!({
             "title": "Ignore the fill mass limit?",
             "message": format!(
-                "The 50 kg cell reads {reading_text}. With the switch on, the {FILL_MASS_LIMIT_KG} kg fill stop and the Nitrous lock are off for this fill: nothing stops Nitrous at {FILL_MASS_LIMIT_KG} kg. The switch opens no valve; the overpressure protection and every other protection stay. It ends with Cancel fill, ABORT, the end of the fill, a change of the fill source or a station restart."
+                "The 50 kg cell reads {reading_text}. With the switch on, the {FILL_MASS_LIMIT_KG} kg fill stop and the Nitrous lock are off for this fill: nothing stops Nitrous at {FILL_MASS_LIMIT_KG} kg. The switch opens no valve; the overpressure protection and every other protection stay. It ends with Cancel fill, ABORT, the end or any stop of the fill (a pause included), a change of the fill source or a station restart."
             ),
             "button": "Ignore the limit",
         })
@@ -511,9 +590,20 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
             "on": on,
             "path": "/api/gse/fill-mass-limit/ignore",
             "permission": "Nitrous",
+            "available": on || ignore_available(rt),
+            "unavailable_reason": (!on && !ignore_available(rt)).then_some(IGNORE_UNAVAILABLE),
             "confirm": confirm,
         },
     })
+}
+
+pub(crate) const IGNORE_UNAVAILABLE: &str =
+    "The fill mass limit can be ignored only while it locks Nitrous or during a fill.";
+
+/// The switch goes on only while the limit locks Nitrous or a fill session
+/// exists (a fill started and not cancelled or reset).
+pub(crate) fn ignore_available(rt: &Runtime) -> bool {
+    rt.mass_lock.locked() || rt.engine.nitrous_session() || rt.engine.active()
 }
 
 #[derive(serde::Deserialize)]
@@ -549,6 +639,9 @@ pub(crate) async fn ignore_route(
         let mut rt = state.gse.lock().unwrap();
         let now = rt.now();
         let reading = rt.mass_lock.reading(now);
+        if request.ignore && rt.mass_lock.ignored().is_none() && !ignore_available(&rt) {
+            return (StatusCode::CONFLICT, IGNORE_UNAVAILABLE).into_response();
+        }
         let changed = if request.ignore {
             rt.mass_lock.ignore(
                 user.clone(),

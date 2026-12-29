@@ -103,35 +103,97 @@ fn the_ignore_switch_removes_only_the_lock_and_ends_on_request() {
         "the lock itself stays: only its effect is off"
     );
     assert!(!lock.refuses_open());
-    assert!(!lock.close_due(20, true, true));
+    assert!(!lock.close_due(true, IDLE));
     assert!(lock.end_ignore());
     assert!(!lock.end_ignore());
     assert!(lock.refuses_open());
 }
 
+const IDLE: Delivery = Delivery {
+    idle: true,
+    close_pending: false,
+    gave_up: 0,
+};
+
 #[test]
-fn one_close_per_lock_and_another_only_after_delivery_ended() {
+fn one_close_per_lock_waits_for_any_close_on_its_way() {
     let mut lock = MassLock::default();
     lock.observe(0, Some(9.0));
     assert!(
-        !lock.close_due(0, false, true),
+        !lock.close_due(false, IDLE),
         "nothing open, nothing to close"
     );
+    let busy = Delivery {
+        idle: false,
+        ..IDLE
+    };
     assert!(
-        lock.close_due(0, true, false),
-        "the first close does not wait"
+        !lock.close_due(true, busy),
+        "SEDSnet holds an actuator command: a close may be on its way"
     );
-    lock.close_sent(0);
-    assert!(!lock.close_due(1_000, true, true));
+    let operator_close = Delivery {
+        close_pending: true,
+        ..IDLE
+    };
     assert!(
-        !lock.close_due(6_000, true, false),
-        "SEDSnet still delivers it"
+        !lock.close_due(true, operator_close),
+        "an operator close or Cancel waits for its report"
     );
-    assert!(lock.close_due(6_000, true, true));
-    lock.close_sent(6_000);
-    // Read closed: a new open is a new close at once.
-    lock.nitrous_closed();
-    assert!(lock.close_due(6_100, true, false));
+    assert!(lock.close_due(true, IDLE), "the first close");
+    lock.close_sent(0, 0);
+    // Delivered (idle, nothing given up, board present): never again, even
+    // with Nitrous still reading open (a stuck valve or limit switch).
+    for _ in 0..100 {
+        lock.note_report(true);
+        assert!(!lock.close_due(true, IDLE));
+    }
+}
+
+#[test]
+fn one_more_close_only_after_sedsnet_gave_up_or_the_board_was_away() {
+    let mut lock = MassLock::default();
+    lock.observe(0, Some(9.0));
+    lock.close_sent(0, 4);
+    assert!(!lock.close_due(true, Delivery { gave_up: 4, ..IDLE }));
+    assert!(
+        !lock.close_due(
+            true,
+            Delivery {
+                gave_up: 5,
+                idle: false,
+                ..IDLE
+            }
+        ),
+        "still delivering"
+    );
+    assert!(lock.close_due(true, Delivery { gave_up: 5, ..IDLE }));
+    lock.close_sent(10, 5);
+    assert!(
+        !lock.close_due(true, Delivery { gave_up: 9, ..IDLE }),
+        "never a third"
+    );
+    lock.note_report(false);
+    assert!(!lock.close_due(true, Delivery { gave_up: 9, ..IDLE }));
+
+    // The board away after the first close: one more when it is back.
+    let mut lock = MassLock::default();
+    lock.observe(0, Some(9.0));
+    lock.close_sent(0, 0);
+    lock.note_report(false);
+    lock.note_report(true);
+    assert!(lock.close_due(true, IDLE));
+    lock.close_sent(1, 0);
+    lock.note_report(false);
+    assert!(!lock.close_due(true, IDLE), "never a third");
+
+    // A new lock (released, locked again) starts again.
+    let mut lock = MassLock::default();
+    for t in 0..5_000u64 {
+        lock.observe(t, Some(if t == 0 { 9.0 } else { 8.0 + wobble(t) }));
+    }
+    assert!(!lock.locked());
+    lock.observe(5_001, Some(9.0));
+    assert!(lock.close_due(true, IDLE));
 }
 
 #[test]

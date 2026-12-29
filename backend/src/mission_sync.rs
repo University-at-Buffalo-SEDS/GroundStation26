@@ -20,6 +20,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+#[path = "mission_sync/fill_safety.rs"]
+mod fill_safety;
 #[path = "mission_sync/settings.rs"]
 mod settings;
 pub(crate) mod wire;
@@ -270,17 +272,14 @@ fn step(
                 positions: crate::antenna::positions::saved_snapshot()?,
             };
             let expected_positions = current.positions.clone();
+            // The 1000 kg cell is not taken as fill source while the tank may
+            // hold nitrous: the change waits, as for the other safe-state checks.
+            if fill_safety::fill_change_waits(&state, &gse, &current, &pending)? {
+                break;
+            }
             current.apply_and_save(&pending, true, false, |key, next| {
                 match key {
                     settings::FILL => {
-                        if let Some(reason) = crate::gse::fill_source::switch_refusal(
-                            &state,
-                            &gse,
-                            fill.fill_source,
-                            next.fill.fill_source,
-                        ) {
-                            anyhow::bail!(reason);
-                        }
                         crate::fill_targets::save(&next.fill).map_err(anyhow::Error::msg)?;
                         if fill.fill_source != next.fill.fill_source {
                             *state.latest_fill_mass_kg.lock().unwrap() = None;
@@ -312,6 +311,7 @@ fn step(
             drop(fill);
             drop(auto_zero);
         } else {
+            let fill_mass_hold = crate::gse::fill_zero::tank_may_hold_nitrous(&state, &gse);
             let mut calibration = state.loadcell_calibration.lock().unwrap();
             let preview = loadcell::mission::replace(
                 &calibration,
@@ -319,6 +319,11 @@ fn step(
                 &pending.expected_local,
                 &pending.revision.value,
             )?;
+            // The fill mass limit reads the 50 kg cell: its calibration waits
+            // while the tank may hold nitrous.
+            if fill_safety::calibration_change_waits(fill_mass_hold, &calibration, &preview) {
+                break;
+            }
             let source_changed = preview.kg50_input != calibration.kg50_input;
             let recording = state.recording_status.lock().unwrap();
             if source_changed && recording.mode != crate::telemetry_db::RecordingModeWire::Idle {

@@ -425,6 +425,8 @@ mod ws_freshness_tests;
 #[cfg(test)]
 mod input_setting_admission_tests;
 #[cfg(test)]
+mod kg50_guard_http_tests;
+#[cfg(test)]
 mod recovery_direct_ingress_tests;
 #[cfg(test)]
 mod settings_admission_tests;

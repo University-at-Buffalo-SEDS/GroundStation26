@@ -348,10 +348,12 @@ const SEQUENCES: &[Spec] = &[
     Spec {
         id: "fill-mass-limit",
         title: "Fill mass limit (8.9 kg)",
-        summary: "At 8.9 kg on the 50 kg cell (its own reading, whatever the fill source) Nitrous is locked: every Nitrous open is refused from every path, a running fill pauses with every valve closed, and a Nitrous seen open is closed once by the station before Launch. Closes, Nitrogen, Dump, Vent, Cancel and ABORT are never affected.",
+        summary: "At 8.9 kg on the 50 kg cell (its own reading, whatever the fill source) Nitrous is locked: every Nitrous open is refused from every path, a running fill pauses with every valve closed, and a Nitrous seen open is closed by the station before Launch (once; once more only if SEDSnet gave up or the board was away). The 50 kg cell's calibration does not change while the tank may hold nitrous. Closes, Nitrogen, Dump, Vent, Cancel and ABORT are never affected.",
         details: &[
             "The lock releases when the 50 kg cell stays below 8.7 kg for 3 s with no gap over 1 s. A missing or frozen reading changes nothing; the status then says the limit cannot be watched. A lock survives a station restart.",
-            "Ignore fill mass limit (the Nitrous permission, recorded with operator, time and reading) removes only this lock; it opens no valve and ends with Cancel fill, ABORT, the end of the fill, a fill source change or a restart.",
+            "Ignore fill mass limit (the Nitrous permission, recorded with operator, time and reading; only while locked or during a fill) removes only this lock; it opens no valve and ends with Cancel fill, ABORT, the end or any stop of the fill, a fill source change or a restart.",
+            "No close while one is on its way (SEDSnet holds an actuator command, or a Nitrous close waits for its report); the fill pause at the limit is the first close. A delivered close is not repeated.",
+            "A 50 kg zero, span, fit, input or DAQ reference change is refused while Nitrous is open, a fill is kept, the limit is locked, or the tank pressure is above 30 psi or unknown; a paired station's calibration waits.",
         ],
         modes: ALL,
         enforced_in: &[
@@ -359,6 +361,7 @@ const SEQUENCES: &[Spec] = &[
             "backend/src/gse/mass_lock.rs:tick",
             "backend/src/gse/policy.rs:apply",
             "backend/src/gse/mass_lock.rs:ignore_route",
+            "backend/src/gse/kg50_guard.rs:refusal",
         ],
         config_keys: &[],
     },

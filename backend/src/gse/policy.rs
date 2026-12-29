@@ -49,8 +49,8 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     if let Some(reason) = crate::sequence_access::refusal(state, cmd) {
         return Some(reason.into());
     }
-    if let Some(reason) = mass_lock::refusal_now(state, cmd)
-        .or_else(|| fill_source::start_refusal(state.fill_targets_snapshot().fill_source, cmd))
+    if let Some(reason) =
+        mass_lock::refusal_now(state, cmd).or_else(|| fill_source::start_refusal_now(state, cmd))
     {
         return Some(reason.into());
     }

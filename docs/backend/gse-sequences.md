@@ -155,10 +155,18 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
   completed fill.
 - A Nitrous seen open (reported or commanded) while locked is closed by the station
   (`AutomaticNitrousClose`, the automatic supply close path) with a persistent
-  notification. One close per lock; another only if Nitrous still reads open 5 s
-  later and SEDSnet holds no actuator command any more (it delivered or gave up). A
-  closed report re-arms it. Nothing is sent after a Launch (automatic actions
-  inhibited).
+  notification. Review M2/M3 (2026-12-28), Rylan's rule "resend only after SEDSnet
+  gave up or the board was away; stop at the ack":
+  - no close while one is on its way: SEDSnet holds an actuator command, or a
+    Nitrous close (the operator's, a Cancel's) waits for its report;
+  - the fill pause at the limit closes Nitrous, and that is the lock's first close;
+    otherwise the station's own close is the first;
+  - one more close only if, since the first, SEDSnet gave up on an actuator command
+    or the Nitrous report went stale (the board was away), and Nitrous still reads
+    open; never a third. A delivered close is the end: a valve or limit switch that
+    still reads open is for the operator to check;
+  - a new lock (after a release) or the end of the ignore switch starts again.
+  Nothing is sent after a Launch (automatic actions inhibited).
 - The lock releases by itself when every reading stays below 8.7 kg for 3 s, with
   no gap between readings longer than 1 s. A missing, railed, uncalibrated or
   frozen reading (the same exact value for 3 s and 10 readings) changes nothing:
@@ -172,9 +180,26 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
   the same permission as opening Nitrous; recorded (log, persistent notification)
   with the operator, time and reading. It removes only this lock, stop and close; it
   opens no valve, and every other protection stays. While on, the status carries
-  `ignored_notice` "Fill mass limit ignored" for the app to show in red. It ends with
-  Cancel fill, ABORT, the end of the fill (settled mass verified), a change of the
-  fill source, a station restart (never saved), or when switched off.
+  `ignored_notice` "Fill mass limit ignored" for the app to show in red. It goes on
+  only while the limit locks Nitrous or during a fill (a fill session exists);
+  otherwise 409 "The fill mass limit can be ignored only while it locks Nitrous or
+  during a fill." (`switch.available` false with `switch.unavailable_reason`). It
+  ends with Cancel fill, ABORT, the end of the fill (settled mass verified), any stop
+  of a running fill (fill setup or filling to anything else: a pause, a fault),
+  a change of the fill source, a station restart (never saved), or when switched off.
+- **The 50 kg cell's calibration does not change while the tank may hold nitrous**
+  (review M1, `gse/kg50_guard.rs`): Nitrous open or opening, a fill session kept,
+  the limit locked, or the tank pressure above 30 psi or not fresh. Refused (409,
+  "The 50 kg cell's calibration cannot change while the tank may hold nitrous ...
+  Zero and calibrate the 50 kg cell with the tank empty and vented."): a zero or
+  span capture of `KG50`, a calibration save, thermal zero or long zero apply that
+  changes how the 50 kg cell reads, a new 50 kg input, a new DAQ reference, and a
+  mission-sync `calibration/*` import that changes it (that one waits quietly and
+  is applied once the tank is empty). A new zero on a loaded tank would read the
+  nitrous as nothing and release the lock. The pre-fill re-tare on an empty, vented
+  tank (fresh pressure at or below 30 psi) goes through; the automatic zero before a
+  fill keeps its own ±0.8 kg bound. The 1000 kg cell is not affected. Without a
+  fresh tank pressure (no Valve Board), the 50 kg cell cannot be calibrated.
 - State and texts: `fill_mass_limit` in `/api/gse/status` (docs/frontend/api.md).
 
 | Action | Pilot | Vent | Dump | Nitrogen | Nitrous |

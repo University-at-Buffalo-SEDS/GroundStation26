@@ -249,3 +249,86 @@ async fn the_ignore_switch_needs_the_nitrous_permission_and_opens_nothing() {
     );
     no_command(&mut commands);
 }
+
+#[tokio::test]
+async fn start_fill_over_the_websocket_needs_the_answer_to_the_zero_warning() {
+    let (_dir, state, _commands, _headers) = command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    *state.auto_zero.lock().unwrap() = crate::auto_zero::Runtime::testing(false);
+    state.gse.lock().unwrap().observe_pressure(Some(0.0));
+    for i in 0..20 {
+        crate::gse::mass_lock::observe(&state, Some(0.6 + i as f32 * 0.001));
+    }
+    let asked = |state: &Arc<AppState>| {
+        state
+            .notifications_snapshot()
+            .iter()
+            .filter(|n| n.message.contains("StartFill not sent: Zero not confirmed"))
+            .count()
+    };
+    for (text, asked_after) in [
+        (r#"{"cmd":"StartFill"}"#.to_string(), 1),
+        (
+            format!(
+                r#"{{"cmd":"StartFill","confirm":"{}"}}"#,
+                crate::gse::fill_zero::CONFIRM_ID
+            ),
+            1,
+        ),
+        (r#"{"cmd":"Abort"}"#.to_string(), 1),
+    ] {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        handle_ws_control_text_with_source(
+            state.clone(),
+            Some("preauth-test".into()),
+            tx,
+            text.clone(),
+            Arc::new(|| true),
+        )
+        .await;
+        assert_eq!(asked(&state), asked_after, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_ignore_switch_goes_on_only_while_locked_or_during_a_fill() {
+    let (_dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    crate::gse::mass_lock::observe(&state, Some(4.0));
+    let app = super::router(state.clone(), String::new());
+    let path = "/api/gse/fill-mass-limit/ignore";
+    let (status, body) = call(
+        &app,
+        &headers,
+        "POST",
+        path,
+        Some(serde_json::json!({"ignore": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, crate::gse::mass_lock::IGNORE_UNAVAILABLE);
+    assert!(state.gse.lock().unwrap().mass_lock.ignored().is_none());
+    let (_, body) = call(&app, &headers, "GET", "/api/gse/status", None).await;
+    let served: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let switch = &served["fill_mass_limit"]["switch"];
+    assert_eq!(switch["available"], false);
+    assert_eq!(
+        switch["unavailable_reason"],
+        crate::gse::mass_lock::IGNORE_UNAVAILABLE
+    );
+    // Locked: it goes on.
+    crate::gse::mass_lock::observe(&state, Some(9.0));
+    let (_, body) = call(&app, &headers, "GET", "/api/gse/status", None).await;
+    let served: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(served["fill_mass_limit"]["switch"]["available"], true);
+    let (status, body) = call(
+        &app,
+        &headers,
+        "POST",
+        path,
+        Some(serde_json::json!({"ignore": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    no_command(&mut commands);
+}

@@ -31,6 +31,7 @@ pub(super) use dedicated_radio::*;
 use peer_link::PeerLinkWatch;
 #[cfg(test)]
 pub(crate) use rx_and_router::RouterServiceForTest;
+pub(crate) use rx_and_router::actuator_commands_gave_up;
 pub(super) use rx_and_router::*;
 pub use transport::*;
 pub(super) use tunables_and_log::*;

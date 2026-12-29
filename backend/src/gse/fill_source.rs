@@ -16,16 +16,28 @@ use crate::fill_targets::FillSource;
 pub(crate) const START_REFUSAL: &str = "Start fill is refused while the 1000 kg cell is the fill source: it does not weigh the tank during a fill. Choose the 50 kg cell as fill source.";
 pub(crate) const SWITCH_REFUSAL: &str = "The fill source cannot change to the 1000 kg cell while the tank may hold nitrous (Nitrous open, a fill kept, the fill mass limit locked, or tank pressure above 30 psi or unknown). The 50 kg cell stays the fill source.";
 
+/// Whether `cmd` starts a fill (every way it arrives).
+fn starts_fill(cmd: &TelemetryCommand) -> bool {
+    match cmd {
+        TelemetryCommand::StartFill | TelemetryCommand::FillWithRecording { .. } => true,
+        TelemetryCommand::QueuedOperator { command, .. } => starts_fill(command),
+        _ => false,
+    }
+}
+
 /// Start fill (and every way it arrives) with the 1000 kg cell selected.
 pub(crate) fn start_refusal(source: FillSource, cmd: &TelemetryCommand) -> Option<&'static str> {
-    let starts = match cmd {
-        TelemetryCommand::StartFill | TelemetryCommand::FillWithRecording { .. } => true,
-        TelemetryCommand::QueuedOperator { command, .. } => {
-            return start_refusal(source, command);
-        }
-        _ => false,
-    };
-    (starts && source == FillSource::Kg1000Absolute).then_some(START_REFUSAL)
+    (starts_fill(cmd) && source == FillSource::Kg1000Absolute).then_some(START_REFUSAL)
+}
+
+/// [`start_refusal`] with the station's fill source, read only for a command
+/// that starts a fill: every other command (ABORT first of all) takes no lock
+/// here.
+pub(crate) fn start_refusal_now(state: &AppState, cmd: &TelemetryCommand) -> Option<&'static str> {
+    if !starts_fill(cmd) {
+        return None;
+    }
+    start_refusal(state.fill_targets_snapshot().fill_source, cmd)
 }
 
 /// The refusal for a change of the fill source from `current` to `next`.

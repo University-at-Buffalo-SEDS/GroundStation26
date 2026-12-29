@@ -1003,6 +1003,14 @@ revision 0; loading or migrating it on start-up is not a write.
 - A changed reference is itself a write, so an editor that loaded before the
   change is refused by its revision first.
 - `kg50` saves are also refused (`409`) when the 50 kg input changed.
+- Any write that changes how the 50 kg cell reads (an editor save, `capture_zero`
+  or `capture_span` of `KG50`, `capture_thermal_zero`, `long_zero/apply`, the
+  50 kg input, the DAQ reference) is refused (`409`, "The 50 kg cell's calibration
+  cannot change while the tank may hold nitrous ...") while the tank may hold
+  nitrous (Nitrous open or opening, a fill kept, the fill mass limit locked, tank
+  pressure above 30 psi or not fresh): the 8.9 kg fill mass limit reads that cell
+  ([gse-sequences](../backend/gse-sequences.md#fill-mass-limit-89-kg)). A paired
+  station's `calibration/*` document that would change it waits until then.
 
 `capture_zero` and `capture_span` take the same `revision` and `mcp_vref_v`
 (the reference of the document the reading was taken against; required for
@@ -1365,11 +1373,16 @@ ordered pilot, vent, dump, nitrogen, nitrous. Poll every 500 ms while visible.
 the limit cannot be watched), `locked`, nullable `ignored` (`{by, at_ms, reading_kg}`
 while the ignore switch is on), `refuses_open`, nullable `reason`, nullable
 `ignored_notice` ("Fill mass limit ignored", to show in red everywhere while set),
-nullable `storage_error`, and `switch`: `{label, on, path, permission, confirm}` where
-`confirm` is null while the switch is on, else `{title, message, button}` with the
-present reading. `POST /api/gse/fill-mass-limit/ignore` `{"ignore": true|false}`
-(SendCommands and the `Nitrous` command, as opening Nitrous; 403 otherwise, 409 on an
-RRLS) switches it and answers the new `fill_mass_limit`. It opens and closes nothing.
+nullable `storage_error`, and `switch`: `{label, on, path, permission, available,
+unavailable_reason, confirm}` where `available` says whether a press is taken now (on
+only while the limit locks Nitrous or during a fill; switching off always),
+`unavailable_reason` is the text when it is not, and `confirm` is null while the
+switch is on, else `{title, message, button}` with the present reading. `note` is
+shown whenever it is set (the limit cannot be watched), locked or not.
+`POST /api/gse/fill-mass-limit/ignore` `{"ignore": true|false}` (SendCommands and the
+`Nitrous` command, as opening Nitrous; 403 otherwise, 409 on an RRLS, and 409 with
+`unavailable_reason` for a switch-on while not available) switches it and answers the
+new `fill_mass_limit`. It opens and closes nothing.
 
 `GET /api/fill_targets` also carries `fill_source_choices`: `[{value, label, disabled,
 reason, note?}]`. `kg1000_absolute` is disabled with its reason while the tank may hold

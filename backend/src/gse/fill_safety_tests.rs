@@ -146,51 +146,189 @@ async fn the_policy_shows_the_lock_with_its_reason_and_abort_stays_offered() {
     );
 }
 
-#[tokio::test]
-async fn a_nitrous_open_at_the_limit_is_closed_once_and_never_after_launch() {
-    crate::mode_suite!(Normal, TestFire, Testing, Hitl);
-    let (state, mut rx) = station().await;
-    state.set_umbilical_valve_state(A::NitrousOpen as u8, true);
-    mass_lock::observe(&state, Some(8.95));
-    let input = state.gse.lock().unwrap().input(true, true);
-    assert!(!mass_lock::tick(&state, input), "no fill to pause");
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(TelemetryCommand::AutomaticNitrousClose { .. })
-    ));
-    // Not again while it is on its way, however often the tick runs.
-    for _ in 0..20 {
-        mass_lock::tick(&state, input);
+/// A station with a real SEDSnet link to the boards (idle when everything
+/// sent was delivered) and the command queue the telemetry task reads.
+async fn routed_station() -> (
+    Arc<AppState>,
+    tokio::sync::mpsc::Receiver<TelemetryCommand>,
+    Arc<sedsnet::router::Router>,
+    super::tests::TestCommands,
+) {
+    let (mut state, sent, peer) = super::tests::button_test_state().await;
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    Arc::get_mut(&mut state).unwrap().cmd_tx = tx;
+    (state, rx, peer, sent)
+}
+
+/// One station tick at `now` with the 50 kg cell at the limit and Nitrous
+/// reading `open` (None: no report, the board is away). Each automatic close
+/// goes to SEDSnet as the telemetry task sends it, and the link delivers it.
+/// Returns the automatic closes of this tick.
+fn tick_at(
+    state: &Arc<AppState>,
+    rx: &mut tokio::sync::mpsc::Receiver<TelemetryCommand>,
+    peer: &sedsnet::router::Router,
+    now: u64,
+    open: Option<bool>,
+) -> usize {
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.test_now_ms = Some(now);
+        if let Some(open) = open {
+            rt.observe_valve(A::NitrousOpen as u8, open);
+        }
+        rt.mass_lock
+            .observe(now, Some(9.0 + (now % 7) as f32 * 0.001));
     }
-    assert!(rx.try_recv().is_err(), "no needless repeat");
-    // With the switch on, nothing is closed.
-    state.set_umbilical_valve_state(A::NitrousOpen as u8, false);
+    let input = state.gse.lock().unwrap().input(true, true);
+    mass_lock::tick(state, input);
+    let mut closes = 0;
+    while let Ok(cmd) = rx.try_recv() {
+        if matches!(cmd, TelemetryCommand::AutomaticNitrousClose { .. }) {
+            crate::telemetry_task::queue_automatic_controller_command(
+                state.topology_router.get().unwrap(),
+                crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
+                CLOSE[4],
+            )
+            .unwrap();
+            closes += 1;
+        }
+    }
+    super::tests::pump_test_link(state, peer);
+    closes
+}
+
+/// Review M2: a delivered close is the end (a stuck valve or limit switch
+/// gets no stream of closes); one more only after the board was away; never
+/// a third.
+#[tokio::test]
+async fn a_delivered_close_is_not_repeated_and_one_more_follows_only_a_board_away() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, mut rx, peer, sent) = routed_station().await;
+    let delivered = || {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, bytes)| kind == "ACTUATOR_COMMAND" && bytes[0] & 0x7f == CLOSE[4])
+            .count()
+    };
+    let mut now = 10_000;
+    let mut closes = tick_at(&state, &mut rx, &peer, now, Some(true));
+    assert_eq!(closes, 1, "the first close");
+    assert_eq!(delivered(), 1);
+    // Delivered, SEDSnet idle, Nitrous still reads open: 60 s of ticks.
+    for _ in 0..300 {
+        now += 200;
+        closes += tick_at(&state, &mut rx, &peer, now, Some(true));
+    }
+    assert_eq!(closes, 1, "no repeat of a delivered close");
+    // The board away (no report for 5 s), then back with Nitrous open.
+    for _ in 0..25 {
+        now += 200;
+        closes += tick_at(&state, &mut rx, &peer, now, None);
+    }
+    assert_eq!(closes, 1, "nothing is sent to a board that is away");
+    now += 200;
+    closes += tick_at(&state, &mut rx, &peer, now, Some(true));
+    assert_eq!(closes, 2, "one more close once it is back");
+    // Never a third, whatever happens next.
+    for round in 0..3 {
+        for _ in 0..25 {
+            now += 200;
+            closes += tick_at(&state, &mut rx, &peer, now, None);
+        }
+        for _ in 0..50 {
+            now += 200;
+            closes += tick_at(&state, &mut rx, &peer, now, Some(true));
+        }
+        assert_eq!(closes, 2, "round {round}");
+    }
+    assert_eq!(delivered(), 2);
+}
+
+/// Review M3: an operator close (or Cancel) on its way, or anything SEDSnet
+/// still holds, is a close in progress: the lock's first close waits.
+#[tokio::test]
+async fn the_first_close_waits_for_a_close_on_its_way() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, mut rx, peer, _sent) = routed_station().await;
+    state.set_pending_umbilical_valve_state(A::NitrousOpen as u8, false);
+    let mut now = 10_000;
+    for _ in 0..10 {
+        now += 200;
+        assert_eq!(tick_at(&state, &mut rx, &peer, now, Some(true)), 0);
+    }
+    // SEDSnet holds an actuator command (not yet delivered): still waits.
+    state
+        .pending_umbilical_valve_states
+        .lock()
+        .unwrap()
+        .remove(&(A::NitrousOpen as u8));
+    let router = state.topology_router.get().unwrap().clone();
+    crate::telemetry_task::queue_automatic_controller_command(
+        &router,
+        crate::telemetry_schema::data_type("ACTUATOR_COMMAND"),
+        CLOSE[4],
+    )
+    .unwrap();
+    {
+        let mut rt = state.gse.lock().unwrap();
+        now += 200;
+        rt.test_now_ms = Some(now);
+        rt.observe_valve(A::NitrousOpen as u8, true);
+        rt.mass_lock.observe(now, Some(9.01));
+    }
+    let input = state.gse.lock().unwrap().input(true, true);
     mass_lock::tick(&state, input);
+    assert!(rx.try_recv().is_err(), "SEDSnet still holds a close");
+    // Delivered and Nitrous still open: the lock's own close goes now.
+    super::tests::pump_test_link(&state, &peer);
+    now += 200;
+    assert_eq!(tick_at(&state, &mut rx, &peer, now, Some(true)), 1);
+}
+
+#[tokio::test]
+async fn a_nitrous_open_at_the_limit_is_closed_once_and_never_while_ignored() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, mut rx, peer, _sent) = routed_station().await;
+    let mut now = 10_000;
+    assert_eq!(tick_at(&state, &mut rx, &peer, now, Some(true)), 1);
+    for _ in 0..20 {
+        now += 200;
+        assert_eq!(
+            tick_at(&state, &mut rx, &peer, now, Some(true)),
+            0,
+            "no needless repeat"
+        );
+    }
     {
         let mut rt = state.gse.lock().unwrap();
         let now = rt.now();
-        rt.mass_lock.ignore(None, 1, now);
+        assert!(rt.mass_lock.ignore(None, 1, now));
     }
-    state.set_umbilical_valve_state(A::NitrousOpen as u8, true);
-    mass_lock::tick(&state, input);
-    assert!(rx.try_recv().is_err(), "the switch is on");
+    now += 200;
+    assert_eq!(
+        tick_at(&state, &mut rx, &peer, now, Some(true)),
+        0,
+        "the switch is on"
+    );
 }
 
 #[tokio::test]
 async fn after_launch_the_limit_sends_nothing() {
     crate::mode_suite!(Normal, TestFire, Testing);
-    let (state, mut rx) = station().await;
-    state.set_umbilical_valve_state(A::NitrousOpen as u8, true);
+    let (state, mut rx, peer, _sent) = routed_station().await;
     state
         .launch_history
         .lock()
         .unwrap()
         .inhibit_automatic_actions()
         .unwrap();
-    mass_lock::observe(&state, Some(9.0));
-    let input = state.gse.lock().unwrap().input(true, true);
-    mass_lock::tick(&state, input);
-    assert!(rx.try_recv().is_err(), "no automatic close after Launch");
+    assert_eq!(
+        tick_at(&state, &mut rx, &peer, 10_000, Some(true)),
+        0,
+        "no automatic close after Launch"
+    );
 }
 
 #[tokio::test]
@@ -328,4 +466,42 @@ async fn start_fill_asks_about_the_zero_and_always_continues_with_the_answer() {
         fill_zero::start_refusal(&state, &TelemetryCommand::StartFill, None),
         None
     );
+}
+
+/// The ignore switch is for the fill it was switched on in: any stop of that
+/// fill (a pause, a fault, the end) ends it.
+#[tokio::test]
+async fn a_fill_that_stops_ends_the_ignore_switch() {
+    crate::mode_suite!(Normal, TestFire, Testing, Hitl);
+    for stop in [Phase::PauseSetup, Phase::Paused, Phase::Fault, Phase::Idle] {
+        let (state, _rx) = station().await;
+        mass_lock::observe(&state, Some(9.0));
+        state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
+        let input = state.gse.lock().unwrap().input(true, true);
+        {
+            let mut rt = state.gse.lock().unwrap();
+            let now = rt.now();
+            assert!(rt.mass_lock.ignore(None, 1, now));
+        }
+        mass_lock::tick(&state, input);
+        assert!(
+            state.gse.lock().unwrap().mass_lock.ignored().is_some(),
+            "on while the fill runs"
+        );
+        state.gse.lock().unwrap().engine.status.phase = stop;
+        mass_lock::tick(&state, input);
+        assert!(
+            state.gse.lock().unwrap().mass_lock.ignored().is_none(),
+            "{stop:?} ends it"
+        );
+        // Switched on again at the stop (the tank is locked), it stays until
+        // the next fill stops.
+        {
+            let mut rt = state.gse.lock().unwrap();
+            let now = rt.now();
+            assert!(rt.mass_lock.ignore(None, 2, now));
+        }
+        mass_lock::tick(&state, input);
+        assert!(state.gse.lock().unwrap().mass_lock.ignored().is_some());
+    }
 }
