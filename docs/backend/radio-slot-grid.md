@@ -224,7 +224,11 @@ such as the beacon).
   inside its remaining bytes is taken for a header unless the whole frame
   found there is valid (they are payload of a damaged frame; a false header
   there could swallow the next real frame). An incomplete frame waits as in
-  version 1 and then loses one byte. B5 from RF
+  version 1 and then loses one byte. Known limit: a real frame that starts
+  inside the failed span and is still incomplete can lose its start to a
+  header-shaped run in its tail (one lost frame, recovered by the reliable
+  retries); waiting on every undecided candidate there would let a false
+  header hold a real ABORT behind it for up to 2047 B. B5 from RF
   is a plain data frame for the router; B5 from a ground node is that node's
   own write and reaches the mesh in the self-checked envelope version 1
   carried it in, so the RRLS's relay and repeat rules are unchanged in this

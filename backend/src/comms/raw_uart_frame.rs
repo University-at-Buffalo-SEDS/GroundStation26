@@ -288,6 +288,14 @@ pub(super) fn bound_raw_uart_buffer(rx_buf: &mut Vec<u8>, failed_prefix: &mut us
 /// taken for a header unless the whole frame found there is valid (as in
 /// version 1): its bytes are payload of a damaged frame. An incomplete frame
 /// waits `wait.timeout`, then loses one byte.
+///
+/// Known limit (kept on purpose): a real frame that starts inside the failed
+/// span and is not yet complete in the buffer cannot be told from a false
+/// header there, so a header-shaped run in its tail past the span is taken
+/// first and the real frame's start is dropped (one lost frame, which the
+/// reliable retries recover). Waiting for every undecided candidate inside
+/// the span instead would let a false header claiming up to 2047 B hold a
+/// real ABORT behind it for that many bytes.
 pub(super) fn take_v2_framed_payload_with_clock(
     rx_buf: &mut Vec<u8>,
     wait: &mut RawUartFrameWait,
