@@ -843,7 +843,7 @@ async fn a_vent_clears_filled_after_a_real_decay_and_a_minute_low_with_the_cell_
 #[tokio::test]
 async fn a_real_decay_with_the_cell_loaded_or_unwatched_never_clears_filled() {
     crate::mode_suite!(Normal, TestFire, Testing);
-    for cell in [Some(5.0), Some(0.6), None] {
+    for cell in [Some(5.0), Some(0.6), Some(-2.0), Some(-0.6), None] {
         let state = filled_station(650.0).await;
         decay(&state, cell);
         feed(&state, 72_100, 250_000, 100, |_| 5.0, true, cell);

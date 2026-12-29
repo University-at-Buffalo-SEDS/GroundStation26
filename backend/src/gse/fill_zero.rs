@@ -119,7 +119,7 @@ pub(crate) fn nitrous_reason(state: &AppState, rt: &Runtime) -> Option<String> {
     }
     if rt.engine.nitrous_session() || rt.mass_lock.filled() {
         return Some(
-            "Nitrous was open or a fill ran since the tank was last shown empty: a vent after the tank pressure read 100 psi or more (Vent open and the tank pressure at 30 psi or less for 60 s), a nitrogen test passed on an empty tank, or a reset of the operation checks"
+            "Nitrous was open or a fill ran since the tank was last shown empty: a completed vent (after the tank PT read 100 psi or more and decayed, no faster than 5 s from 100 psi or more to 30 psi or less, Vent open and every tank PT sample at or below 30 psi for 60 s with no gap over 1 s, the 50 kg cell watched and within 0.5 kg of zero the same minute), a nitrogen test the engine itself passed on an empty-tank baseline at or below 30 psi (never a restored pass), or the operator's reset of the operation checks"
                 .into(),
         );
     }

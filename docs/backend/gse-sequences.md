@@ -238,10 +238,11 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
     Valve Board side reading) read at least 100 psi at some point after `filled` was
     set (so it is plugged in and saw the tank under pressure), then every fresh tank
     PT sample stayed at or below 30 psi for 60 s without a gap over 1 s, while Vent
-    stayed reported open the whole time **and the 50 kg cell was watched and read at
-    most 0.5 kg** (on its kept pre-fill zero) for that same minute (Vent closing, a
+    stayed reported open the whole time **and the 50 kg cell was watched and read
+    within 0.5 kg of zero** (-0.5 to 0.5 kg on its kept pre-fill zero; a broken or
+    open-bridge cell reads well below zero) for that same minute (Vent closing, a
     sample above 30 psi, a missing or invalid sample, a gap, or the cell unwatched,
-    silent over 1 s or above 0.5 kg starts the minute again). An unplugged PT fades
+    silent over 1 s or outside -0.5 to 0.5 kg starts the minute again). An unplugged PT fades
     to about 0 and is not told from an empty tank by the PT alone, hence the cell.
     A low sample within 5 s of one at or above 100 psi is not a vent (no vent
     empties the tank that fast; a PT that drops out does): the minute starts again

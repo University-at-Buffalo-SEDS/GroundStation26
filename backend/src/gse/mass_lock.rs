@@ -41,8 +41,8 @@ pub(crate) const VENT_HIGH_PSI: f32 = 100.0;
 pub(crate) const VENT_LOW_HOLD_MS: u64 = 60_000;
 /// ... and no two samples further apart than this.
 pub(crate) const VENT_SAMPLE_GAP_MS: u64 = 1_000;
-/// ... and the 50 kg cell watched and reading at most this (on its kept
-/// pre-fill zero) for the same minute: an unplugged PT reads about 0 and is
+/// ... and the 50 kg cell watched and reading within this of zero (on its
+/// kept pre-fill zero; a broken or open-bridge cell reads well below zero) for the same minute: an unplugged PT reads about 0 and is
 /// not told from an empty tank by the PT alone.
 pub(crate) const VENT_CELL_EMPTY_KG: f32 = 0.5;
 /// A tank PT sample at or below `overpressure::TRUST_ZERO_PSI` within this
@@ -162,7 +162,7 @@ pub struct MassLock {
     pt_low_run: Option<(u64, u64)>,
     /// When the tank PT last read at least [`VENT_HIGH_PSI`].
     pt_high_at: Option<u64>,
-    /// Since when the 50 kg cell has read at most [`VENT_CELL_EMPTY_KG`]
+    /// Since when the 50 kg cell has read within [`VENT_CELL_EMPTY_KG`] of zero
     /// without a break (a live, moving reading with no gap over 1 s).
     cell_empty_since: Option<u64>,
     /// The engine's own nitrogen-test pass count at the last tick (None
@@ -303,7 +303,7 @@ impl MassLock {
         let frozen = self.frozen(now);
         // The vent rule's empty cell: near empty without a break.
         // (a gap over 1 s starts it again).
-        self.cell_empty_since = if frozen || value > VENT_CELL_EMPTY_KG {
+        self.cell_empty_since = if frozen || value.abs() > VENT_CELL_EMPTY_KG {
             None
         } else if gap {
             Some(now)
@@ -412,7 +412,9 @@ impl MassLock {
         };
         self.pt_read_high
             && self.watched(now)
-            && self.reading(now).is_some_and(|kg| kg <= VENT_CELL_EMPTY_KG)
+            && self
+                .reading(now)
+                .is_some_and(|kg| kg.abs() <= VENT_CELL_EMPTY_KG)
             && last <= now
             && now - last <= VENT_SAMPLE_GAP_MS
             && last.saturating_sub(first.max(vent).max(empty)) >= VENT_LOW_HOLD_MS
