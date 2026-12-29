@@ -21,6 +21,7 @@ an SSH key: the password stays in this process's environment while it runs.
 """
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
 import platform
@@ -28,12 +29,14 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from buildview import events, tools
 
@@ -189,6 +192,87 @@ def connect_timeout_s() -> int:
         return 10
 
 
+# Password logins hand ssh a small askpass script. ssh runs it whenever it needs the password, which
+# can be well after it started (and again for the shared connection or a new one), so the script
+# lives as long as the Remote that made it. It sits alone in a private 0700 directory named after
+# this process, and is removed on close(), at exit, and on SIGINT/SIGTERM/SIGHUP before that
+# signal's own behaviour runs. Only SIGKILL can leave one behind; the next run removes it.
+ASKPASS_PREFIX = "gs-askpass-"
+_askpass_dirs: dict[str, int] = {}  # directory -> pid of the process that made it
+_signals_hooked = False
+
+
+def _remove_askpass_dir(directory: str) -> None:
+    if _askpass_dirs.get(directory) == os.getpid():
+        shutil.rmtree(directory, ignore_errors=True)
+    _askpass_dirs.pop(directory, None)
+
+
+def _remove_all_askpass() -> None:
+    for directory in list(_askpass_dirs):
+        _remove_askpass_dir(directory)
+
+
+def _on_signal(previous: Callable | int | None) -> Callable:
+    def handler(signum, frame):
+        _remove_all_askpass()
+        if callable(previous):
+            return previous(signum, frame)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+    return handler
+
+
+def _hook_signals() -> None:
+    """Clean up on the usual stop signals, then do what the signal did before (exit, KeyboardInterrupt,
+    the progress view's own handler). Ignored signals stay ignored. Only the main thread can do this."""
+    global _signals_hooked
+    if _signals_hooked:
+        return
+    if threading.current_thread() is not threading.main_thread():
+        return
+    _signals_hooked = True
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        previous = signal.getsignal(number)
+        if previous is not signal.SIG_IGN:
+            signal.signal(number, _on_signal(previous))
+
+
+def _remove_stale_askpass(root: Path) -> None:
+    """Remove askpass directories of this user's processes that are gone (killed with SIGKILL)."""
+    try:
+        entries = list(root.glob(ASKPASS_PREFIX + "*"))
+    except OSError:
+        return
+    for entry in entries:
+        pid = entry.name[len(ASKPASS_PREFIX):].split("-", 1)[0]
+        try:
+            if not pid.isdigit() or entry.lstat().st_uid != os.getuid() or not entry.is_dir():
+                continue
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _make_askpass() -> Path:
+    root = Path(tempfile.gettempdir())
+    _remove_stale_askpass(root)
+    _hook_signals()
+    directory = tempfile.mkdtemp(prefix=f"{ASKPASS_PREFIX}{os.getpid()}-")  # mode 0700
+    _askpass_dirs[directory] = os.getpid()
+    script = Path(directory) / "askpass.sh"
+    fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(f'#!/bin/sh\nprintf "%s\\n" "${PASSWORD_ENV}"\n')
+    os.chmod(script, 0o700)
+    return script
+
+
+atexit.register(_remove_all_askpass)
+
+
 class Remote:
     def __init__(self, spec: str):
         spec = spec.strip()
@@ -219,12 +303,8 @@ class Remote:
     def env(self) -> dict[str, str]:
         environment = os.environ.copy()
         if self.password is not None:
-            if self._askpass is None:
-                fd, name = tempfile.mkstemp(prefix="gs-askpass-", suffix=".sh")
-                with os.fdopen(fd, "w") as script:
-                    script.write(f'#!/bin/sh\nprintf "%s\\n" "${PASSWORD_ENV}"\n')
-                os.chmod(name, 0o700)
-                self._askpass = Path(name)
+            if self._askpass is None or not self._askpass.exists():
+                self._askpass = _make_askpass()
             environment[PASSWORD_ENV] = self.password
             environment["SSH_ASKPASS"] = str(self._askpass)
             environment["SSH_ASKPASS_REQUIRE"] = "force"
@@ -440,7 +520,14 @@ class Remote:
         if self._heartbeat is not None:
             self._heartbeat.stop()
         if self._askpass is not None:
-            self._askpass.unlink(missing_ok=True)
+            _remove_askpass_dir(str(self._askpass.parent))
+            self._askpass = None
+
+    def __enter__(self) -> "Remote":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
 
 
 def _checkout_files(local: Path) -> list[str]:
