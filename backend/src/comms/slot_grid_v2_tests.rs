@@ -337,3 +337,17 @@ fn the_link_stats_report_the_v2_plan() {
     let (shared_rate, _) = window_link_estimate(false);
     assert_eq!(shared_rate, 297 * 1000 / 250);
 }
+
+/// Reviewer LOW: on v2 RF's beacon is a link-own frame (B6, a command frame
+/// in version 1's terms); a SEDSnet frame (B5, data) is never taken for one.
+#[test]
+fn a_v2_beacon_is_taken_from_link_frames_only() {
+    let _v2 = V2::on();
+    let bytes = beacon_v2_bytes(3, BEACON_FLAG_LOCKED, 1);
+    assert!(heard_beacon(&bytes, true).is_some());
+    assert_eq!(heard_beacon(&bytes, false), None);
+    set_link_version_for_test(LinkVersion::V1);
+    let v1 = [0x52, 0x42, 1, 7, 3, 15];
+    assert!(heard_beacon(&v1, true).is_some());
+    assert!(heard_beacon(&v1, false).is_some(), "version 1 unchanged");
+}

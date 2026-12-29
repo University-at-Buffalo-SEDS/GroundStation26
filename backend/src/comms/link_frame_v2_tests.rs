@@ -232,3 +232,43 @@ fn a_frame_split_across_reads_is_reassembled_and_a_stuck_one_expires() {
     assert_eq!(frame, (RawUartFrameKind::Data, b));
     let _ = Duration::ZERO;
 }
+
+/// Reviewer LOW (as version 1): after a payload fails its CRC32, a header
+/// inside the failed frame's bytes is not taken unless its whole frame is
+/// valid. Here a false header inside the damaged payload claims 300 B: taken,
+/// it would swallow the next real frame until the timeout.
+#[test]
+fn nothing_inside_a_failed_frame_is_taken_for_a_header() {
+    let mut inner = vec![0x22; 60];
+    let fake = Header {
+        sync: Sync::SedsNet,
+        end_of_turn: false,
+        node: NODE_RF,
+        len: 300,
+        class: LinkClass::Normal,
+        relay_repeat: false,
+    }
+    .encode();
+    inner[10..15].copy_from_slice(&fake);
+    let crc = crc32fast::hash(&inner);
+    inner.extend_from_slice(&crc.to_le_bytes());
+    let mut damaged = build(Sync::SedsNet, NODE_RF, &inner).unwrap();
+    damaged[HEADER_BYTES + 2] ^= 0x01;
+    let next = sdk_like(40, 9);
+    let mut rx = damaged;
+    rx.extend(build(Sync::SedsNet, NODE_RF, &next).unwrap());
+    let mut wait = v2_wait();
+    let mut errors = 0;
+    let found = loop {
+        match take_v2_framed_payload_with_clock(&mut rx, &mut wait, Instant::now(), Some(0)) {
+            Err(_) => errors += 1,
+            Ok(found) => break found,
+        }
+    };
+    assert_eq!(errors, 1, "only the damaged frame fails");
+    assert_eq!(
+        found,
+        Some((RawUartFrameKind::Data, next)),
+        "at once, no timeout"
+    );
+}

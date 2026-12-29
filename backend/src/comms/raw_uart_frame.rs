@@ -154,12 +154,12 @@ pub(super) fn drain_raw_uart_buffered_frames(
         processed_any = true;
         match frame_kind {
             RawUartFrameKind::Data => {
-                note_heard_frame(&payload);
+                note_heard_frame_of(&payload, false);
                 raw_uart_data_frames.push_back(payload);
                 raw_uart_data_trailing.push_back(rx_buf.len());
             }
             RawUartFrameKind::Command => {
-                note_heard_frame(&payload);
+                note_heard_frame_of(&payload, true);
                 if let Some(update) = parse_radio_window_update(&payload) {
                     maybe_log_raw_uart_command_frame(
                         "accepted radio window command frame",
@@ -284,9 +284,10 @@ pub(super) fn bound_raw_uart_buffer(rx_buf: &mut Vec<u8>, failed_prefix: &mut us
 /// Link framing v2 receive (link_frame_v2): the next complete frame with a
 /// valid header CRC-8 and a valid payload CRC32, in version 1's terms. Bytes
 /// before a valid header are dropped. A frame whose payload fails its CRC32
-/// loses one byte and the scan goes on: the header CRC-8 makes a false
-/// header inside it unlikely, and a false one still needs a valid payload.
-/// An incomplete frame waits `wait.timeout`, then loses one byte.
+/// loses one byte, and its remaining bytes (`wait.failed_prefix`) are never
+/// taken for a header unless the whole frame found there is valid (as in
+/// version 1): its bytes are payload of a damaged frame. An incomplete frame
+/// waits `wait.timeout`, then loses one byte.
 pub(super) fn take_v2_framed_payload_with_clock(
     rx_buf: &mut Vec<u8>,
     wait: &mut RawUartFrameWait,
@@ -296,41 +297,62 @@ pub(super) fn take_v2_framed_payload_with_clock(
     use link_frame_v2::{HEADER_BYTES, Header, V1Body, is_sync0, is_sync1};
     loop {
         bound_raw_uart_buffer(rx_buf, &mut wait.failed_prefix);
-        wait.failed_prefix = 0;
         // The first valid header; a candidate cut short by the buffer's end
-        // is kept for the next read.
-        let mut start = rx_buf.len();
+        // is kept for the next read. Inside the failed span only a complete
+        // valid frame counts.
+        let mut start = None;
         let mut header = None;
         for offset in 0..rx_buf.len() {
             if !is_sync0(rx_buf[offset]) {
                 continue;
             }
+            let inside = offset < wait.failed_prefix;
             match rx_buf.get(offset + 1) {
+                None if inside => continue,
                 None => {
-                    start = offset;
+                    start = Some(offset);
                     break;
                 }
                 Some(&sync1) if !is_sync1(sync1) => continue,
                 Some(_) => {}
             }
             if rx_buf.len() < offset + HEADER_BYTES {
-                start = offset;
+                if inside {
+                    continue;
+                }
+                start = Some(offset);
                 break;
             }
-            if let Some(found) = Header::decode(&rx_buf[offset..]) {
-                start = offset;
-                header = Some(found);
-                break;
+            let Some(found) = Header::decode(&rx_buf[offset..]) else {
+                continue;
+            };
+            if inside
+                && !rx_buf
+                    .get(offset + HEADER_BYTES..offset + HEADER_BYTES + found.len)
+                    .is_some_and(|payload| link_frame_v2::payload_valid(found.sync, payload))
+            {
+                continue;
             }
+            start = Some(offset);
+            header = Some(found);
+            break;
         }
-        if start > 0 {
+        let drop_len = match start {
+            Some(offset) => offset,
+            // Nothing yet: keep the failed span's bytes (a valid frame may
+            // still complete inside it), drop the rest.
+            None if wait.failed_prefix > 0 => return Ok(None),
+            None => rx_buf.len(),
+        };
+        if drop_len > 0 {
             maybe_log_raw_uart_parse_issue(
                 "dropping bytes before a v2 radio frame header",
-                &rx_buf[..start.min(RAW_UART_DEBUG_PREVIEW_BYTES)],
+                &rx_buf[..drop_len.min(RAW_UART_DEBUG_PREVIEW_BYTES)],
             );
-            rx_buf.drain(..start);
+            discard_raw_uart_prefix(rx_buf, drop_len, &mut wait.failed_prefix);
             wait.started = None;
         }
+        wait.failed_prefix = 0;
         let Some(header) = header else {
             return Ok(None);
         };
@@ -359,19 +381,20 @@ pub(super) fn take_v2_framed_payload_with_clock(
                 return Ok(None);
             }
             maybe_log_raw_uart_parse_issue("expired incomplete v2 radio frame", rx_buf);
-            rx_buf.drain(..1);
+            discard_raw_uart_prefix(rx_buf, 1, &mut wait.failed_prefix);
             wait.started = None;
             continue;
         }
         wait.started = None;
         let payload = &rx_buf[HEADER_BYTES..total];
         if !link_frame_v2::payload_valid(header.sync, payload) {
-            rx_buf.drain(..1);
+            discard_raw_uart_prefix(rx_buf, 1, &mut wait.failed_prefix);
+            wait.failed_prefix = total - 1;
             link_quality::crc_failure();
             return Err(TelemetryError::Unpack("raw UART v2 payload crc32 mismatch"));
         }
         let body = link_frame_v2::decode_to_v1_body(&header, payload);
-        rx_buf.drain(..total);
+        discard_raw_uart_prefix(rx_buf, total, &mut wait.failed_prefix);
         link_quality::good_frame();
         return Ok(Some(match body {
             V1Body::Data(bytes) => (RawUartFrameKind::Data, bytes),

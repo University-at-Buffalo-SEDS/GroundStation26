@@ -53,16 +53,23 @@ pub(super) fn heard_frame_source(payload: &[u8]) -> Option<rfd_capacity::HeardSo
         Some(rfd_capacity::HeardSource::AvBay)
     }
 }
+#[cfg(test)]
 pub(super) fn note_heard_frame(payload: &[u8]) {
+    note_heard_frame_of(payload, true);
+}
+/// `note_heard_frame` for a frame received as a command (`command`) or a
+/// data frame (link version 2 takes RF's beacon from command frames only).
+pub(super) fn note_heard_frame_of(payload: &[u8], command: bool) {
     use std::sync::atomic::Ordering;
     let source = heard_frame_source(payload);
     if let Some(at) = last_air_rx() {
         let local = slot_grid::local_ms(at.0, at.1);
         // RF's beacon (a command frame) and the off-grid air check.
-        slot_grid::note_heard(
+        slot_grid::note_heard_link(
             payload,
             source == Some(rfd_capacity::HeardSource::AvBay),
             local,
+            command,
         );
         if source == Some(rfd_capacity::HeardSource::Station) {
             rrls_abort_repeat_note_heard(payload, local);

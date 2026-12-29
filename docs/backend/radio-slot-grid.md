@@ -181,9 +181,12 @@ such as the beacon).
   station write whose payload has no CRC of its own keeps the CRC-form
   envelope, in B6.
 - **Receive.** A frame needs a valid header (sync, fixed bits, length,
-  CRC-8) and a valid payload CRC32. Bytes before a valid header are dropped;
-  a frame whose payload fails loses one byte and the scan goes on; an
-  incomplete frame waits as in version 1 and then loses one byte. B5 from RF
+  CRC-8) and a valid payload CRC32. Bytes before a valid header are dropped.
+  A frame whose payload fails loses one byte, and as in version 1 nothing
+  inside its remaining bytes is taken for a header unless the whole frame
+  found there is valid (they are payload of a damaged frame; a false header
+  there could swallow the next real frame). An incomplete frame waits as in
+  version 1 and then loses one byte. B5 from RF
   is a plain data frame for the router; B5 from a ground node is that node's
   own write and reaches the mesh in the self-checked envelope version 1
   carried it in, so the RRLS's relay and repeat rules are unchanged in this
@@ -212,7 +215,8 @@ RF leads each 250 ms turn with a B6 frame from node 0 carrying 10 bytes:
 
 It carries no flight state and no Aborted flag (L10, A9): nothing may stop
 the station's Abort repeats from the beacon. A version 2 link takes only
-version 2 beacons, and a version 1 link only version 1 beacons.
+version 2 beacons, and only from link-own frames (B6): a SEDSnet frame (B5)
+is never taken for one. A version 1 link takes only version 1 beacons.
 
 ### RF board changes it needs
 

@@ -558,7 +558,7 @@ impl UartComms {
                 if !crate::radio_reject_test::admit_rx(&payload) {
                     continue;
                 }
-                note_heard_frame(&payload);
+                note_heard_frame_of(&payload, kind == RawUartFrameKind::Command);
                 if let Some(frame) = mesh.incoming(kind == RawUartFrameKind::Command, &payload, now)
                 {
                     if frame.command {

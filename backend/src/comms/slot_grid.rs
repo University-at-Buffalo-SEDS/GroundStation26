@@ -546,6 +546,15 @@ pub(crate) fn parse_beacon_version(payload: &[u8], version: u8) -> Option<Beacon
         _ => None,
     }
 }
+/// RF's beacon in a heard frame received as a command (`command`) or data
+/// frame: on link version 2 only a link-own frame (B6) carries it.
+pub(crate) fn heard_beacon(payload: &[u8], command: bool) -> Option<Beacon> {
+    if command || turn_plan().version == LinkVersion::V1 {
+        parse_beacon(payload)
+    } else {
+        None
+    }
+}
 /// A version 2 beacon's bytes (tests and the simulator's RF model).
 pub(crate) fn beacon_v2_bytes(turn_seq: u8, flags: u8, heard_nodes: u8) -> Vec<u8> {
     let mut v = vec![
@@ -700,7 +709,13 @@ fn grid_now_locked(local: u64) -> Option<(u64, u64)> {
 }
 /// Called for every heard frame command payload and every AV-bay frame.
 pub(crate) fn note_heard(payload: &[u8], av_bay: bool, local: u64) {
-    let beacon = parse_beacon(payload);
+    note_heard_link(payload, av_bay, local, true);
+}
+/// `note_heard` for a frame received as a command (`command`) or data frame.
+/// On link version 2 RF's beacon is a link-own frame (B6, a command frame
+/// in version 1's terms): a SEDSnet frame (B5) is never taken for one.
+pub(crate) fn note_heard_link(payload: &[u8], av_bay: bool, local: u64, command: bool) {
+    let beacon = heard_beacon(payload, command);
     if beacon.is_none() && !av_bay {
         return;
     }
