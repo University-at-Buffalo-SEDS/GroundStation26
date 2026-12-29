@@ -1159,11 +1159,9 @@ async fn the_limits_fill_pause_is_its_one_close() {
         tick(&plant.state, true);
     }
     received.extend(plant.receive());
-    // The pause's own close reached the board (the engine may command its
-    // closed configuration again while it waits); the lock sent none.
+    // The pause's own close reached the board, once; the lock sent none.
     let closes = received.iter().filter(|c| **c == (4, false)).count();
-    assert!(closes >= 1, "{received:?}");
-    eprintln!("nitrous closes received: {closes} {received:?}");
+    assert_eq!(closes, 1, "{received:?}");
     let automatic = std::iter::from_fn(|| rx.try_recv().ok())
         .filter(|c| matches!(c, TelemetryCommand::AutomaticNitrousClose { .. }))
         .count();
@@ -1203,4 +1201,97 @@ async fn a_fill_pauses_when_its_limit_can_no_longer_be_watched() {
         );
         assert!(!rt.mass_lock.locked(), "not a trip");
     }
+}
+
+/// Review H1: a fill does not start, or resume, on a frozen 50 kg cell; with
+/// the ignore switch on it does, and when the switch goes off mid-fill the
+/// fill pauses at once (no "was watched before" precondition).
+#[tokio::test]
+async fn a_fill_on_a_frozen_cell_does_not_start_or_resume_and_pauses_without_the_switch() {
+    let mut plant = Plant::new().await;
+    for (cmd, done) in [
+        (TelemetryCommand::ValveSelfTest, Phase::Idle),
+        (TelemetryCommand::NitrogenTest, Phase::Passed),
+    ] {
+        assert!(handle_command(&plant.state, &cmd));
+        plant.until(|rt| rt.engine.status.phase == done);
+    }
+    plant.flow = 0.02;
+    plant.mass = 0.0;
+    plant.cell = Some(3.25);
+    plant.until(|rt| rt.mass_lock.frozen(rt.now()));
+    assert_eq!(
+        command_refusal_reason(&plant.state, &TelemetryCommand::StartFill).as_deref(),
+        Some(mass_lock::START_FROZEN)
+    );
+    handle_command(&plant.state, &TelemetryCommand::StartFill);
+    for _ in 0..10 {
+        plant.step();
+    }
+    assert!(
+        !matches!(plant.phase(), Phase::FillSetup | Phase::Filling),
+        "no fill on a frozen cell"
+    );
+    {
+        let mut rt = plant.state.gse.lock().unwrap();
+        assert!(mass_lock::ignore_available(&rt), "the switch is the way");
+        let now = rt.now();
+        assert!(rt.mass_lock.ignore(Some("op".into()), 1, now));
+    }
+    assert!(plant.state.is_command_allowed(&TelemetryCommand::StartFill));
+    assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+    plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+    for _ in 0..5 {
+        plant.step();
+    }
+    assert_eq!(plant.phase(), Phase::Filling, "the switch lets it fill");
+    // The switch goes off: the fill pauses.
+    plant.state.gse.lock().unwrap().mass_lock.end_ignore();
+    plant.until(|rt| rt.engine.status.phase == Phase::Paused);
+    let message = plant
+        .state
+        .gse
+        .lock()
+        .unwrap()
+        .engine
+        .status
+        .message
+        .clone();
+    assert!(message.contains("cannot be watched"), "{message}");
+    // Resume is refused with the reason while the cell stays frozen.
+    let controls = plant.controls();
+    assert!(!controls.resume.allowed);
+    assert_eq!(
+        controls.resume.reason.as_deref(),
+        Some(mass_lock::START_FROZEN)
+    );
+}
+
+/// Review M3, the real flow: a valve self-test opens Nitrous (the tank may
+/// hold nitrous from then on) and ends by opening Vent on the empty tank,
+/// which shows it empty again.
+#[tokio::test]
+async fn a_self_test_opening_nitrous_sets_filled_and_its_closing_vent_clears_it() {
+    let mut plant = Plant::new().await;
+    assert!(!plant.state.gse.lock().unwrap().mass_lock.filled());
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::ValveSelfTest
+    ));
+    let mut seen = false;
+    for _ in 0..20_000 {
+        plant.step();
+        let rt = plant.state.gse.lock().unwrap();
+        seen |= rt.mass_lock.filled();
+        if seen && rt.engine.status.phase == Phase::Idle {
+            break;
+        }
+    }
+    assert!(seen, "the self-test opened Nitrous");
+    assert_eq!(plant.phase(), Phase::Idle);
+    plant.step();
+    assert!(
+        !plant.state.gse.lock().unwrap().mass_lock.filled(),
+        "its closing vent on an empty tank clears it"
+    );
 }

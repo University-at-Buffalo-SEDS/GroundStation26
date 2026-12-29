@@ -273,6 +273,9 @@ async fn stale_fill_mass_during_fill_pauses_closed_without_relief() {
         rt.engine.claimed = true;
         rt.operational.running = true;
         rt.observe_mass(None);
+        // This is the engine's stale-weight pause: the fill mass limit's own
+        // pause when its cell is not watched is another test's.
+        rt.mass_lock.assume_watched_for_test();
     }
     tick(&state, true);
     assert_paused_closed_without_relief(
@@ -468,6 +471,8 @@ async fn operator_procedure_completes_over_routed_commands_and_persists_each_che
     crate::mode_suite!(Normal, TestFire, Testing);
     use crate::gse::tests::{button_test_state, confirm_test_valves, pump_test_link};
     let (state, sent, peer) = button_test_state().await;
+    // Not about the fill mass limit: its 50 kg cell counts as watched.
+    state.gse.lock().unwrap().mass_lock.assume_watched_for_test();
     let path = crate::test_tmp::file("gse-procedure", "procedure.json");
     for board in [
         Board::GatewayBoard,

@@ -253,6 +253,9 @@ pub(super) async fn reset_qualification(
         rt.operational.startup_configured = false;
         rt.manual_control = false;
         rt.fill_trim = None;
+        // The operator's reset starts a new cycle: the tank is taken as
+        // checked empty again (review M3; the fill mass limit's `filled`).
+        rt.mass_lock.set_filled(false);
         if let Err(error) = rt.operational.persist() {
             return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response();
         }

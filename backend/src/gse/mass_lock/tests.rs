@@ -59,13 +59,13 @@ fn locks_on_three_readings_in_a_row_and_a_release_only_allows_nitrous_again() {
     // Back above the release level: no longer ready, and reopen is refused.
     lock.observe(86_200, Some(8.8));
     assert!(!lock.release_ready());
-    assert!(!lock.reopen());
+    assert!(!lock.reopen(86_200));
     assert!(lock.locked());
     feed(&mut lock, 86_250, 89_400, 50, |t| 8.5 + wobble(t));
     assert!(lock.release_ready());
-    assert!(lock.reopen(), "the operator allows Nitrous again");
+    assert!(lock.reopen(89_400), "the operator allows Nitrous again");
     assert!(!lock.locked() && !lock.refuses_open());
-    assert!(!lock.reopen(), "nothing to reopen");
+    assert!(!lock.reopen(89_400), "nothing to reopen");
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn one_more_close_only_after_sedsnet_gave_up_or_the_board_was_away() {
     for t in 200..5_000u64 {
         lock.observe(t, Some(8.0 + wobble(t)));
     }
-    assert!(lock.reopen());
+    assert!(lock.reopen(4_999));
     trip(&mut lock, 5_001, 9.0);
     assert!(lock.close_due(true, IDLE));
 }
@@ -327,7 +327,7 @@ fn a_lock_survives_a_restart_and_a_damaged_file_locks() {
     let mut still = MassLock::default();
     still.restore(path.clone());
     assert!(still.locked(), "nor is it kept as an unlock");
-    assert!(after.reopen());
+    assert!(after.reopen(3_100));
     let mut again = MassLock::default();
     again.restore(path.clone());
     assert!(!again.locked(), "the operator's reopen is kept");
@@ -350,4 +350,40 @@ fn the_window_holds_the_last_three_seconds() {
     assert!(values.len() >= 30);
     lock.observe(10_100, None);
     assert_eq!(lock.window(10_100).count(), 0);
+}
+
+/// Review M1: the release allows Nitrous again only while the cell is still
+/// watched. Silence, a railed value or a frozen reading withdraw it.
+#[test]
+fn a_release_needs_the_cell_still_watched() {
+    let ready = || {
+        let mut lock = MassLock::default();
+        trip(&mut lock, 0, 9.0);
+        feed(&mut lock, 200, 3_400, 50, |t| 8.0 + wobble(t));
+        assert!(lock.release_ready() && lock.may_reopen(3_400));
+        lock
+    };
+    // The cell goes silent: 2 s later nothing is watched, no reopen.
+    let mut silent = ready();
+    assert!(silent.may_reopen(5_300));
+    assert!(!silent.may_reopen(5_500), "the last reading is stale");
+    assert!(!silent.reopen(5_500));
+    assert!(silent.locked());
+    // A missing reading (uncalibrated) withdraws the release.
+    let mut missing = ready();
+    missing.observe(3_450, None);
+    assert!(!missing.release_ready() && !missing.reopen(3_450));
+    // A railed value withdraws it, and the 3 s start again.
+    let mut railed = ready();
+    railed.observe(3_450, Some(1.0e6));
+    assert!(!railed.release_ready() && !railed.reopen(3_450));
+    feed(&mut railed, 3_500, 6_400, 50, |t| 8.0 + wobble(t));
+    assert!(!railed.release_ready(), "not 3 s since the railed value");
+    feed(&mut railed, 6_450, 6_600, 50, |t| 8.0 + wobble(t));
+    assert!(railed.release_ready() && railed.reopen(6_600));
+    // A reading that freezes below the release level withdraws it.
+    let mut frozen = ready();
+    feed(&mut frozen, 3_450, 7_000, 50, |_| 8.0);
+    assert!(frozen.frozen(7_000));
+    assert!(!frozen.may_reopen(7_000) && !frozen.reopen(7_000));
 }

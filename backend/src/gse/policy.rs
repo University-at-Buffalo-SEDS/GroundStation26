@@ -49,13 +49,16 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     if let Some(reason) = crate::sequence_access::refusal(state, cmd) {
         return Some(reason.into());
     }
-    if let Some(reason) =
-        mass_lock::refusal_now(state, cmd).or_else(|| fill_source::start_refusal_now(state, cmd))
+    if let Some(reason) = mass_lock::lock_refusal_now(state, cmd)
+        .or_else(|| fill_source::start_refusal_now(state, cmd))
     {
         return Some(reason.into());
     }
-    if command_allowed(state, cmd) != Some(false) {
-        return None;
+    // A fill start while the fill mass limit cannot be watched: the reason
+    // when nothing else refuses it.
+    let unwatched = mass_lock::start_unwatched_now(state, cmd).map(String::from);
+    if super::command_allowed_before_fill_limit(state, cmd) != Some(false) {
+        return unwatched;
     }
     let policy = state.action_policy_snapshot();
     let is_prelaunch = prelaunch(state);
@@ -96,12 +99,12 @@ pub fn command_refusal_reason(state: &AppState, cmd: &TelemetryCommand) -> Optio
     }
     if let Some(action) = action(cmd) {
         let input = rt.input(is_prelaunch, interlock(state, &policy));
-        return rt.engine.refusal_reason(action, input);
+        return rt.engine.refusal_reason(action, input).or(unwatched);
     }
     if rt.engine.active() {
         return Some("A GSE sequence is running.".into());
     }
-    None
+    unwatched
 }
 pub(super) fn sequence_button_enabled(engine: &Engine, action: Action, input: Inputs) -> bool {
     if crate::runtime_mode::is_hitl() {

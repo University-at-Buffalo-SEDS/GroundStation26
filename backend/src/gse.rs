@@ -562,9 +562,23 @@ pub(super) fn pause_for_failure(rt: &mut Runtime, input: Inputs, reason: &str) -
 
 // Safety catalog (About safety): launch-turbocharge, supply-interlock. Keep backend/src/safety_catalog_rules.rs in step.
 pub fn command_allowed(state: &AppState, cmd: &TelemetryCommand) -> Option<bool> {
+    let allowed = command_allowed_before_fill_limit(state, cmd);
+    // A fill does not start while the fill mass limit cannot be watched
+    // (after every other refusal, which keeps its own reason).
+    if allowed != Some(false) && mass_lock::start_unwatched_now(state, cmd).is_some() {
+        return Some(false);
+    }
+    allowed
+}
+/// The command policy without the fill mass limit's start-while-unwatched
+/// refusal.
+pub(crate) fn command_allowed_before_fill_limit(
+    state: &AppState,
+    cmd: &TelemetryCommand,
+) -> Option<bool> {
     // The fixed fill mass limit locks every Nitrous open, from every path;
     // a fill never starts with the 1000 kg cell as its source.
-    if mass_lock::refusal_now(state, cmd).is_some()
+    if mass_lock::lock_refusal_now(state, cmd).is_some()
         || fill_source::start_refusal_now(state, cmd).is_some()
     {
         return Some(false);

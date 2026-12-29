@@ -8,11 +8,14 @@
 //! overpressure protection are not affected.
 //!
 //! The mass is always the 50 kg cell's own reading, whatever the fill source
-//! (the 1000 kg cell is never the fill mass here). The lock releases by itself
+//! (the 1000 kg cell is never the fill mass here). Nothing unlocks by itself:
 //! when every reading stays below [`RELEASE_BELOW_KG`] for [`RELEASE_HOLD_MS`]
-//! without a gap longer than [`RELEASE_GAP_MS`]. A missing, frozen or faulty
-//! reading changes nothing: locked stays locked, and an unlocked tank keeps
-//! today's behaviour with the note that the limit cannot be watched.
+//! without a gap longer than [`RELEASE_GAP_MS`], an operator may allow
+//! Nitrous again (Rylan, msg559), only while the cell is still watched. A
+//! missing, frozen or faulty reading never releases: locked stays locked. A
+//! fill does not start, or resume, while the limit cannot be watched, and a
+//! running fill pauses when it can no longer be watched, unless the ignore
+//! switch is on.
 //!
 //! A locked tank stays locked through a station restart (a small file beside
 //! the qualification record). The separate "Ignore fill mass limit" switch,
@@ -37,8 +40,8 @@ pub(crate) const RELEASE_BELOW_KG: f32 = 8.7;
 /// wait adds at most 2 x 50 ms x 0.47 kg/s = 0.05 kg before the lock.
 pub(crate) const TRIP_COUNT: u32 = 3;
 /// A 50 kg cell reading outside this range (kg) is a railed or out-of-range
-/// value, not a reading: it counts neither toward nor against the trip and
-/// leaves every timer as it was.
+/// value, not a reading: it counts neither toward nor against the trip; it
+/// withdraws a release (the release time starts again).
 pub(crate) const VALID_MIN_KG: f32 = -5.0;
 pub(crate) const VALID_MAX_KG: f32 = 60.0;
 /// ... for this long releases the lock.
@@ -60,6 +63,13 @@ pub(crate) const IGNORED_NOTICE: &str = "Fill mass limit ignored";
 pub(crate) const REOPEN_LABEL: &str = "Allow Nitrous again";
 pub(crate) const REOPEN_UNAVAILABLE: &str =
     "Nitrous can be allowed again once the 50 kg cell reads below 8.7 kg for 3 s.";
+pub(crate) const REOPEN_NOT_WATCHED: &str =
+    "Nitrous can be allowed again only while the 50 kg cell has a live, moving reading.";
+pub(crate) const REOPEN_RRLS: &str = "Allow Nitrous again on the main station.";
+/// Start fill and Resume refused while the limit cannot be watched (review
+/// H1): the ignore switch is the way to fill without it.
+pub(crate) const START_NOT_WATCHED: &str = "The 8.9 kg fill mass limit cannot be watched (the 50 kg cell has no live reading); switch on Ignore fill mass limit to fill without it";
+pub(crate) const START_FROZEN: &str = "The 8.9 kg fill mass limit cannot be watched (the 50 kg cell reading is frozen); switch on Ignore fill mass limit to fill without it";
 pub(crate) const READY_REASON: &str = "Tank was at 8.9 kg or more: the mass is now below 8.7 kg; press Allow Nitrous again to unlock Nitrous";
 pub(crate) const SWITCH_LABEL: &str = "Ignore fill mass limit";
 pub(crate) const SWITCH_OFF_LABEL: &str = "Use the fill mass limit again";
@@ -102,13 +112,24 @@ pub struct MassLock {
     above: u32,
     /// The release condition holds: an operator may allow Nitrous again.
     release_ready: bool,
-    /// Nitrous was open or a fill ran since the last empty-tank checkout
-    /// (valve self-test or nitrogen test). Kept through a restart.
+    /// Nitrous was open or a fill ran since the tank was last shown empty:
+    /// a completed vent (Vent opened, then a fresh tank pressure at or below
+    /// `overpressure::TRUST_ZERO_PSI`), a passed nitrogen test on a low
+    /// baseline, or the operator's reset of the operation checks. Kept
+    /// through a restart.
     filled: bool,
-    /// The running fill had the limit watched (a live, moving reading).
-    watched_in_fill: bool,
+    /// When Vent was first seen open with Nitrous closed and no fill, while
+    /// `filled`: a fresh low tank pressure after this clears `filled`.
+    vent_open_since: Option<u64>,
+    /// The nitrogen test's passed state at the last tick (None before the
+    /// first tick: a pass restored at start-up proves nothing new).
+    nitrogen_passed: Option<bool>,
     /// Where a lock is kept through a restart; None keeps nothing (tests).
     path: Option<PathBuf>,
+    /// Test only: fixtures that are not about this limit count the cell as
+    /// watched.
+    #[cfg(test)]
+    assume_watched: bool,
     pub(crate) persist_error: Option<String>,
 }
 
@@ -144,8 +165,8 @@ pub(crate) struct Delivery {
 #[derive(serde::Deserialize, Serialize)]
 struct Saved {
     locked: bool,
-    /// Nitrous was open or a fill ran since the last valve self-test or
-    /// nitrogen test (the station's empty-tank checkout).
+    /// Nitrous was open or a fill ran since the tank was last shown empty
+    /// (see `MassLock::filled`).
     #[serde(default)]
     filled: bool,
 }
@@ -176,7 +197,15 @@ impl MassLock {
     }
     /// Live and not frozen.
     pub(crate) fn watched(&self, now: u64) -> bool {
+        #[cfg(test)]
+        if self.assume_watched {
+            return true;
+        }
         self.reading(now).is_some() && !self.frozen(now)
+    }
+    #[cfg(test)]
+    pub(crate) fn assume_watched_for_test(&mut self) {
+        self.assume_watched = true;
     }
     /// The fresh readings of the last [`WINDOW_MS`].
     pub(crate) fn window(&self, now: u64) -> impl Iterator<Item = f32> + '_ {
@@ -194,12 +223,16 @@ impl MassLock {
         let Some(value) = value else {
             self.last = None;
             self.below_since = None;
+            self.release_ready = false;
             self.same_since = None;
             self.same_count = 0;
             self.window.clear();
             return Change::None;
         };
         if !value.is_finite() || !(VALID_MIN_KG..=VALID_MAX_KG).contains(&value) {
+            // Not a reading: no count either way, but no release either.
+            self.below_since = None;
+            self.release_ready = false;
             return Change::None;
         }
         let gap = self
@@ -264,7 +297,7 @@ impl MassLock {
     pub(crate) fn filled(&self) -> bool {
         self.filled
     }
-    fn set_filled(&mut self, filled: bool) {
+    pub(crate) fn set_filled(&mut self, filled: bool) {
         if self.filled != filled {
             self.filled = filled;
             self.persist();
@@ -275,16 +308,20 @@ impl MassLock {
         self.set_filled(filled);
     }
 
-    /// Whether an operator may allow Nitrous again now: locked, and the
-    /// release condition holds.
+    /// Locked, and the release condition held at the last reading.
     pub(crate) fn release_ready(&self) -> bool {
         self.locked && self.release_ready
     }
+    /// Whether an operator may allow Nitrous again now: the release holds
+    /// and the cell is still watched (live and not frozen; review M1).
+    pub(crate) fn may_reopen(&self, now: u64) -> bool {
+        self.release_ready() && self.watched(now)
+    }
     /// The operator allows Nitrous again (Rylan, msg559: no automatic
-    /// re-open; the release only allows this). Opens nothing. False when the
-    /// release condition does not hold.
-    pub(crate) fn reopen(&mut self) -> bool {
-        if !self.release_ready() {
+    /// re-open; the release only allows this). Opens nothing. False when it
+    /// may not ([`Self::may_reopen`]).
+    pub(crate) fn reopen(&mut self, now: u64) -> bool {
+        if !self.may_reopen(now) {
             return false;
         }
         self.locked = false;
@@ -437,8 +474,39 @@ pub(crate) fn opens_nitrous(state: &AppState, cmd: &TelemetryCommand) -> bool {
     }
 }
 
-/// The refusal for `cmd` while the limit locks Nitrous (takes the GSE lock).
+/// Whether `cmd` starts a fill: Start fill (also queued, with a recording,
+/// or as the fill and dump test's Start). A fill Resume sends Start fill.
+pub(crate) fn starts_fill(cmd: &TelemetryCommand) -> bool {
+    match cmd {
+        TelemetryCommand::StartFill
+        | TelemetryCommand::FillWithRecording { .. }
+        | TelemetryCommand::StartFillDumpTest => true,
+        TelemetryCommand::FillDumpRequest { request } => starts_fill(request.plain()),
+        TelemetryCommand::QueuedOperator { command, .. } => starts_fill(command),
+        _ => false,
+    }
+}
+
+/// The reason a fill may not start now because the limit cannot be watched
+/// (review H1); None while it is watched or the ignore switch is on.
+pub(crate) fn start_unwatched_reason(lock: &MassLock, now: u64) -> Option<&'static str> {
+    if lock.ignored().is_some() || lock.watched(now) {
+        None
+    } else if lock.frozen(now) {
+        Some(START_FROZEN)
+    } else {
+        Some(START_NOT_WATCHED)
+    }
+}
+
+/// The refusal for `cmd` while the limit locks Nitrous, or for a fill start
+/// while the limit cannot be watched (takes the GSE lock).
 pub(crate) fn refusal_now(state: &AppState, cmd: &TelemetryCommand) -> Option<&'static str> {
+    lock_refusal_now(state, cmd).or_else(|| start_unwatched_now(state, cmd))
+}
+
+/// The refusal for `cmd` while the limit locks Nitrous (takes the GSE lock).
+pub(crate) fn lock_refusal_now(state: &AppState, cmd: &TelemetryCommand) -> Option<&'static str> {
     // Cheap check first: most commands never open Nitrous.
     if !matches!(
         cmd,
@@ -454,6 +522,20 @@ pub(crate) fn refusal_now(state: &AppState, cmd: &TelemetryCommand) -> Option<&'
     }
     let refuses = state.gse.lock().unwrap().mass_lock.refuses_open();
     (refuses && opens_nitrous(state, cmd)).then_some(LOCKED_REASON)
+}
+
+/// The refusal for a fill start while the limit cannot be watched (takes the
+/// GSE lock). The command policy gives it after its other refusals, so a
+/// start that is refused anyway keeps that reason.
+pub(crate) fn start_unwatched_now(
+    state: &AppState,
+    cmd: &TelemetryCommand,
+) -> Option<&'static str> {
+    if !starts_fill(cmd) {
+        return None;
+    }
+    let rt = state.gse.lock().unwrap();
+    start_unwatched_reason(&rt.mass_lock, rt.now())
 }
 
 /// A 50 kg cell reading from the DAQ (the telemetry path). Says it when the
@@ -514,32 +596,54 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
             );
             rt = state.gse.lock().unwrap();
         }
-        // Nitrous open or a fill: the tank may hold nitrous until the next
-        // empty-tank checkout (the valve self-test or nitrogen test).
+        // Nitrous open or a fill: the tank may hold nitrous until it is shown
+        // empty again (review M3): a completed vent, a passed nitrogen test on
+        // a low baseline, or the operator's reset of the operation checks
+        // (`abort_clear::reset_qualification`).
         {
             let now = rt.now();
-            let reported_open = rt.valves[4].is_some_and(|v| {
-                v.open && v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS
-            });
+            let fresh = |v: &Option<ValveState>| {
+                v.filter(|v| v.at_ms <= now && now - v.at_ms <= gse_sequence::VALVE_REPORT_FRESH_MS)
+            };
+            let reported_open = fresh(&rt.valves[4]).is_some_and(|v| v.open);
+            let vent_open = fresh(&rt.valves[1]).is_some_and(|v| v.open);
+            let nitrogen_passed = rt.engine.status.nitrogen_passed;
+            let newly_passed = rt.mass_lock.nitrogen_passed.replace(nitrogen_passed) == Some(false)
+                && nitrogen_passed;
             if filling || reported_open || nitrous_pending_open {
                 rt.mass_lock.set_filled(true);
-            } else if matches!(
-                rt.engine.status.phase,
-                Phase::SelfSetup | Phase::NitrogenSetup
-            ) && !rt.engine.nitrous_session()
-            {
-                rt.mass_lock.set_filled(false);
+                rt.mass_lock.vent_open_since = None;
+            } else if rt.mass_lock.filled() {
+                if vent_open && rt.mass_lock.vent_open_since.is_none() {
+                    rt.mass_lock.vent_open_since = Some(now);
+                }
+                let vented = rt.mass_lock.vent_open_since.is_some_and(|since| {
+                    [rt.valve_pressure, rt.pressure].iter().flatten().any(|p| {
+                        p.at_ms >= since
+                            && p.at_ms <= now
+                            && now - p.at_ms <= 2_000
+                            && p.value.is_finite()
+                            && p.value <= overpressure::TRUST_ZERO_PSI
+                    })
+                });
+                let low_baseline = rt
+                    .engine
+                    .status
+                    .baseline
+                    .as_ref()
+                    .is_some_and(|b| b.average_psi <= overpressure::TRUST_ZERO_PSI);
+                if vented || (newly_passed && low_baseline) {
+                    rt.mass_lock.set_filled(false);
+                    rt.mass_lock.vent_open_since = None;
+                }
             }
         }
-        // A running fill whose limit was watched and no longer is (the 50 kg
-        // cell went silent, railed or froze) pauses: the limit must be
-        // watched while the fill runs, unless the ignore switch is on.
+        // A running fill while the limit cannot be watched (the 50 kg cell is
+        // silent, railed or frozen) pauses, unless the ignore switch is on: a
+        // fill does not start unwatched (review H1).
         if filling && rt.mass_lock.ignored().is_none() {
             let now = rt.now();
-            if rt.mass_lock.watched(now) {
-                rt.mass_lock.watched_in_fill = true;
-            } else if rt.mass_lock.watched_in_fill {
-                rt.mass_lock.watched_in_fill = false;
+            if !rt.mass_lock.watched(now) {
                 let why = if rt.mass_lock.frozen(now) {
                     "its reading is frozen"
                 } else {
@@ -548,14 +652,11 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
                 let reason = format!(
                     "Fill stopped: the {FILL_MASS_LIMIT_KG} kg fill mass limit cannot be watched (the 50 kg cell: {why})"
                 );
-                rt.fill_cutoff.reset();
-                let effects = pause_for_failure(&mut rt, input, &reason);
+                let effects = pause_fill(&mut rt, input, &reason, gave_up);
                 drop(rt);
                 apply(state, effects);
                 return true;
             }
-        } else if !filling {
-            rt.mass_lock.watched_in_fill = false;
         }
         if !rt.mass_lock.refuses_open() {
             return false;
@@ -570,15 +671,7 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
                     "Fill stopped: the tank is locked at the fill mass limit of {FILL_MASS_LIMIT_KG} kg"
                 ),
             };
-            rt.fill_cutoff.reset();
-            let effects = pause_for_failure(&mut rt, input, &reason);
-            // The pause closes Nitrous: that is this lock's first close (no
-            // automatic close follows it while it is delivered).
-            if effects.valves.contains(&(4, false)) {
-                let now = rt.now();
-                rt.mass_lock.close_sent(now, gave_up);
-            }
-            Some(effects)
+            Some(pause_fill(&mut rt, input, &reason, gave_up))
         } else {
             let now = rt.now();
             let nitrous = rt.valves[4]
@@ -599,6 +692,18 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
         }
         None => false,
     }
+}
+
+/// The limit's fill pause (at the limit, or unwatched). Its Nitrous close is
+/// this lock's close: no automatic close follows it while it is delivered.
+fn pause_fill(rt: &mut Runtime, input: Inputs, reason: &str, gave_up: u64) -> Effects {
+    rt.fill_cutoff.reset();
+    let effects = pause_for_failure(rt, input, reason);
+    if effects.valves.contains(&(4, false)) {
+        let now = rt.now();
+        rt.mass_lock.close_sent(now, gave_up);
+    }
+    effects
 }
 
 fn close_nitrous(state: &Arc<AppState>, now: u64, close_pending: bool, gave_up: u64) {
@@ -654,10 +759,12 @@ fn close_nitrous(state: &Arc<AppState>, now: u64, close_pending: bool, gave_up: 
     }
 }
 
-/// The action policy while the limit locks Nitrous: what it refuses is shown
-/// disabled with the reason (a close stays available).
+/// The action policy while the limit locks Nitrous or cannot be watched: what
+/// it refuses is shown disabled with the reason (a close stays available).
 pub(super) fn decorate_policy(state: &AppState, rt: &Runtime, policy: &mut ActionPolicyMsg) {
-    if !rt.mass_lock.refuses_open() {
+    let refuses = rt.mass_lock.refuses_open();
+    let unwatched = start_unwatched_reason(&rt.mass_lock, rt.now());
+    if !refuses && unwatched.is_none() {
         return;
     }
     for control in &mut policy.controls {
@@ -668,9 +775,15 @@ pub(super) fn decorate_policy(state: &AppState, rt: &Runtime, policy: &mut Actio
             "StartFillDumpTest" => TelemetryCommand::StartFillDumpTest,
             _ => continue,
         };
-        if opens_nitrous(state, &cmd) {
+        let reason = if refuses && opens_nitrous(state, &cmd) {
+            Some(LOCKED_REASON)
+        } else {
+            // A start refused for another reason keeps that reason.
+            unwatched.filter(|_| starts_fill(&cmd) && control.enabled)
+        };
+        if let Some(reason) = reason {
             control.enabled = false;
-            control.disabled_reason = Some(LOCKED_REASON.into());
+            control.disabled_reason = Some(reason.into());
             control.blink = BlinkMode::None;
             control.confirm = None;
         }
@@ -691,6 +804,16 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
     } else {
         None
     };
+    let may_reopen = lock.may_reopen(now);
+    let rrls = crate::rrls::is_rrls();
+    let reopen_available = may_reopen && !rrls;
+    let reopen_unavailable = (lock.locked() && !reopen_available).then_some(if rrls {
+        REOPEN_RRLS
+    } else if !lock.release_ready() {
+        REOPEN_UNAVAILABLE
+    } else {
+        REOPEN_NOT_WATCHED
+    });
     let on = lock.ignored().is_some();
     let label = if on { SWITCH_OFF_LABEL } else { SWITCH_LABEL };
     let confirm = (!on).then(|| {
@@ -713,15 +836,15 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
         "locked": lock.locked(),
         "ignored": lock.ignored(),
         "refuses_open": lock.refuses_open(),
-        "reason": lock.refuses_open().then_some(if lock.release_ready() { READY_REASON } else { LOCKED_REASON }),
-        "release_ready": lock.release_ready(),
+        "reason": lock.refuses_open().then_some(if may_reopen { READY_REASON } else { LOCKED_REASON }),
+        "release_ready": may_reopen,
         "reopen": {
             "label": REOPEN_LABEL,
             "path": "/api/gse/fill-mass-limit/reopen",
             "permission": "Nitrous",
             "shown": lock.locked(),
-            "available": lock.release_ready(),
-            "unavailable_reason": (lock.locked() && !lock.release_ready()).then_some(REOPEN_UNAVAILABLE),
+            "available": reopen_available,
+            "unavailable_reason": reopen_unavailable,
             "confirm": {
                 "title": "Allow Nitrous again?",
                 "message": format!("The 50 kg cell reads {reading_text}, below {RELEASE_BELOW_KG} kg for {} s. Nitrous opens are allowed again; nothing opens now.", RELEASE_HOLD_MS / 1000),
@@ -742,13 +865,16 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
     })
 }
 
-pub(crate) const IGNORE_UNAVAILABLE: &str =
-    "The fill mass limit can be ignored only while it locks Nitrous or during a fill.";
+pub(crate) const IGNORE_UNAVAILABLE: &str = "The fill mass limit can be ignored only while it locks Nitrous, during a fill, or while it cannot be watched.";
 
-/// The switch goes on only while the limit locks Nitrous or a fill session
-/// exists (a fill started and not cancelled or reset).
+/// The switch goes on only while the limit locks Nitrous, a fill session
+/// exists (a fill started and not cancelled or reset), or the limit cannot
+/// be watched (the way to start a fill without it; review H1).
 pub(crate) fn ignore_available(rt: &Runtime) -> bool {
-    rt.mass_lock.locked() || rt.engine.nitrous_session() || rt.engine.active()
+    rt.mass_lock.locked()
+        || rt.engine.nitrous_session()
+        || rt.engine.active()
+        || !rt.mass_lock.watched(rt.now())
 }
 
 #[derive(serde::Deserialize)]
@@ -835,24 +961,25 @@ pub(crate) async fn reopen_route(
         return (StatusCode::FORBIDDEN, "permission denied").into_response();
     }
     if crate::rrls::is_rrls() {
-        return (
-            StatusCode::CONFLICT,
-            "Allow Nitrous again on the main station.",
-        )
-            .into_response();
+        return (StatusCode::CONFLICT, REOPEN_RRLS).into_response();
     }
-    let (reopened, reading) = {
+    let reading = {
         let mut rt = state.gse.lock().unwrap();
         let now = rt.now();
         let reading = rt.mass_lock.reading(now);
         if !rt.mass_lock.locked() {
             return Json(status(&rt)).into_response();
         }
-        (rt.mass_lock.reopen(), reading)
+        if !rt.mass_lock.reopen(now) {
+            let why = if rt.mass_lock.release_ready() {
+                REOPEN_NOT_WATCHED
+            } else {
+                REOPEN_UNAVAILABLE
+            };
+            return (StatusCode::CONFLICT, why).into_response();
+        }
+        reading
     };
-    if !reopened {
-        return (StatusCode::CONFLICT, REOPEN_UNAVAILABLE).into_response();
-    }
     let who = principal.username.as_deref().unwrap_or("an operator");
     let reading = reading.map_or("no live reading".to_owned(), |kg| format!("{kg:.2} kg"));
     let text = format!("Fill mass limit: Nitrous allowed again by {who}, 50 kg cell {reading}.");
@@ -866,7 +993,8 @@ pub(crate) async fn reopen_route(
     Json(body).into_response()
 }
 
-/// Test only: 4 s of moving readings at 7.5 kg (the release condition).
+/// Test only: 4 s of moving readings at 7.5 kg (the release condition). The
+/// station clock is left at the last reading (the cell still watched).
 #[cfg(test)]
 pub(crate) fn release_for_test(state: &AppState) {
     let mut rt = state.gse.lock().unwrap();
@@ -876,7 +1004,18 @@ pub(crate) fn release_for_test(state: &AppState) {
         rt.test_now_ms = Some(t);
         rt.mass_lock.observe(t, Some(7.5 + (i % 7) as f32 * 0.001));
     }
-    rt.test_now_ms = None;
+}
+
+/// Test only: 4 s of moving readings at `kg` ending at the station's now
+/// (the limit watched for the next 2 s of the station clock).
+#[cfg(test)]
+pub(crate) fn watch_for_test(state: &AppState, kg: f32) {
+    let mut rt = state.gse.lock().unwrap();
+    let end = rt.now();
+    for i in 0..80u64 {
+        let t = end.saturating_sub((79 - i) * 50);
+        rt.mass_lock.observe(t, Some(kg + (i % 7) as f32 * 0.001));
+    }
 }
 
 /// Test only: valid readings of `kg` until the lock trips.

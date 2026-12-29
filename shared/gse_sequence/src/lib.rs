@@ -694,10 +694,14 @@ impl Engine {
             now,
             &format!("{FAILURE_PAUSE_PREFIX} {message}; closing all valves"),
         );
-        // Both supplies close at once; the sequenced confirmation still
-        // re-commands and confirms each valve individually.
+        // Both supplies close at once; the sequenced confirmation then
+        // confirms each valve individually. The Nitrous close sent here is
+        // that valve's dispatch: it is not sent again (no needless repeats;
+        // review M2). Its acknowledgement time runs from now.
         if effects.valves == [(3, false)] {
             effects.valves.push((4, false));
+            self.self_pending &= !(1 << 4);
+            self.self_ack_since[4] = now;
         }
         if !repeated {
             effects.notification = Some(failure_pause_notice(message));

@@ -17,6 +17,8 @@ async fn paused(
     {
         let mut rt = state.gse.lock().unwrap();
         rt.engine.nitrous_target_psi = target.target_pressure_psi;
+        // Not about the fill mass limit: its 50 kg cell counts as watched.
+        rt.mass_lock.assume_watched_for_test();
         rt.engine.status.phase = Phase::Paused;
         rt.engine.status.nitrogen_passed = true;
         rt.engine.status.baseline = Some(gse_sequence::Baseline {

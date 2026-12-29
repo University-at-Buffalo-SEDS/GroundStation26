@@ -73,6 +73,9 @@ pub(crate) async fn fill_recording_test_state(
         });
         rt.observe_pressure(Some(0.));
         rt.observe_mass(Some(mass));
+        // These fill fixtures are not about the fill mass limit: its 50 kg
+        // cell counts as watched (a fill may start; review H1).
+        rt.mass_lock.assume_watched_for_test();
         if !crate::runtime_mode::is_hitl() {
             rt.operational.startup_configured = true;
             rt.operational.topology_stable = true;

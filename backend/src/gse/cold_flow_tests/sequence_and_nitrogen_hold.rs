@@ -478,6 +478,8 @@ async fn cold_flow_cancelled_from_a_passed_hold_unlocks_the_fill() {
         return;
     }
     let mut f = Fixture::new().await;
+    // Not about the fill mass limit: its 50 kg cell counts as watched.
+    f.state.gse.lock().unwrap().mass_lock.assume_watched_for_test();
     let path = f._root.0.join("qualification.json");
     let mut targets = f.state.fill_targets_snapshot();
     targets.nitrous.target_pressure_psi = 140.0;

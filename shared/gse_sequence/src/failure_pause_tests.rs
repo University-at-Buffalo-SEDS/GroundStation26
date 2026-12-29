@@ -514,3 +514,20 @@ fn cancel_at_a_hold_or_while_dumping_relieves_and_ends_without_waiting_for_zero(
         assert!(!rig.engine.active());
     }
 }
+
+/// Review M2 (no needless repeats): a failure pause sends the Nitrous close
+/// once, with the Nitrogen close; the sequenced confirmation does not send it
+/// again, and still waits for its report.
+#[test]
+fn a_failure_pause_sends_the_nitrous_close_once() {
+    let mut rig = Rig::new();
+    rig.filling();
+    rig.pressure_fresh = false;
+    rig.tick();
+    assert_eq!(rig.trace[..2], [(3, false), (4, false)]);
+    rig.pressure_fresh = true;
+    rig.until(Phase::Paused);
+    assert_eq!(rig.valves, CLOSED);
+    let closes = rig.trace.iter().filter(|c| **c == (4, false)).count();
+    assert_eq!(closes, 1, "{:?}", rig.trace);
+}

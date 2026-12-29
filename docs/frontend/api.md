@@ -1375,17 +1375,21 @@ while the ignore switch is on), `refuses_open`, nullable `reason`, nullable
 `ignored_notice` ("Fill mass limit ignored", to show in red everywhere while set),
 nullable `storage_error`, and `switch`: `{label, on, path, permission, available,
 unavailable_reason, confirm}` where `available` says whether a press is taken now (on
-only while the limit locks Nitrous or during a fill; switching off always),
+only while the limit locks Nitrous, during a fill, or while the limit cannot be watched;
+switching off always),
 `unavailable_reason` is the text when it is not, and `confirm` is null while the
 switch is on, else `{title, message, button}` with the present reading. `note` is
 shown whenever it is set (the limit cannot be watched), locked or not. `release_ready`
-says the mass has been below 8.7 kg for 3 s; Nitrous stays locked until an operator
-allows it again: `reopen` is `{label, path, permission, shown, available,
-unavailable_reason, confirm}` (`shown` while locked, `available` once the release holds;
-`confirm` `{title, message, button}`), and `POST /api/gse/fill-mass-limit/reopen` (no
-body; SendCommands and the `Nitrous` command; 409 with `unavailable_reason` before the
-release, 409 on an RRLS) unlocks it and answers the new `fill_mass_limit`. It opens
-nothing.
+says the mass has been below 8.7 kg for 3 s and the cell is still watched; Nitrous
+stays locked until an operator allows it again: `reopen` is `{label, path, permission,
+shown, available, unavailable_reason, confirm}` (`shown` while locked, `available` once
+the release holds while the cell is watched, never on an RRLS; `unavailable_reason`
+says which; `confirm` `{title, message, button}`), and
+`POST /api/gse/fill-mass-limit/reopen` (no body; SendCommands and the `Nitrous` command;
+409 with the reason before the release or while the cell is not watched, 409 on an
+RRLS) unlocks it and answers the new `fill_mass_limit`. It opens nothing. While the
+limit cannot be watched and the switch is off, Start fill and a fill Resume are shown
+disabled with the station's reason (the action policy and the run controls).
 `POST /api/gse/fill-mass-limit/ignore` `{"ignore": true|false}` (SendCommands and the
 `Nitrous` command, as opening Nitrous; 403 otherwise, 409 on an RRLS, and 409 with
 `unavailable_reason` for a switch-on while not available) switches it and answers the

@@ -337,6 +337,13 @@ async fn after_launch_the_limit_sends_nothing() {
 async fn the_1000_kg_cell_never_starts_a_fill_and_is_not_chosen_with_a_loaded_tank() {
     crate::mode_suite!(Normal, TestFire, Testing, Hitl);
     let (state, _rx) = station().await;
+    // The fill mass limit watched (its own refusal is another test's).
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .mass_lock
+        .assume_watched_for_test();
     let mut targets = state.fill_targets_snapshot();
     targets.fill_source = FillSource::Kg1000Absolute;
     state.set_fill_targets(targets.clone());
@@ -555,15 +562,19 @@ async fn the_automatic_zero_never_zeroes_away_nitrous_left_in_the_tank() {
     let said = refused(&state);
     assert_eq!(said.len(), 1);
     assert!(
-        said[0].contains("since the last valve self-test"),
+        said[0].contains("since the tank was last vented"),
         "{}",
         said[0]
     );
-    // The checkout (a valve self-test or nitrogen test starting) clears it;
-    // then an empty tank is zeroed as before.
-    state.gse.lock().unwrap().engine.status.phase = Phase::SelfSetup;
+    // A completed vent (Vent open, then a fresh low tank pressure) clears
+    // it; then an empty tank is zeroed as before.
+    state.gse.lock().unwrap().observe_valve(
+        crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
+        true,
+    );
     mass_lock::tick(&state, input);
-    state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
+    state.gse.lock().unwrap().observe_pressure(Some(0.5));
+    mass_lock::tick(&state, input);
     assert!(!state.gse.lock().unwrap().mass_lock.filled());
     state.gse.lock().unwrap().observe_pressure(Some(0.5));
     assert_eq!(fill_zero::automatic_zero_refusal(&state), None);
@@ -597,6 +608,13 @@ async fn after_the_release_only_an_operator_unlocks_nitrous() {
     assert!(state.gse.lock().unwrap().mass_lock.release_ready());
     // A minute later: still locked; every Nitrous open still refused.
     feed(15_050, 75_000, 8.0);
+    let served = {
+        let rt = state.gse.lock().unwrap();
+        mass_lock::status(&rt)
+    };
+    assert_eq!(served["release_ready"], true);
+    assert_eq!(served["reopen"]["available"], true);
+    assert_eq!(served["reason"], mass_lock::READY_REASON);
     // Back on the station clock with fresh valve reports (the interlocks).
     state.gse.lock().unwrap().test_now_ms = None;
     state.set_umbilical_valve_state(A::NitrousOpen as u8, false);
@@ -605,19 +623,218 @@ async fn after_the_release_only_an_operator_unlocks_nitrous() {
     mass_lock::tick(&state, input);
     assert!(!state.is_command_allowed(&TelemetryCommand::Nitrous));
     assert!(rx.try_recv().is_err(), "nothing is sent");
-    let served = {
-        let rt = state.gse.lock().unwrap();
-        mass_lock::status(&rt)
-    };
-    assert_eq!(served["release_ready"], true);
-    assert_eq!(served["reopen"]["available"], true);
-    assert_eq!(served["reason"], mass_lock::READY_REASON);
     let locked_reason = command_refusal_reason(&state, &TelemetryCommand::Nitrous);
-    assert!(state.gse.lock().unwrap().mass_lock.reopen());
+    // The operator's reopen, while the cell is still watched.
+    assert!(state.gse.lock().unwrap().mass_lock.reopen(75_000));
     assert!(!state.gse.lock().unwrap().mass_lock.locked());
     // The limit no longer refuses Nitrous (other station checks may still).
     let reason = command_refusal_reason(&state, &TelemetryCommand::Nitrous);
     assert_ne!(reason, locked_reason, "the lock's refusal is gone");
     assert_ne!(reason.as_deref(), Some(mass_lock::LOCKED_REASON));
     assert!(rx.try_recv().is_err(), "allowing Nitrous opens nothing");
+}
+
+/// Review H1: Start fill (every way it arrives) is refused, and shown
+/// disabled, while the limit cannot be watched and the ignore switch is off;
+/// a valve self-test or a Nitrous open is not.
+#[tokio::test]
+async fn a_fill_does_not_start_while_the_limit_cannot_be_watched() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, _rx) = station().await;
+    let starts = [
+        TelemetryCommand::StartFill,
+        TelemetryCommand::StartFillDumpTest,
+        TelemetryCommand::QueuedOperator {
+            recovery_origin: None,
+            generation: 0,
+            launch_revision: None,
+            command: Box::new(TelemetryCommand::StartFill),
+            plumbing_origin: None,
+            launch_hold: None,
+        },
+    ];
+    for cmd in &starts {
+        assert_eq!(
+            mass_lock::refusal_now(&state, cmd),
+            Some(mass_lock::START_NOT_WATCHED),
+            "{cmd:?}: no reading"
+        );
+    }
+    assert_eq!(
+        mass_lock::refusal_now(&state, &TelemetryCommand::ValveSelfTest),
+        None
+    );
+    assert_eq!(
+        mass_lock::refusal_now(&state, &TelemetryCommand::Nitrous),
+        None
+    );
+    crate::sequences::refresh_action_policy_projection(&state);
+    let mut policy = state.action_policy_snapshot();
+    // This station refuses Start fill for another reason too, which it keeps
+    // (the limit's reason comes after every other refusal) ...
+    let other = policy
+        .controls
+        .iter()
+        .find(|c| c.cmd == "StartFill")
+        .expect("Start fill control")
+        .disabled_reason
+        .clone();
+    assert!(other.is_some_and(|r| r != mass_lock::START_NOT_WATCHED));
+    // ... and a Start fill nothing else refuses is shown disabled with the
+    // limit's reason.
+    for control in &mut policy.controls {
+        if control.cmd == "StartFill" {
+            control.enabled = true;
+            control.disabled_reason = None;
+        }
+    }
+    mass_lock::decorate_policy(&state, &state.gse.lock().unwrap(), &mut policy);
+    let start = policy
+        .controls
+        .iter()
+        .find(|c| c.cmd == "StartFill")
+        .expect("Start fill control");
+    assert!(!start.enabled);
+    assert_eq!(
+        start.disabled_reason.as_deref(),
+        Some(mass_lock::START_NOT_WATCHED)
+    );
+    // The switch may go on now, and then a fill may start.
+    let served = mass_lock::status(&state.gse.lock().unwrap());
+    assert_eq!(served["switch"]["available"], true);
+    {
+        let mut rt = state.gse.lock().unwrap();
+        let now = rt.now();
+        rt.mass_lock.ignore(Some("op".into()), 1, now);
+    }
+    assert_eq!(mass_lock::refusal_now(&state, &starts[0]), None);
+    state.gse.lock().unwrap().mass_lock.end_ignore();
+    // Watched: no refusal; frozen: the frozen reason.
+    mass_lock::watch_for_test(&state, 4.0);
+    assert_eq!(mass_lock::refusal_now(&state, &starts[0]), None);
+    {
+        let mut rt = state.gse.lock().unwrap();
+        let start = rt.now();
+        for i in 0..80u64 {
+            rt.mass_lock.observe(start + 50 + i * 50, Some(4.25));
+        }
+        rt.test_now_ms = Some(start + 4_000);
+    }
+    assert_eq!(
+        mass_lock::refusal_now(&state, &starts[0]),
+        Some(mass_lock::START_FROZEN)
+    );
+}
+
+/// Review M3: `filled` (any fill or Nitrous open) clears only when the tank
+/// is shown empty: a completed vent, a nitrogen test passed on a low
+/// baseline, or the operator's reset. Entering (or resuming) a self-test or
+/// nitrogen test does not clear it.
+#[tokio::test]
+async fn the_filled_flag_clears_only_when_the_tank_is_shown_empty() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let (state, _rx) = station().await;
+    let tick = |state: &Arc<AppState>| {
+        let input = state.gse.lock().unwrap().input(true, true);
+        mass_lock::tick(state, input);
+    };
+    let filled = |state: &Arc<AppState>| state.gse.lock().unwrap().mass_lock.filled();
+    // Nitrous open sets it.
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.observe_pressure(Some(300.0));
+        rt.observe_valve(A::NitrousOpen as u8, true);
+    }
+    tick(&state);
+    assert!(filled(&state));
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .observe_valve(A::NitrousOpen as u8, false);
+    // A self-test or nitrogen test starting or resuming does not clear it.
+    for phase in [Phase::SelfSetup, Phase::NitrogenSetup] {
+        state.gse.lock().unwrap().engine.status.phase = phase;
+        tick(&state);
+        assert!(filled(&state), "{phase:?}");
+    }
+    state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
+    // Vent opens while the tank pressure is still high: not yet.
+    state.gse.lock().unwrap().observe_valve(
+        crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
+        true,
+    );
+    tick(&state);
+    state.gse.lock().unwrap().observe_pressure(Some(300.0));
+    tick(&state);
+    assert!(filled(&state), "the tank still holds pressure");
+    // The pressure falls to 10 psi with Vent open: vented.
+    state.gse.lock().unwrap().observe_pressure(Some(10.0));
+    tick(&state);
+    assert!(!filled(&state), "a completed vent clears it");
+
+    // A nitrogen test passed on a high baseline does not clear it; on a low
+    // one it does.
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.observe_valve(
+            crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
+            false,
+        );
+        rt.observe_pressure(Some(300.0));
+        rt.mass_lock.set_filled_for_test(true);
+    }
+    for (average_psi, clears) in [(100.0, false), (3.0, true)] {
+        state.gse.lock().unwrap().engine.status.nitrogen_passed = false;
+        tick(&state);
+        {
+            let mut rt = state.gse.lock().unwrap();
+            rt.engine.status.baseline = Some(gse_sequence::Baseline {
+                average_psi,
+                min_psi: average_psi,
+                max_psi: average_psi,
+                noise_psi: 1.0,
+                samples: 10,
+            });
+            rt.engine.status.nitrogen_passed = true;
+        }
+        tick(&state);
+        assert_eq!(!filled(&state), clears, "baseline {average_psi} psi");
+    }
+
+    // A pass already standing at start-up proves nothing new.
+    let (state, _rx) = station().await;
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.observe_pressure(Some(300.0));
+        rt.mass_lock.set_filled_for_test(true);
+        rt.engine.status.baseline = Some(gse_sequence::Baseline {
+            average_psi: 2.0,
+            min_psi: 2.0,
+            max_psi: 2.0,
+            noise_psi: 1.0,
+            samples: 10,
+        });
+        rt.engine.status.nitrogen_passed = true;
+    }
+    tick(&state);
+    assert!(filled(&state));
+}
+
+/// Review M3: the operator's reset of the operation checks takes the tank as
+/// checked empty again (`filled` clears).
+#[tokio::test]
+async fn the_operation_checks_reset_clears_the_fill_since_the_tank_was_empty() {
+    let (dir, state, _commands, headers) =
+        crate::web::command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.operational.path = Some(dir.0.join("qualification.json"));
+        rt.mass_lock.set_filled_for_test(true);
+    }
+    let response =
+        super::abort_clear::reset_qualification(axum::extract::State(state.clone()), headers).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert!(!state.gse.lock().unwrap().mass_lock.filled());
 }

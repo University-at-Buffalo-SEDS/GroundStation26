@@ -417,6 +417,15 @@ impl Runtime {
                 .map(|value| Sample { value, at_ms });
         }
     }
+    /// Test only: the station clock, and setting it.
+    #[cfg(test)]
+    pub(crate) fn now_for_test(&self) -> u64 {
+        self.now()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_now_for_test(&mut self, now: Option<u64>) {
+        self.test_now_ms = now;
+    }
     pub(super) fn now(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = self.test_now_ms {

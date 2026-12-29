@@ -39,6 +39,13 @@ async fn the_1000_kg_cell_is_refused_as_fill_source_while_the_tank_may_hold_nitr
     let path = dir.0.join("fill_targets.json");
     crate::fill_targets::TEST_CONFIG_PATH.with(|p| *p.borrow_mut() = Some(path.clone()));
     *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    // The fill mass limit watched (its own refusal is another test's).
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .mass_lock
+        .assume_watched_for_test();
     let app = super::router(state.clone(), String::new());
     let mut targets = serde_json::to_value(state.fill_targets_snapshot()).unwrap();
     targets["fill_source"] = serde_json::json!("kg1000_absolute");
@@ -354,6 +361,31 @@ async fn allow_nitrous_again_is_refused_until_the_release_and_opens_nothing() {
         let rt = state.gse.lock().unwrap();
         assert!(rt.mass_lock.locked() && rt.mass_lock.release_ready());
     }
+    // Review M1: the cell goes silent after the release: no reopen.
+    let released_at = state.gse.lock().unwrap().now_for_test();
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .set_now_for_test(Some(released_at + 2_500));
+    let (status, body) = call(&app, &headers, "POST", path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, crate::gse::mass_lock::REOPEN_NOT_WATCHED);
+    let (_, body) = call(&app, &headers, "GET", "/api/gse/status", None).await;
+    let served: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let reopen = &served["fill_mass_limit"]["reopen"];
+    assert_eq!(reopen["available"], false);
+    assert_eq!(
+        reopen["unavailable_reason"],
+        crate::gse::mass_lock::REOPEN_NOT_WATCHED
+    );
+    assert_eq!(served["fill_mass_limit"]["release_ready"], false);
+    // Watched again: it may.
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .set_now_for_test(Some(released_at));
     let (status, body) = call(&app, &headers, "POST", path, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let served: serde_json::Value = serde_json::from_str(&body).unwrap();

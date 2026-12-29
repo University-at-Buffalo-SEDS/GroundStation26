@@ -357,6 +357,8 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
     let pause_command = state.is_command_allowed(&TelemetryCommand::PauseFill);
     let cancel_command = state.is_command_allowed(&TelemetryCommand::CancelFill);
     let fill_command = state.is_command_allowed(&TelemetryCommand::StartFill);
+    // The fill mass limit: locked, or not watched with the switch off.
+    let fill_limit = super::mass_lock::refusal_now(state, &TelemetryCommand::StartFill);
     let mass_target = state.fill_targets_snapshot().nitrous.target_mass_kg;
     let retired = super::try_commands_retired(state);
     let rt = state.gse.lock().unwrap();
@@ -388,6 +390,7 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
         Kind::Fill if phase_now != Phase::Paused || rt.fill_trim.is_some() => {
             Err("Resume is available once the fill is paused".into())
         }
+        Kind::Fill if fill_limit.is_some() => Err(fill_limit.unwrap_or_default().into()),
         Kind::Fill => {
             let mass = rt.fresh_mass(input.now_ms);
             let target_psi = state.fill_targets_snapshot().nitrous.target_pressure_psi;
