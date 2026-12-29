@@ -23,6 +23,8 @@ impl UartComms {
         }
         let shared = self.recovery.as_ref().unwrap().clone();
         self.enable_radio_capacity_control();
+        // Header bytes per frame on this link (4, or 5 with link framing v2).
+        let link_header = self.raw_uart_frame_wait.framing.header_bytes();
         let mut serviced_frames = 0;
         let mut progress = BackgroundProgress::default();
         while serviced_frames
@@ -196,7 +198,17 @@ impl UartComms {
                                 .map(|follower| &follower.bytes[..]),
                             false,
                         )
-                        && cap.safety_slot_open(capacity_wall, capacity_clock)
+                        && cap.safety_slot_open_for(
+                            Some(
+                                transmission.frame().bytes.len()
+                                    + link_header
+                                    + transmission
+                                        .follower_frame()
+                                        .map_or(0, |f| f.bytes.len() + link_header),
+                            ),
+                            capacity_wall,
+                            capacity_clock,
+                        )
                 } else {
                     bypass
                 };
@@ -252,10 +264,10 @@ impl UartComms {
                 .is_some_and(abort_readback_query)
                 && transmission.follower_frame().is_none();
             let slot_bytes = transmission.frame().bytes.len()
-                + RAW_UART_FRAME_HEADER_SIZE
-                + transmission.follower_frame().map_or(0, |follower| {
-                    follower.bytes.len() + RAW_UART_FRAME_HEADER_SIZE
-                });
+                + link_header
+                + transmission
+                    .follower_frame()
+                    .map_or(0, |follower| follower.bytes.len() + link_header);
             let refused = stale_gap
                 || write_state.radio_capacity.as_ref().is_some_and(|cap| {
                     !cap.turn_bypassed()
@@ -271,7 +283,7 @@ impl UartComms {
                                 capacity_wall,
                                 capacity_clock,
                                 id,
-                                transmission.frame().bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
+                                transmission.frame().bytes.len() + link_header,
                             );
                         }
                         let bytes = &transmission.frame().bytes;
@@ -284,7 +296,7 @@ impl UartComms {
                                 capacity_wall,
                                 capacity_clock,
                                 id,
-                                bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
+                                bytes.len() + link_header,
                                 true,
                             )
                         } else {
@@ -292,7 +304,7 @@ impl UartComms {
                                 capacity_wall,
                                 capacity_clock,
                                 id,
-                                bytes.len() + RAW_UART_FRAME_HEADER_SIZE,
+                                bytes.len() + link_header,
                                 true,
                             )
                         };
@@ -315,13 +327,9 @@ impl UartComms {
             }
             let frame_count = 1 + usize::from(transmission.follower_frame().is_some());
             let result = (|| -> TelemetryResult<()> {
-                let build = |frame: &crate::rrls::Outgoing| {
-                    if frame.command {
-                        build_raw_uart_command_frame(&frame.bytes)
-                    } else {
-                        build_raw_uart_frame(&frame.bytes)
-                    }
-                };
+                let framing = self.raw_uart_frame_wait.framing;
+                let build =
+                    |frame: &crate::rrls::Outgoing| framing.build(frame.command, &frame.bytes);
                 let mut framed = build(transmission.frame())
                     .map_err(|_| TelemetryError::HandlerError("RRLS frame too large"))?;
                 let mut lengths = [framed.len(), 0];

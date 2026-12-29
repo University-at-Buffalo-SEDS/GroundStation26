@@ -64,6 +64,23 @@ pub(crate) fn payload_unchecked(bytes: &[u8]) -> Option<&[u8]> {
         (_, false) => bytes.get(1..bytes.len().checked_sub(4)?),
     }
 }
+/// The envelope's bytes beyond its payload from its marker alone: 1 for the
+/// self-checked form, 5 for the CRC form (link framing v2 sends only the
+/// self-checked station write bare).
+pub(crate) fn envelope_overhead(bytes: &[u8]) -> Option<usize> {
+    rr_marker(*bytes.first()?).map(|(_, self_checked)| {
+        if self_checked {
+            RR_SELF_CHECKED_OVERHEAD
+        } else {
+            RR_CRC_OVERHEAD
+        }
+    })
+}
+/// `encode` for the link framing (comms::link_frame_v2), which restores the
+/// envelope version 1 carried a station write in.
+pub(crate) fn encode_envelope(kind: u8, payload: &[u8]) -> Vec<u8> {
+    encode(kind, payload)
+}
 /// Wraps `payload`: the self-checked form when the kind allows it and the
 /// payload carries its own CRC, the CRC form otherwise.
 pub(crate) fn encode(kind: u8, payload: &[u8]) -> Vec<u8> {

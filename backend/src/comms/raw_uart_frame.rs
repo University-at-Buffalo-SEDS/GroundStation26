@@ -29,6 +29,50 @@ pub(super) fn build_link_frame(
     framed.extend_from_slice(payload);
     Ok(framed)
 }
+/// The framing a link speaks: version 1 (`A5 5A`/`A6 5B`/`A7 7A` + u16
+/// length) everywhere but on the radio link with link version 2 selected
+/// (link_frame_v2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LinkFraming {
+    #[default]
+    V1,
+    V2,
+}
+impl LinkFraming {
+    /// The radio link's framing: the link version in use.
+    pub(crate) fn for_radio() -> Self {
+        match slot_grid::link_version() {
+            slot_grid::LinkVersion::V1 => Self::V1,
+            slot_grid::LinkVersion::V2 => Self::V2,
+        }
+    }
+    /// Header bytes per frame. In version 2 a station write loses its 1 B RR
+    /// marker, so `body + header_bytes()` over-counts it by one byte (never
+    /// under): the admission bound stays safe.
+    pub(crate) const fn header_bytes(self) -> usize {
+        match self {
+            Self::V1 => RAW_UART_FRAME_HEADER_SIZE,
+            Self::V2 => link_frame_v2::HEADER_BYTES,
+        }
+    }
+    /// A version 1 frame body (`command`: a command frame, which may hold an
+    /// RR envelope) as this framing writes it.
+    pub(crate) fn build(
+        self,
+        command: bool,
+        body: &[u8],
+    ) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
+        match self {
+            Self::V1 if command => build_raw_uart_command_frame(body),
+            Self::V1 => build_raw_uart_frame(body),
+            Self::V2 => Ok(link_frame_v2::encode_v1_body(
+                link_frame_v2::own_node(),
+                command,
+                body,
+            )?),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RawUartFrameKind {
     Data,
@@ -143,6 +187,9 @@ pub(super) fn take_raw_uart_framed_payload_with_clock(
     wall: Instant,
     simulated_ms: Option<u64>,
 ) -> TelemetryResult<Option<(RawUartFrameKind, Vec<u8>)>> {
+    if wait.framing == LinkFraming::V2 {
+        return take_v2_framed_payload_with_clock(rx_buf, wait, wall, simulated_ms);
+    }
     if wait.failed_prefix != 0 {
         bound_raw_uart_buffer(rx_buf, &mut wait.failed_prefix);
         if let Some(offset) = raw_uart_recovery_anchor(rx_buf, wait.failed_prefix) {
@@ -232,6 +279,106 @@ pub(super) fn bound_raw_uart_buffer(rx_buf: &mut Vec<u8>, failed_prefix: &mut us
             &rx_buf[..rx_buf.len().min(RAW_UART_DEBUG_PREVIEW_BYTES)],
         );
         discard_raw_uart_prefix(rx_buf, drop_len, failed_prefix);
+    }
+}
+/// Link framing v2 receive (link_frame_v2): the next complete frame with a
+/// valid header CRC-8 and a valid payload CRC32, in version 1's terms. Bytes
+/// before a valid header are dropped. A frame whose payload fails its CRC32
+/// loses one byte and the scan goes on: the header CRC-8 makes a false
+/// header inside it unlikely, and a false one still needs a valid payload.
+/// An incomplete frame waits `wait.timeout`, then loses one byte.
+pub(super) fn take_v2_framed_payload_with_clock(
+    rx_buf: &mut Vec<u8>,
+    wait: &mut RawUartFrameWait,
+    wall: Instant,
+    simulated_ms: Option<u64>,
+) -> TelemetryResult<Option<(RawUartFrameKind, Vec<u8>)>> {
+    use link_frame_v2::{HEADER_BYTES, Header, V1Body, is_sync0, is_sync1};
+    loop {
+        bound_raw_uart_buffer(rx_buf, &mut wait.failed_prefix);
+        wait.failed_prefix = 0;
+        // The first valid header; a candidate cut short by the buffer's end
+        // is kept for the next read.
+        let mut start = rx_buf.len();
+        let mut header = None;
+        for offset in 0..rx_buf.len() {
+            if !is_sync0(rx_buf[offset]) {
+                continue;
+            }
+            match rx_buf.get(offset + 1) {
+                None => {
+                    start = offset;
+                    break;
+                }
+                Some(&sync1) if !is_sync1(sync1) => continue,
+                Some(_) => {}
+            }
+            if rx_buf.len() < offset + HEADER_BYTES {
+                start = offset;
+                break;
+            }
+            if let Some(found) = Header::decode(&rx_buf[offset..]) {
+                start = offset;
+                header = Some(found);
+                break;
+            }
+        }
+        if start > 0 {
+            maybe_log_raw_uart_parse_issue(
+                "dropping bytes before a v2 radio frame header",
+                &rx_buf[..start.min(RAW_UART_DEBUG_PREVIEW_BYTES)],
+            );
+            rx_buf.drain(..start);
+            wait.started = None;
+        }
+        let Some(header) = header else {
+            return Ok(None);
+        };
+        let total = HEADER_BYTES + header.len;
+        if rx_buf.len() < total {
+            let head: [u8; RAW_UART_FRAME_HEADER_SIZE] = rx_buf[..4].try_into().unwrap();
+            let restart = wait.started.as_ref().is_none_or(|started| {
+                started.header != head
+                    || matches!((simulated_ms, started.simulated_ms),
+                        (Some(now), Some(before)) if now < before)
+            });
+            if restart {
+                wait.started = Some(RawUartPartialStart {
+                    header: head,
+                    wall,
+                    simulated_ms,
+                });
+                return Ok(None);
+            }
+            let started = wait.started.as_ref().unwrap();
+            let elapsed = match (simulated_ms, started.simulated_ms) {
+                (Some(now), Some(before)) => Duration::from_millis(now.saturating_sub(before)),
+                _ => wall.saturating_duration_since(started.wall),
+            };
+            if elapsed < wait.timeout {
+                return Ok(None);
+            }
+            maybe_log_raw_uart_parse_issue("expired incomplete v2 radio frame", rx_buf);
+            rx_buf.drain(..1);
+            wait.started = None;
+            continue;
+        }
+        wait.started = None;
+        let payload = &rx_buf[HEADER_BYTES..total];
+        if !link_frame_v2::payload_valid(header.sync, payload) {
+            rx_buf.drain(..1);
+            link_quality::crc_failure();
+            return Err(TelemetryError::Unpack("raw UART v2 payload crc32 mismatch"));
+        }
+        let body = link_frame_v2::decode_to_v1_body(&header, payload);
+        rx_buf.drain(..total);
+        link_quality::good_frame();
+        return Ok(Some(match body {
+            V1Body::Data(bytes) => (RawUartFrameKind::Data, bytes),
+            V1Body::Command(bytes) => (RawUartFrameKind::Command, bytes),
+            V1Body::Ascii(bytes) => (RawUartFrameKind::Ascii, bytes),
+            V1Body::Drop => continue,
+        }));
     }
 }
 /// A command pair is never held for a turn when it carries an ABORT.

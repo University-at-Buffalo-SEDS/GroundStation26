@@ -443,6 +443,24 @@ pub(super) fn radio_test_wire_with(
     let mut kept = Vec::with_capacity(framed.len());
     let mut at = 0;
     while at < framed.len() {
+        // Link framing v2: the test judges the frame in version 1's terms.
+        if let Some(header) = link_frame_v2::Header::decode(&framed[at..]) {
+            let end = at + link_frame_v2::HEADER_BYTES + header.len;
+            let Some(payload) = framed.get(at + link_frame_v2::HEADER_BYTES..end) else {
+                break;
+            };
+            let admitted = match link_frame_v2::decode_to_v1_body(&header, payload) {
+                link_frame_v2::V1Body::Data(body) | link_frame_v2::V1Body::Command(body) => {
+                    admit(&body)
+                }
+                link_frame_v2::V1Body::Ascii(_) | link_frame_v2::V1Body::Drop => false,
+            };
+            if admitted {
+                kept.extend_from_slice(&framed[at..end]);
+            }
+            at = end;
+            continue;
+        }
         let Some(header) = framed.get(at..at + RAW_UART_FRAME_HEADER_SIZE) else {
             break;
         };

@@ -587,6 +587,7 @@ pub(super) async fn radio_link_stats(app: &axum::Router, out: &mut Fixtures) {
             rf_link_etx: Some(1.03),
             airtime_cost_100b_us: Some(15_450),
             off_grid_frames: 0,
+            size_refusals: 0,
             link_estimate_bytes_per_s: Some(crate::comms::slot_grid::link_estimate(false, 1.03).0),
             link_estimate_latency_us: Some(crate::comms::slot_grid::link_estimate(false, 1.03).1),
             fec: Some(crate::comms::radio_fec::FecStatus {

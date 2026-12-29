@@ -73,7 +73,10 @@ deadline, as such writes ran into RF's turn before the grid, rather than wait
 forever.
 
 The plan assumes `turn_period_ms = 200`. Any other period keeps the heard-gap
-rules below.
+rules below. (Link version 2, below, has its own plan for 250 ms.)
+
+That oversize exception exists in link version 1 only. Version 2 refuses such
+a write and logs it (next section).
 
 ### Using an absent RRLS's time
 
@@ -84,6 +87,132 @@ in a modem packet of its own, so an RRLS the GS has not heard yet (a hidden
 node) can cost the GS only that packet, never the frames that fit before 173.
 While an Abort is owed the GS keeps to 173, so the RRLS's slot is always clear
 for its Abort repeat.
+
+## Link version 2
+
+The first part of the content-agnostic radio link (design note
+`docs/design/radio-link-classes.md` on branch `gs-radio-agnostic-design`,
+revision 8, rows L7, L10, A2–A5 and A9) is in the GS and the RRLS behind a
+switch: the RFD profile's `transport.link_version`. **Version 1 is the
+default** and everything above describes it. Version 2 needs the RF board on
+the same version (the whole stack is updated together; there is no mixed
+mode), so it is selected only with the profile
+`config/radio/rfd-async-64k-link-v2.json` (`GS_RADIO_PROFILE`, or the link's
+`rfd_profile`). That profile has the deployed modem registers and
+`turn_period_ms = 250`; the profile check refuses version 2 with any other
+turn period. `GET /api/radio/link_stats` reports `mesh.link_version`.
+
+### The 250 ms turn
+
+`mac_policy::plan` with period 250, a 200 B RRLS slot and a 248 B Abort pair
+budget (`slot_grid::PLAN_V2`; same radio timing and error budgets as above):
+
+| ms after the turn boundary | Who | What |
+| --- | --- | --- |
+| 0–60 | RF | starts UART writes (pinned at an absolute 60 ms, not a share of the period) |
+| ≈15–115 | RF | on air |
+| 106 → air ends by 200 | GS window | the Abort first, then routine frames (297 B in one write from 106) |
+| 200 → air ends by 259 | GS, only with no RRLS heard | routine frames, in a modem packet of their own (531 B in one write from 106); every fourth turn is a join turn |
+| 191 → air ends by 255 | RRLS slot | HEALTH, mesh control, its repeat of the GS's Abort (200 B) |
+| 260 | RF's next air (250 + 14 − 4) | |
+
+- The largest radio-side ABORT pair is 247 B with its two 5 B headers
+  (a 192 B ABORT and a 45 B FLIGHT_STATE=15): it fits the 248 B budget from
+  125 ms, the latest check at which an owed Abort keeps the window to itself.
+  A real pair (about 183 B with the 96 B reason limit) has until 139 ms by
+  its actual size.
+- The RRLS's slot holds a 156 B ABORT repeat (the real ABORT's bound), and a
+  GS copy ending by 200 ms leaves the RRLS's opening clear, so the same-turn
+  repeat works for a real pair (A5).
+- The link metric's memory is 26 turns (6.5 s), the turn sequence in RF's
+  beacon is network ms / 250, and the declared link estimate follows the
+  plan (1188 B/s with an RRLS heard).
+
+### Actual-size admission
+
+- **Abort-critical writes** (the station's ABORT and its FLIGHT_STATE=15, its
+  copies, the RRLS's repeat, a mesh write carrying an ABORT) go while their
+  actual UART-framed bytes still end on air by the shared deadline, not only
+  while the budget would (`TurnGate::safety_slot_open_for`). A write that no
+  longer fits waits for the next window (`WouldBlock`); none ends past its
+  deadline (A4). The other ground node's air stays clear.
+- **No oversize exception.** A write that no window of the link can carry
+  even when started at its opening into an idle modem (station: 297 B, or
+  531 B with no RRLS heard; an Abort-critical write: 297 B, it must end by
+  the shared deadline; RRLS: 200 B) is refused with an error instead of
+  running past its deadline, logged at error level and counted in
+  `mesh.size_refusals` (`TurnGate::slot_write_impossible`,
+  `slot_grid::note_size_refusal`). Today's writes are far smaller (compact
+  bundles 160 B, command batches 192 B, radio frames 192 B, the pair 247 B),
+  so the plan's budgets say this never happens.
+- An Abort pair larger than its 248 B budget but within the 297 B window is
+  still sent (a manual ABORT always goes through); it just loses the
+  reservation's guarantee and waits for a check at which it fits.
+
+### Framing v2
+
+Every frame on the radio link has a 5 B header (`comms/link_frame_v2.rs`):
+
+| Byte | Value |
+| --- | --- |
+| 0 | sync0: `B5` SEDSnet frame, `B6` link-own frame, `B7` ASCII |
+| 1 | sync1 `0 1 0 E r n n n`: E end of turn, r reserved (0), nnn link node (0 RF, 1 GS, 2 RRLS, 3–7 mesh) |
+| 2–3 | u16 LE: bits 0–10 length (1–2047), 11–12 link class (0 Normal, 1 Bulk, 2 Control, 3 Safety), 13 relay repeat, 14–15 reserved (0) |
+| 4 | CRC-8 over bytes 0–3: polynomial 0x07, initial value 0, no reflection, no final XOR (CRC-8/SMBUS, check value `F4` for "123456789") |
+
+The payload follows and carries its own CRC32: a SEDSnet frame in B5, a
+link-own message in B6 (an RR envelope, or a message ending in its CRC32-LE
+such as the beacon).
+
+- **Station writes go without the RR envelope** (answer 10): a SEDSnet frame
+  the GS or RRLS writes as itself is the bare frame in B5 from its node. The
+  header replaces version 1's 4 B header and the 1 B RR marker, so the frame
+  costs the same bytes on the air. The RR envelope stays only inside B6
+  frames: mesh control, relays (kinds 1–4) and the RRLS's own kinds; a
+  station write whose payload has no CRC of its own keeps the CRC-form
+  envelope, in B6.
+- **Receive.** A frame needs a valid header (sync, fixed bits, length,
+  CRC-8) and a valid payload CRC32. Bytes before a valid header are dropped;
+  a frame whose payload fails loses one byte and the scan goes on; an
+  incomplete frame waits as in version 1 and then loses one byte. B5 from RF
+  is a plain data frame for the router; B5 from a ground node is that node's
+  own write and reaches the mesh in the self-checked envelope version 1
+  carried it in, so the RRLS's relay and repeat rules are unchanged in this
+  stage. A beacon from any node but RF is dropped.
+- **Not yet.** This stage writes link class Normal on every frame, never sets
+  the relay-repeat bit and never sets E: the link classes and the
+  relay-repeat bit come from SEDSnet 12.0's per-frame link hints, and E with
+  free yields (YIELD frames, early starts, RF's tail). Receivers ignore those
+  fields now. The legacy LoRa "RS" window frames are not sent.
+- **Byte accounting.** The writers count a frame as its version 1 body plus
+  5 B, which over-counts a bare station write by its former 1 B marker:
+  admission errs on the safe side.
+
+### Beacon v2
+
+RF leads each 250 ms turn with a B6 frame from node 0 carrying 10 bytes:
+
+| Byte | Value |
+| --- | --- |
+| 0–1 | `52 42` ("RB") |
+| 2 | version `02` |
+| 3 | turn sequence (network ms / 250, low byte) |
+| 4 | flags: bit 0 turns follow the grid; bit 1 a radio profile commit is pending (LR2021; ignored here); bits 2–7 reserved (0) |
+| 5 | bitmap of the link nodes RF hears (bit n = node n) |
+| 6–9 | CRC32-LE (IEEE, as the RR envelope) of bytes 0–5 |
+
+It carries no flight state and no Aborted flag (L10, A9): nothing may stop
+the station's Abort repeats from the beacon. A version 2 link takes only
+version 2 beacons, and a version 1 link only version 1 beacons.
+
+### RF board changes it needs
+
+Version 2 works only with an RF build that implements the same: framing v2
+(header, CRC-8 check, node ids, B5 station frames without the RR envelope,
+B6 for the RR envelope and its own link messages), beacon v2 in B6, the
+250 ms turn with the burst pinned at an absolute 60 ms of writes and its air
+done by 115 ms, no "RS" frames, and the profile's `link_version` field. The
+list is kept with the RF work (RFBoard26 `docs/rfd900-air-budget.md`).
 
 ## Why the earlier plan starved the GS's uplink
 

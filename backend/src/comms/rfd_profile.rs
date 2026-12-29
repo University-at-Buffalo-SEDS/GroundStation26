@@ -38,6 +38,16 @@ pub(crate) struct Transport {
     /// budget tuple as flags bit 3, so GS, RRLS and RF ship it together.
     #[serde(default)]
     pub turn_period_ms: u64,
+    /// Radio link version (docs/backend/radio-slot-grid.md "Link version 2").
+    /// 1 (the default): today's framing, beacon and 200 ms plan. 2: framing
+    /// v2 (5 B header with CRC-8, station writes without the RR envelope),
+    /// beacon v2 and the 250 ms plan with actual-size admission. RF must run
+    /// the same version: GS, RRLS and RF ship it together.
+    #[serde(default = "default_link_version")]
+    pub link_version: u64,
+}
+fn default_link_version() -> u64 {
+    1
 }
 static ACTIVE: OnceLock<Option<Profile>> = OnceLock::new();
 
@@ -47,9 +57,14 @@ impl Profile {
         &self.name
     }
     /// True for the embedded profile: the settings the deployed modems run.
+    /// Its link version 2 twin (`<name>-link-v2`,
+    /// config/radio/rfd-async-64k-link-v2.json) counts too: the same modem
+    /// registers, only the link version and turn period differ.
     pub(crate) fn is_embedded_default(&self) -> bool {
-        Self::parse(include_bytes!("../../comms/rfd-profile.json"))
-            .is_ok_and(|d| d.name == self.name && d.modem == self.modem)
+        Self::parse(include_bytes!("../../comms/rfd-profile.json")).is_ok_and(|d| {
+            d.modem == self.modem
+                && (d.name == self.name || self.name == format!("{}-link-v2", d.name))
+        })
     }
     pub(crate) fn modem_values(
         &self,
@@ -86,6 +101,14 @@ impl Profile {
                 0
             },
         })
+    }
+    /// The radio link version this profile selects.
+    pub(crate) fn link_version(&self) -> super::slot_grid::LinkVersion {
+        if self.transport.link_version == 2 {
+            super::slot_grid::LinkVersion::V2
+        } else {
+            super::slot_grid::LinkVersion::V1
+        }
     }
     pub(crate) fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let profile: Self = serde_json::from_slice(bytes)?;
@@ -151,6 +174,15 @@ impl Profile {
         anyhow::ensure!(
             t.turn_period_ms == 0 || (100..=1000).contains(&t.turn_period_ms),
             "air turn period must be 0 (off) or 100..=1000 ms"
+        );
+        anyhow::ensure!(
+            t.link_version == 1 || t.link_version == 2,
+            "radio link version must be 1 or 2"
+        );
+        anyhow::ensure!(
+            t.link_version != 2 || t.turn_period_ms == super::slot_grid::PLAN_V2.grid.period_ms,
+            "radio link version 2 needs turn_period_ms = {}",
+            super::slot_grid::PLAN_V2.grid.period_ms
         );
         let largest_burst = (m.serial_baud * t.packet_burst_ms).div_ceil(10_000) + 1028;
         anyhow::ensure!(
@@ -304,6 +336,31 @@ mod tests {
             0,
             "absent means off"
         );
+    }
+    #[test]
+    fn link_version_2_is_opt_in_and_needs_the_250_ms_turn() {
+        use super::super::slot_grid::LinkVersion;
+        let shipped = Profile::parse(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+        assert_eq!(shipped.link_version(), LinkVersion::V1, "dev stays on v1");
+        let v2 = Profile::parse(include_bytes!(
+            "../../../config/radio/rfd-async-64k-link-v2.json"
+        ))
+        .unwrap();
+        assert_eq!(v2.link_version(), LinkVersion::V2);
+        assert_eq!(v2.transport.turn_period_ms, 250);
+        assert_eq!(v2.modem, shipped.modem, "same modem registers");
+        assert!(v2.is_embedded_default(), "the deployed modem settings");
+        let mut v: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+        v["transport"]["link_version"] = 2.into();
+        assert!(
+            Profile::parse(&serde_json::to_vec(&v).unwrap()).is_err(),
+            "v2 on the 200 ms turn is refused"
+        );
+        v["transport"]["turn_period_ms"] = 250.into();
+        assert!(Profile::parse(&serde_json::to_vec(&v).unwrap()).is_ok());
+        v["transport"]["link_version"] = 3.into();
+        assert!(Profile::parse(&serde_json::to_vec(&v).unwrap()).is_err());
     }
     #[test]
     fn shared_profile_preserves_raw_frame_boundaries_and_bounded_capacity() {

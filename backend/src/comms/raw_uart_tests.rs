@@ -8,6 +8,7 @@ mod abort_turn;
 mod abort_writer;
 mod command_batching;
 mod legacy374;
+mod link_v2;
 mod primary_arbitration;
 mod raw_framing;
 mod receipt_promotion;

@@ -94,6 +94,7 @@
     "unix_ms": 1700000060000
   },
   "mesh": {
+    "abort_pair_budget_bytes": 120,
     "airtime_cost_100b_us": 15450,
     "fec": {
       "active_repairs": 0,
@@ -112,6 +113,7 @@
     "grid_locked": true,
     "link_estimate_bytes_per_s": 1039,
     "link_estimate_latency_us": 126121,
+    "link_version": "v1",
     "off_grid_frames": 0,
     "phy": "RFD900x ASYNC",
     "rf_beacon_delivery": 0.97,
@@ -120,6 +122,8 @@
     "rrls_deadline_ms": 205,
     "rrls_heard_age_ms": 350,
     "rrls_open_ms": 164,
+    "rrls_slot_bytes": 88,
+    "size_refusals": 0,
     "slots_enabled": true,
     "station_alone_deadline_ms": 209,
     "station_deadline_ms": 173,

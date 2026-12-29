@@ -183,7 +183,8 @@ fn beacon_parses_and_rejects_others() {
         Some(Beacon {
             turn_seq: 7,
             flags: 3,
-            flight_state: 15
+            flight_state: Some(15),
+            heard_nodes: None,
         })
     );
     assert_eq!(
@@ -208,7 +209,8 @@ fn lock_needs_a_locked_beacon_and_expires() {
         Beacon {
             turn_seq: 0,
             flags: 0,
-            flight_state: 0xFF,
+            flight_state: Some(0xFF),
+            heard_nodes: None,
         },
     );
     assert!(!lock.locked(100), "unlocked beacon");
@@ -217,7 +219,8 @@ fn lock_needs_a_locked_beacon_and_expires() {
         Beacon {
             turn_seq: 1,
             flags: BEACON_FLAG_LOCKED,
-            flight_state: 0xFF,
+            flight_state: Some(0xFF),
+            heard_nodes: None,
         },
     );
     assert!(lock.locked(200));
@@ -230,7 +233,8 @@ fn lock_needs_a_locked_beacon_and_expires() {
         Beacon {
             turn_seq: 2,
             flags: 0,
-            flight_state: 0xFF,
+            flight_state: Some(0xFF),
+            heard_nodes: None,
         },
     );
     assert!(!lock.locked(300));
@@ -244,7 +248,8 @@ fn off_grid_air_drops_the_lock_for_a_while() {
         Beacon {
             turn_seq: 0,
             flags: BEACON_FLAG_LOCKED,
-            flight_state: 0,
+            flight_state: Some(0),
+            heard_nodes: None,
         },
     );
     // In-plan air never counts.
@@ -263,7 +268,8 @@ fn off_grid_air_drops_the_lock_for_a_while() {
         Beacon {
             turn_seq: 9,
             flags: 1,
-            flight_state: 0,
+            flight_state: Some(0),
+            heard_nodes: None,
         },
     );
     assert!(lock.locked(2_400 + OFF_GRID_HOLDOFF_MS));
@@ -274,7 +280,8 @@ fn off_grid_air_drops_the_lock_for_a_while() {
         Beacon {
             turn_seq: 0,
             flags: 1,
-            flight_state: 0,
+            flight_state: Some(0),
+            heard_nodes: None,
         },
     );
     for i in 0..10 {
@@ -484,7 +491,7 @@ fn an_abort_goes_in_the_station_window_never_out_of_turn() {
         let now = local_ms(Instant::now(), crate::simulation_clock_ms());
         lock_grid_for_test(Some((now, phase)));
         let before = quiet();
-        let decision = state.sync_turn_for(&abort);
+        let decision = state.sync_turn_for(&abort, None);
         let after_ms = local_ms(Instant::now(), crate::simulation_clock_ms());
         if before && quiet() && after_ms.saturating_sub(now) < 2 {
             break Some(decision);

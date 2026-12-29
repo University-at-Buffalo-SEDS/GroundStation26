@@ -103,6 +103,14 @@ settings and forwarding-table readbacks from all three radios before using it;
 no automatic modem retuning is performed. CTS on RRLS alone cannot protect
 unwired GS/RF modem ingress or shared airtime capacity.
 
+The optional `config/radio/rfd-async-64k-link-v2.json` profile is the shipped
+profile with `transport.link_version = 2` and `turn_period_ms = 250`: framing
+v2, beacon v2 and the 250 ms turn ([radio slot grid](radio-slot-grid.md) "Link
+version 2"). Its modem registers are the deployed ones, but it needs an RF
+build on link version 2; select it on GS and RRLS only together with that RF
+build. Without the field a profile is link version 1. RF's
+`scripts/rfd_profile.py` must accept the field before it checks this file.
+
 ### Broadcast retry settings
 
 The [RFDesign ASYNC manual](https://files.rfdesign.com.au/Files/documents/RFD900x%20Asynchronous%20User%20Manual%20V1.1.pdf)

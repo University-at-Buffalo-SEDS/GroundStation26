@@ -799,3 +799,16 @@ A stale create, replacement or revocation gets HTTP 409 `{"code":"obs_key_change
 What the key opens: the programme page, its state, audio and vehicle geometry (`/api/media-assets/program{,/state,/audio,/vehicle-geometry}`), exactly as an audience viewer sees them. `scene=` and `source=` (Preview and single sources) need a manager's session and are refused with `obs_programme_only`. Only the programme state hands the source child tickets (`obsc1.`), each bound to the key and to one camera (`/api/media-assets/hls/{id}/…`) or one replay clip (`/api/media-assets/replay/{session}/{id}/…`) that the programme shows. While the state keeps choosing that media it hands out the same child (a stable URL keeps the page's player running) and extends it to 120 s from that read. A playlist only repeats the child it was opened with and never mints or extends one. A state read ends the key's children for media the programme no longer shows at once; if the page stops reading the state, its children lapse within 120 s. A child ticket opens nothing else; the station compares child and session media ticket ids in constant time. The key itself is no session: it is refused as a Bearer token and on every other route. Replacing or revoking the key ends the old URL and all its child tickets at the next request; media already buffered in OBS can still play out. Creating, replacing or opening a source never starts provider publishing.
 
 Not yet open to the key: the saved-flight scene (`/api/media-assets/recorded-vehicle/*`), which still needs a signed-in ticket. See the [media access guide](media/access-and-broadcast.md) and the [programme output plan](media/programme-output-plan.md).
+
+## Radio link statistics: link version
+
+Full description: [radio-link-stats.md](backend/radio-link-stats.md) and
+[radio-slot-grid.md](backend/radio-slot-grid.md) "Link version 2".
+
+- `GET /api/radio/link_stats` `mesh` adds `link_version` (`"v1"` by default,
+  `"v2"` with the link version 2 RFD profile), `abort_pair_budget_bytes`
+  (120 on v1, 248 on v2), `rrls_slot_bytes` (88, 200) and `size_refusals`
+  (writes refused because no window of the radio link can carry them; v2
+  only). `turn_period_ms` and the window fields follow the version (v2: 250,
+  station 106 to 200, alone 259, RRLS 191 to 255). Contract fixture:
+  `backend/tests/contract-fixtures/radio/link-stats.json`.

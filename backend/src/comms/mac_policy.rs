@@ -163,7 +163,8 @@ pub(crate) struct LinkMetric {
     /// Probes seen since the metric started (heard and missed).
     probes: u64,
 }
-/// The metric's memory, in turns (about 6 s at 200 ms).
+/// The metric's memory, in turns (about 6 s at 200 ms; link version 2 uses
+/// 26 turns of 250 ms, slot_grid::PLAN_V2).
 pub(crate) const LINK_METRIC_EWMA_TURNS: f64 = 32.0;
 impl LinkMetric {
     pub(crate) const NEW: LinkMetric = LinkMetric {
@@ -174,13 +175,17 @@ impl LinkMetric {
     /// A probe with sequence `seq` (mod 256) heard: the turns since the last
     /// one were missed.
     pub(crate) fn note_probe(&mut self, seq: u8) {
+        self.note_probe_over(seq, LINK_METRIC_EWMA_TURNS);
+    }
+    /// `note_probe` with a memory of `ewma_turns` turns (the link version's).
+    pub(crate) fn note_probe_over(&mut self, seq: u8, ewma_turns: f64) {
         let missed = self
             .last_seq
             .map_or(0, |last| u64::from(seq.wrapping_sub(last).wrapping_sub(1)));
         // A gap longer than the window says more about the link than the
         // window can hold: count it as fully lost, at most one window long.
-        let missed = missed.min(LINK_METRIC_EWMA_TURNS as u64 * 2);
-        let alpha = 1.0 / LINK_METRIC_EWMA_TURNS;
+        let missed = missed.min(ewma_turns as u64 * 2);
+        let alpha = 1.0 / ewma_turns;
         if self.probes == 0 {
             self.delivery = 1.0;
         }

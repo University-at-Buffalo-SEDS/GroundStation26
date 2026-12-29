@@ -18,6 +18,9 @@ pub(super) struct RawUartFrameWait {
     pub(super) failed_prefix: usize,
     pub(super) started: Option<RawUartPartialStart>,
     pub(super) timeout: Duration,
+    /// The link's framing (version 2 only on the radio link with link
+    /// version 2 selected; see LinkFraming::for_radio).
+    pub(super) framing: LinkFraming,
 }
 impl Default for RawUartFrameWait {
     fn default() -> Self {
@@ -32,6 +35,7 @@ impl RawUartFrameWait {
             failed_prefix: 0,
             started: None,
             timeout: Duration::from_millis(wire_ms.saturating_add(500).max(2_000)),
+            framing: LinkFraming::V1,
         }
     }
 }
@@ -357,17 +361,22 @@ impl UartComms {
             cfg.hardware_flow_control,
         )
         .context("failed to switch serial port into raw mode")?;
+        let recovery = crate::rrls::attach(&cfg.port);
+        let mut raw_uart_frame_wait = RawUartFrameWait::for_baud(cfg.baud_rate as u32);
+        if recovery.is_some() && matches!(cfg.protocol, SerialProtocol::RawUart) {
+            raw_uart_frame_wait.framing = LinkFraming::for_radio();
+        }
         Ok(Self {
             inner,
             side_id: None,
             rx_buf: Vec::with_capacity(STREAM_PACKET_MAX_SIZE),
-            raw_uart_frame_wait: RawUartFrameWait::for_baud(cfg.baud_rate as u32),
+            raw_uart_frame_wait,
             raw_uart_data_frames: VecDeque::with_capacity(16),
             raw_uart_data_trailing: VecDeque::new(),
             last_take_trailing: 0,
             radio_window_updates: VecDeque::with_capacity(8),
             protocol: cfg.protocol.clone(),
-            recovery: crate::rrls::attach(&cfg.port),
+            recovery,
             write_lock: Default::default(),
             heard_air: Default::default(),
             baud_rate: cfg.baud_rate as u32,

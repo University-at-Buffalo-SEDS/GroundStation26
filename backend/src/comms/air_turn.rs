@@ -712,12 +712,23 @@ impl UartComms {
         let Some((turn, _)) = slot_grid::grid_now(local) else {
             return;
         };
+        // Link version 2 admits the repeat by its actual size: the held
+        // ABORT in its self-checked RR envelope and UART frame.
+        let repeat_bytes = RRLS_ABORT_REPEAT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .held_len()
+            .map(|sdk| {
+                sdk + crate::rrls::RR_SELF_CHECKED_OVERHEAD
+                    + self.raw_uart_frame_wait.framing.header_bytes()
+            });
         let open = {
             let mut state = self.write_lock.lock().unwrap();
             state.sync_turn(false, true);
             state.relay_link
                 && state.radio_capacity.as_ref().is_some_and(|cap| {
-                    cap.turn_slots_locked(wall, clock) && cap.safety_slot_open(wall, clock)
+                    cap.turn_slots_locked(wall, clock)
+                        && cap.safety_slot_open_for(repeat_bytes, wall, clock)
                 })
         };
         if !open {
@@ -750,8 +761,14 @@ impl UartComms {
 impl UartWriteState {
     /// Brings the turn gate up to date for `payload` and decides whether it
     /// bypasses the turn: Some(bypass), or None while an Abort-critical
-    /// re-send is held (AbortCopies).
-    pub(super) fn sync_turn_for(&mut self, payload: &[u8]) -> Option<bool> {
+    /// re-send is held (AbortCopies). `write_bytes`: the UART-framed size of
+    /// the write it leads (with its follower), when known: on the locked
+    /// grid link version 2 admits an Abort-critical write by that size.
+    pub(super) fn sync_turn_for(
+        &mut self,
+        payload: &[u8],
+        write_bytes: Option<usize>,
+    ) -> Option<bool> {
         self.sync_turn(false, true);
         if SENDING_ABORT_GAP_COPY.load(std::sync::atomic::Ordering::Acquire) {
             // Sent only in a young heard gap: never held for a turn.
@@ -776,7 +793,11 @@ impl UartWriteState {
             // A re-send of an ABORT already copied this turn is absorbed
             // before this (abort_resend_absorbed).
             let _ = id;
-            return if cap.safety_slot_open(wall, clock) {
+            let open = match write_bytes {
+                Some(bytes) => cap.safety_slot_open_for(Some(bytes), wall, clock),
+                None => cap.safety_slot_open(wall, clock),
+            };
+            return if open {
                 self.sync_turn(true, true);
                 Some(true)
             } else {
@@ -875,6 +896,10 @@ impl RrlsAbortRepeat {
                 AV_BAY_ABORT_SHOWN.store(0, std::sync::atomic::Ordering::Release);
             }
         }
+    }
+    /// The held ABORT's SEDSnet bytes, if one is held.
+    pub(crate) fn held_len(&self) -> Option<usize> {
+        self.current.as_ref().map(|(_, bytes, _)| bytes.len())
     }
     /// The repeat due in `turn` at `local`, if any (`av_bay_shown`: RF, FC and
     /// PB all show the Abort here).

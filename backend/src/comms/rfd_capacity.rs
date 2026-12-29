@@ -214,14 +214,14 @@ impl TurnGate {
     /// Some(open): this link's window is open now, a frame still fits in it,
     /// and no owed Abort comes first (slot_grid).
     pub(crate) fn slot_gate(&self, wall: Instant, virtual_ms: Option<u64>) -> Option<bool> {
-        use super::slot_grid::{ABORT_LATEST_OPEN_MS, SlotOwner};
+        use super::slot_grid::SlotOwner;
         if !self.slot_rules_apply() {
             return None;
         }
         let (turn, phase, window) = self.slot_window(wall, virtual_ms)?;
         let abort_first = self.slot_abort_first
             && window.owner == SlotOwner::Station
-            && phase <= ABORT_LATEST_OPEN_MS;
+            && phase <= super::slot_grid::turn_plan().plan.abort_latest_open_ms;
         Some(!abort_first && self.slot_cursor.fits(turn, phase, 1, window))
     }
     /// The slot rules govern this link's ordinary frames (see slot_gate).
@@ -254,7 +254,20 @@ impl TurnGate {
     /// the deadline that keeps the other ground node's air clear, behind
     /// whatever this link already wrote this turn.
     pub(crate) fn safety_slot_open(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {
-        use super::slot_grid::{Window, abort_bytes, shared_deadline_ms};
+        self.safety_slot_open_for(None, wall, virtual_ms)
+    }
+    /// `safety_slot_open` for an Abort-critical write of `bytes` (UART
+    /// framed). Link version 2 admits it by its actual size: it may go while
+    /// its own bytes still end by the shared deadline (for a real 183 B pair
+    /// until 139 ms, not only until the 248 B budget's 125 ms). Version 1,
+    /// and a write whose size is not known (None), use the budget.
+    pub(crate) fn safety_slot_open_for(
+        &self,
+        bytes: Option<u64>,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        use super::slot_grid::{Window, abort_bytes, shared_deadline_ms, turn_plan};
         if self.slot_gate(wall, virtual_ms).is_none() {
             return false;
         }
@@ -264,15 +277,43 @@ impl TurnGate {
                     deadline_ms: shared_deadline_ms(window.owner),
                     ..window
                 };
-                self.slot_cursor
-                    .fits(turn, phase, abort_bytes(window.owner), safety)
+                let size = match bytes {
+                    Some(bytes) if turn_plan().actual_size_admission => bytes,
+                    _ => abort_bytes(window.owner),
+                };
+                self.slot_cursor.fits(turn, phase, size, safety)
             })
     }
+    /// Link version 2: a write of `bytes` (UART framed) that no window of
+    /// this link can ever carry, even started at its opening into an idle
+    /// modem: Some((owner, the most it can carry)). Such a write is refused
+    /// and logged instead of running past its deadline (row A4). An
+    /// Abort-critical write (`safety`) must end by the shared deadline.
+    /// None under version 1 (its oversize exception) or outside the slot
+    /// rules or off the locked grid.
+    pub(crate) fn slot_write_impossible(
+        &self,
+        bytes: u64,
+        safety: bool,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> Option<(super::slot_grid::SlotOwner, u64)> {
+        let plan = super::slot_grid::turn_plan();
+        if !plan.actual_size_admission || !self.slot_rules_apply() {
+            return None;
+        }
+        let (_, _, window) = self.slot_window(wall, virtual_ms)?;
+        let owner = window.owner;
+        let largest = plan.largest_write(owner, safety, self.slot_alone && !safety);
+        (bytes > largest).then_some((owner, largest))
+    }
     /// A write of `bytes` started now fits this link's window (true when the
-    /// slot rules do not apply). A write larger than the whole window may
-    /// start at the window's opening, into an idle modem and with no Abort
-    /// owed: it runs past the deadline, as such writes did before the grid,
-    /// rather than wait forever.
+    /// slot rules do not apply). Link version 1: a write larger than the
+    /// whole window may start at the window's opening, into an idle modem
+    /// and with no Abort owed: it runs past the deadline, as such writes did
+    /// before the grid, rather than wait forever. Version 2 removes that
+    /// exception: such a write never fits (the writer refuses it,
+    /// `slot_write_impossible`).
     pub(crate) fn slot_write_fits(
         &self,
         bytes: u64,
@@ -292,7 +333,8 @@ impl TurnGate {
         if self.slot_cursor.fits(turn, phase, bytes, window) {
             return true;
         }
-        bytes > window_capacity(window)
+        !super::slot_grid::turn_plan().actual_size_admission
+            && bytes > window_capacity(window)
             && phase <= window.open_ms + WRITE_LATENCY_MS
             && self.slot_cursor.idle(turn)
             && !self.slot_abort_first

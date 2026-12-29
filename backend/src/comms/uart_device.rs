@@ -349,7 +349,7 @@ impl CommsDevice for UartComms {
             } else {
                 payload.len()
             };
-            Some(recovery_bytes + RAW_UART_FRAME_HEADER_SIZE)
+            Some(recovery_bytes + self.raw_uart_frame_wait.framing.header_bytes())
         }
     }
     fn bundle_frame_len(
@@ -393,7 +393,11 @@ impl CommsDevice for UartComms {
                 } else {
                     payload.len()
                 };
-                Some((id, receipt, bytes + RAW_UART_FRAME_HEADER_SIZE))
+                Some((
+                    id,
+                    receipt,
+                    bytes + self.raw_uart_frame_wait.framing.header_bytes(),
+                ))
             })
         } else {
             None
@@ -405,7 +409,10 @@ impl CommsDevice for UartComms {
         }
         let wall = Instant::now();
         let clock = crate::simulation_clock_ms();
-        let Some(bypass) = state.sync_turn_for(payload) else {
+        // The ABORT alone (its follower is unknown here): the writer checks
+        // the whole write again by its actual size.
+        let header = self.raw_uart_frame_wait.framing.header_bytes();
+        let Some(bypass) = state.sync_turn_for(payload, Some(payload.len() + header)) else {
             trace_radio_gate_refusal("abort_resend_gap", priority, payload, String::new);
             return false;
         };
@@ -486,7 +493,11 @@ impl CommsDevice for UartComms {
             inner,
             side_id: self.side_id,
             rx_buf: Vec::new(),
-            raw_uart_frame_wait: RawUartFrameWait::default(),
+            // The writer handle frames as its link does.
+            raw_uart_frame_wait: RawUartFrameWait {
+                framing: self.raw_uart_frame_wait.framing,
+                ..RawUartFrameWait::default()
+            },
             raw_uart_data_frames: VecDeque::new(),
             raw_uart_data_trailing: VecDeque::new(),
             last_take_trailing: 0,
@@ -555,6 +566,10 @@ impl CommsDevice for UartComms {
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         if !matches!(self.protocol, SerialProtocol::RawUart) {
             return Err("radio scheduler status requires raw_uart protocol".into());
+        }
+        // Link version 2 removes the legacy LoRa "RS" window frames.
+        if self.raw_uart_frame_wait.framing == LinkFraming::V2 {
+            return Ok(());
         }
 
         let flags = RADIO_SCHED_FLAG_YIELD

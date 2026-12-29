@@ -119,7 +119,8 @@ impl Capacity {
     ) {
         let period = u64::from(self.turn_period_ms());
         if let Some(turn) = self.gate_mut() {
-            turn.slot_owner = owner.filter(|_| period == super::super::slot_grid::GRID_PERIOD_MS);
+            turn.slot_owner =
+                owner.filter(|_| period == super::super::slot_grid::turn_plan().grid.period_ms);
         }
     }
     /// The station's window context for the frame being admitted: `alone`,
@@ -137,7 +138,7 @@ impl Capacity {
     pub(crate) fn ms_until_own_slot(&self, wall: Instant, virtual_ms: Option<u64>) -> Option<u64> {
         let turn = self.gate()?;
         let (_, phase, window) = turn.slot_window(wall, virtual_ms)?;
-        let period = super::super::slot_grid::GRID_PERIOD_MS;
+        let period = super::super::slot_grid::turn_plan().grid.period_ms;
         let wait = if phase >= window.open_ms && phase < window.deadline_ms {
             1
         } else {
@@ -158,6 +159,41 @@ impl Capacity {
                 ..*turn
             }
             .safety_slot_open(wall, virtual_ms)
+        })
+    }
+    /// An Abort-critical write of `bytes` (UART framed) may go in this
+    /// link's window now: by its actual size under link version 2
+    /// (TurnGate::safety_slot_open_for).
+    pub(crate) fn safety_slot_open_for(
+        &self,
+        bytes: Option<usize>,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> bool {
+        self.gate().is_some_and(|turn| {
+            TurnGate {
+                bypass: false,
+                slot_abort_first: false,
+                ..*turn
+            }
+            .safety_slot_open_for(bytes.map(|b| b as u64), wall, virtual_ms)
+        })
+    }
+    /// A write of `bytes` that no window of this link can ever carry (link
+    /// version 2, TurnGate::slot_write_impossible).
+    pub(crate) fn slot_write_impossible(
+        &self,
+        bytes: usize,
+        safety: bool,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> Option<(super::super::slot_grid::SlotOwner, u64)> {
+        self.gate().and_then(|turn| {
+            TurnGate {
+                bypass: false,
+                ..*turn
+            }
+            .slot_write_impossible(bytes as u64, safety, wall, virtual_ms)
         })
     }
     /// This link writes in slots and the grid is locked now (any frame kind).

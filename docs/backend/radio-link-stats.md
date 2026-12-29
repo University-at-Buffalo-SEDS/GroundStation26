@@ -152,9 +152,12 @@ filter `data_type` `GS_RADIO_LINK_HOST` / `GS_RADIO_MODEM_STATS`).
 `signal`, `modem_interval`, `host_interval`, `damaged_vs_lost`, `raw`,
 `radio_hold_ms`, `data_mode` (`resumed`, `rebooted`, `untouched`, `unknown`).
 `mesh` is the MAC's view ([radio slot grid](radio-slot-grid.md) "Link metric"):
-`slots_enabled`, `grid_locked`, `phy`, `turn_period_ms`, the plan
+`slots_enabled`, `grid_locked`, `phy`, `link_version` (`v1`, or `v2` with
+the link version 2 profile), `turn_period_ms`, the plan
 (`station_open_ms`, `station_deadline_ms`, `station_alone_deadline_ms`,
-`rrls_open_ms`, `rrls_deadline_ms`), `rrls_absent`, `rrls_heard_age_ms`,
+`rrls_open_ms`, `rrls_deadline_ms`), its budgets (`abort_pair_budget_bytes`,
+`rrls_slot_bytes`), `size_refusals` (writes refused because no window of the
+link can carry them; version 2 only, always 0 on version 1), `rrls_absent`, `rrls_heard_age_ms`,
 `rf_beacon_delivery` (share of RF's per-turn beacons heard, 0-1),
 `rf_link_etx`, `airtime_cost_100b_us` and `off_grid_frames` (null where not
 yet known).

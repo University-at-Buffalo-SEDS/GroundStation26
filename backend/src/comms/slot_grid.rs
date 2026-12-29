@@ -25,6 +25,12 @@
 //!
 //! All offsets are ms after the turn boundary on the writer's network clock.
 //! `window_guards_hold` checks the guard arithmetic below.
+//!
+//! The table is link version 1 (the default). Link version 2 (profile
+//! `transport.link_version` = 2, radio link design revision 8, rows A2-A4)
+//! runs a 250 ms turn: station 106 .. air end 200 (259 with no RRLS heard),
+//! RRLS 191 .. air end 255, a 248 B Abort pair budget and a 200 B RRLS slot,
+//! and admits every write by its actual size (`TurnPlan`).
 
 use super::mac_policy;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -79,6 +85,162 @@ pub(crate) const GRID: mac_policy::Grid = mac_policy::Grid {
 /// RRLS last, so an RRLS that hears the station's Abort copy repeats it in
 /// the same turn.
 pub(crate) const PLAN: mac_policy::Plan = mac_policy::plan(PHY, GRID);
+
+/// The radio link version (profile `transport.link_version`). The constants
+/// above are version 1's; `turn_plan()` is the plan in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LinkVersion {
+    /// Today's link: `A5 5A`/`A6 5B` framing, the RR envelope on station
+    /// writes, beacon v1 and the 200 ms plan with budget admission.
+    V1,
+    /// Framing v2 (5 B header with CRC-8), station writes without the RR
+    /// envelope, beacon v2 and the 250 ms plan with actual-size admission.
+    V2,
+}
+/// One link version's turn plan and the constants that go with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TurnPlan {
+    pub version: LinkVersion,
+    pub grid: mac_policy::Grid,
+    pub plan: mac_policy::Plan,
+    /// RF starts UART writes only this long after the boundary (absolute).
+    pub rf_write_window_ms: u64,
+    /// Every n-th turn the station keeps the RRLS's slot clear even alone.
+    pub join_turn_every: u64,
+    /// The beacon link metric's memory in turns (about 6.5 s either way).
+    pub link_metric_ewma_turns: f64,
+    /// Writes are admitted by their actual size: an Abort-critical write
+    /// while its own bytes still end by the shared deadline (not only while
+    /// the budget would), and a write no window can carry is refused and
+    /// logged instead of running past its deadline (rows A2, A4).
+    pub actual_size_admission: bool,
+    /// The beacon version RF sends with this plan.
+    pub beacon_version: u8,
+}
+pub(crate) const PLAN_V1: TurnPlan = TurnPlan {
+    version: LinkVersion::V1,
+    grid: GRID,
+    plan: PLAN,
+    rf_write_window_ms: RF_WRITE_WINDOW_MS,
+    join_turn_every: JOIN_TURN_EVERY,
+    link_metric_ewma_turns: mac_policy::LINK_METRIC_EWMA_TURNS,
+    actual_size_admission: false,
+    beacon_version: BEACON_VERSION,
+};
+/// Link version 2 (approved, radio link design 5.2): RF's burst pinned at an
+/// absolute 60 ms of write with its air done by 115 ms, a 250 ms period, the
+/// largest radio-side ABORT pair (247 B with its two 5 B headers) under a
+/// 248 B budget and a 200 B RRLS slot (a 156 B ABORT repeat fits).
+pub(crate) const GRID_V2: mac_policy::Grid = mac_policy::Grid {
+    period_ms: 250,
+    rrls_slot_bytes: 200,
+    abort_pair_bytes: 248,
+    ..GRID
+};
+pub(crate) const PLAN_V2: TurnPlan = TurnPlan {
+    version: LinkVersion::V2,
+    grid: GRID_V2,
+    plan: mac_policy::plan(PHY, GRID_V2),
+    rf_write_window_ms: 60,
+    join_turn_every: 4,
+    link_metric_ewma_turns: 26.0,
+    actual_size_admission: true,
+    beacon_version: 2,
+};
+// Version 2's plan (design 5.2): RF's next air 260, station 106 -> 200 (259
+// alone), the owed pair's latest check 125, RRLS 191 -> 255.
+const _: () = assert!(
+    PLAN_V2.plan.rf_next_air_ms == 260
+        && PLAN_V2.plan.station_open_ms == 106
+        && PLAN_V2.plan.station_deadline_ms == 200
+        && PLAN_V2.plan.station_alone_deadline_ms == 259
+        && PLAN_V2.plan.abort_latest_open_ms == 125
+        && PLAN_V2.plan.rrls_open_ms == 191
+        && PLAN_V2.plan.rrls_deadline_ms == 255
+        && PLAN_V2.rf_write_window_ms < PLAN_V2.grid.rf_air_end_ms
+);
+/// The link version in use: the active RFD profile's (version 1 without
+/// one). Unit tests see version 1 unless their thread selected another.
+pub(crate) fn link_version() -> LinkVersion {
+    #[cfg(test)]
+    {
+        TEST_LINK_VERSION.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        super::rfd_profile::active().map_or(LinkVersion::V1, |p| p.link_version())
+    }
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_LINK_VERSION: std::cell::Cell<LinkVersion> =
+        const { std::cell::Cell::new(LinkVersion::V1) };
+}
+/// Selects this test thread's link version.
+#[cfg(test)]
+pub(crate) fn set_link_version_for_test(version: LinkVersion) {
+    TEST_LINK_VERSION.with(|v| v.set(version));
+}
+/// The turn plan of the link version in use.
+pub(crate) fn turn_plan() -> &'static TurnPlan {
+    match link_version() {
+        LinkVersion::V1 => &PLAN_V1,
+        LinkVersion::V2 => &PLAN_V2,
+    }
+}
+impl TurnPlan {
+    /// The window of `owner` in `turn` (see `window`).
+    pub(crate) const fn window(&self, owner: SlotOwner, turn: u64, alone: bool) -> Window {
+        match owner {
+            SlotOwner::Station => Window {
+                owner,
+                open_ms: self.plan.station_open_ms,
+                deadline_ms: if alone && turn % self.join_turn_every != 0 {
+                    self.plan.station_alone_deadline_ms
+                } else {
+                    self.plan.station_deadline_ms
+                },
+            },
+            SlotOwner::Rrls => Window {
+                owner,
+                open_ms: self.plan.rrls_open_ms,
+                deadline_ms: self.plan.rrls_deadline_ms,
+            },
+        }
+    }
+    /// The deadline that keeps the other ground node's air clear.
+    pub(crate) const fn shared_deadline_ms(&self, owner: SlotOwner) -> u64 {
+        match owner {
+            SlotOwner::Station => self.plan.station_deadline_ms,
+            SlotOwner::Rrls => self.plan.rrls_deadline_ms,
+        }
+    }
+    /// The budget an Abort-critical write of `owner` is planned for.
+    pub(crate) const fn abort_bytes(&self, owner: SlotOwner) -> u64 {
+        match owner {
+            SlotOwner::Station => self.grid.abort_pair_bytes,
+            SlotOwner::Rrls => self.grid.rrls_slot_bytes,
+        }
+    }
+    /// (turn index, ms into the turn) at network ms `net`.
+    pub(crate) const fn turn_phase(&self, net: u64) -> (u64, u64) {
+        (net / self.grid.period_ms, net % self.grid.period_ms)
+    }
+    /// The most bytes a write of `owner` can ever carry: one write into an
+    /// idle modem at the window's opening, ending by the shared deadline
+    /// (an Abort-critical write) or by the window's latest deadline
+    /// (`alone`: no RRLS heard, so the station may run on).
+    pub(crate) const fn largest_write(&self, owner: SlotOwner, safety: bool, alone: bool) -> u64 {
+        let open = self.window(owner, 1, false).open_ms;
+        let deadline = if safety {
+            self.shared_deadline_ms(owner)
+        } else {
+            self.window(owner, 1, alone).deadline_ms
+        };
+        bytes_within(open, deadline)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlotOwner {
@@ -136,45 +298,25 @@ pub(crate) struct Window {
     pub open_ms: u64,
     pub deadline_ms: u64,
 }
-/// The window of `owner` in `turn`. `alone`: the station has heard no RRLS
-/// for RRLS_ABSENT_HOLD_MS and owes no Abort (station only).
-pub(crate) const fn window(owner: SlotOwner, turn: u64, alone: bool) -> Window {
-    match owner {
-        SlotOwner::Station => Window {
-            owner,
-            open_ms: STATION_OPEN_MS,
-            deadline_ms: if alone && turn % JOIN_TURN_EVERY != 0 {
-                STATION_ALONE_DEADLINE_MS
-            } else {
-                STATION_DEADLINE_MS
-            },
-        },
-        SlotOwner::Rrls => Window {
-            owner,
-            open_ms: RRLS_OPEN_MS,
-            deadline_ms: RRLS_DEADLINE_MS,
-        },
-    }
+/// The window of `owner` in `turn` on the plan in use. `alone`: the station
+/// has heard no RRLS for RRLS_ABSENT_HOLD_MS and owes no Abort (station
+/// only).
+pub(crate) fn window(owner: SlotOwner, turn: u64, alone: bool) -> Window {
+    turn_plan().window(owner, turn, alone)
 }
 /// The bytes one write into an idle modem at the window's opening carries.
 pub(crate) const fn window_capacity(window: Window) -> u64 {
     bytes_within(window.open_ms, window.deadline_ms)
 }
 /// The deadline that keeps the RRLS's slot clear (the station's own part of
-/// the turn; the RRLS's whole slot).
-pub(crate) const fn shared_deadline_ms(owner: SlotOwner) -> u64 {
-    match owner {
-        SlotOwner::Station => STATION_DEADLINE_MS,
-        SlotOwner::Rrls => RRLS_DEADLINE_MS,
-    }
+/// the turn; the RRLS's whole slot), on the plan in use.
+pub(crate) fn shared_deadline_ms(owner: SlotOwner) -> u64 {
+    turn_plan().shared_deadline_ms(owner)
 }
-/// What an Abort-critical write of `owner` must fit (station: the Abort pair;
-/// RRLS: its ABORT repeat).
-pub(crate) const fn abort_bytes(owner: SlotOwner) -> u64 {
-    match owner {
-        SlotOwner::Station => ABORT_PAIR_BYTES,
-        SlotOwner::Rrls => RRLS_SLOT_BYTES,
-    }
+/// What an Abort-critical write of `owner` is budgeted for (station: the
+/// Abort pair; RRLS: its ABORT repeat), on the plan in use.
+pub(crate) fn abort_bytes(owner: SlotOwner) -> u64 {
+    turn_plan().abort_bytes(owner)
 }
 
 /// Where a node's writes in its window of one turn end on air at the latest.
@@ -342,35 +484,78 @@ pub(crate) fn network_ms(local: u64) -> Option<u64> {
     }
     u64::try_from(local as i64 + NET_OFFSET_MS.load(Ordering::Acquire)).ok()
 }
-/// (turn index, ms into the turn) at network ms `net`.
+/// (turn index, ms into the turn) at network ms `net`, on the plan in use.
 pub(crate) fn turn_phase(net: u64) -> (u64, u64) {
-    (net / GRID_PERIOD_MS, net % GRID_PERIOD_MS)
+    turn_plan().turn_phase(net)
 }
 
 // --- RF's beacon and the lock ---------------------------------------------
 
-/// RF's per-turn beacon: a UART command frame `52 42 01 seq flags state`.
+/// RF's per-turn beacon. Version 1 (link version 1): a UART command frame
+/// `52 42 01 seq flags state`. Version 2 (link version 2, design 4.4): a B6
+/// link frame from node 0, `52 42 02 seq flags table` and the CRC32-LE of
+/// those 6 bytes; it carries no flight state and no Aborted flag (rows L10,
+/// A9: nothing may stop ABORT repeats from the beacon).
 pub(crate) const BEACON_MAGIC: [u8; 2] = [0x52, 0x42];
 pub(crate) const BEACON_VERSION: u8 = 1;
-/// Flags: bit 0 RF's turns follow the grid; bit 1 RF's flight state reads
-/// Aborted (informational: the Abort is confirmed from the AV-bay boards'
-/// own reports, see air_turn::abort_sticky_owed).
+pub(crate) const BEACON_V2_BYTES: usize = 10;
+/// Flags: bit 0 RF's turns follow the grid. Version 1 only: bit 1 RF's
+/// flight state reads Aborted (informational: the Abort is confirmed from
+/// the AV-bay boards' own reports, see air_turn::abort_sticky_owed).
+/// Version 2: bit 1 a radio profile commit is pending (LR2021; unused here).
 pub(crate) const BEACON_FLAG_LOCKED: u8 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Beacon {
     pub turn_seq: u8,
     pub flags: u8,
-    /// RF's cached flight state, 0xFF when it holds none.
-    pub flight_state: u8,
+    /// Version 1: RF's cached flight state, 0xFF when it holds none. Never
+    /// read by the ground (and gone in version 2).
+    pub flight_state: Option<u8>,
+    /// Version 2: bitmap of the link nodes RF hears (bit n = node n).
+    pub heard_nodes: Option<u8>,
 }
+/// RF's beacon of the link version in use, if `payload` is one.
 pub(crate) fn parse_beacon(payload: &[u8]) -> Option<Beacon> {
-    (payload.len() >= 6 && payload[..2] == BEACON_MAGIC && payload[2] == BEACON_VERSION).then(
-        || Beacon {
+    parse_beacon_version(payload, turn_plan().beacon_version)
+}
+pub(crate) fn parse_beacon_version(payload: &[u8], version: u8) -> Option<Beacon> {
+    if payload.len() < 3 || payload[..2] != BEACON_MAGIC || payload[2] != version {
+        return None;
+    }
+    match version {
+        1 if payload.len() >= 6 => Some(Beacon {
             turn_seq: payload[3],
             flags: payload[4],
-            flight_state: payload[5],
-        },
-    )
+            flight_state: Some(payload[5]),
+            heard_nodes: None,
+        }),
+        2 if payload.len() == BEACON_V2_BYTES
+            && crc32fast::hash(&payload[..6])
+                == u32::from_le_bytes(payload[6..10].try_into().ok()?) =>
+        {
+            Some(Beacon {
+                turn_seq: payload[3],
+                flags: payload[4],
+                flight_state: None,
+                heard_nodes: Some(payload[5]),
+            })
+        }
+        _ => None,
+    }
+}
+/// A version 2 beacon's bytes (tests and the simulator's RF model).
+pub(crate) fn beacon_v2_bytes(turn_seq: u8, flags: u8, heard_nodes: u8) -> Vec<u8> {
+    let mut v = vec![
+        BEACON_MAGIC[0],
+        BEACON_MAGIC[1],
+        2,
+        turn_seq,
+        flags,
+        heard_nodes,
+    ];
+    let crc = crc32fast::hash(&v);
+    v.extend_from_slice(&crc.to_le_bytes());
+    v
 }
 /// A locked beacon keeps the grid in use this long without another: through
 /// fades the ground nodes keep writing in their slots (the point of the grid).
@@ -399,7 +584,8 @@ pub(crate) struct GridLock {
 impl GridLock {
     pub(crate) fn note_beacon(&mut self, local: u64, beacon: Beacon) {
         self.last_beacon = Some((local, beacon));
-        self.rf_link.note_probe(beacon.turn_seq);
+        self.rf_link
+            .note_probe_over(beacon.turn_seq, turn_plan().link_metric_ewma_turns);
         if beacon.flags & BEACON_FLAG_LOCKED != 0 {
             self.beacon_locked_at = Some(local);
         } else {
@@ -559,6 +745,19 @@ pub(crate) fn abort_written_in(turn: u64) -> bool {
     ABORT_WRITTEN_TURN.load(Ordering::Acquire) == turn + 1
 }
 
+/// Writes refused for size (link version 2, `note_size_refusal`).
+static SIZE_REFUSALS: AtomicU64 = AtomicU64::new(0);
+/// A write of `bytes` that no window of `owner` can ever carry (`largest`
+/// bytes at most) was refused instead of overrunning the slot (row A4).
+/// Logged loudly: the plan's budgets say this never happens.
+pub(crate) fn note_size_refusal(owner: SlotOwner, safety: bool, bytes: u64, largest: u64) {
+    SIZE_REFUSALS.fetch_add(1, Ordering::AcqRel);
+    log::error!(
+        "radio slot grid: refused a {bytes} B {} write of the {owner:?}: its window carries at most {largest} B",
+        if safety { "Abort-critical" } else { "routine" }
+    );
+}
+
 // --- Link metric and status ---------------------------------------------------
 
 /// The radio side the station's router uses for the AV bay, for the link
@@ -592,23 +791,30 @@ const fn latest_check_ms(window: Window, bytes: u64) -> u64 {
 /// moment for a check at which a 100 B write still fits (a window of W ms
 /// per period P: (P - W)^2 / 2P), plus that write's span to the end of its
 /// air.
-pub(crate) const fn window_link_estimate(alone: bool) -> (u64, u64) {
-    let turns = if alone { JOIN_TURN_EVERY } else { 1 };
-    let mut bytes = 0;
-    let mut wait_us = 0;
-    let mut turn = 0;
-    while turn < turns {
-        let w = window(SlotOwner::Station, turn, alone);
-        bytes += window_capacity(w);
-        let open_ms = latest_check_ms(w, LINK_ESTIMATE_BYTES) - w.open_ms;
-        let closed_us = (GRID_PERIOD_MS - open_ms) * 1000;
-        wait_us += closed_us * closed_us / (2 * GRID_PERIOD_MS * 1000);
-        turn += 1;
+pub(crate) fn window_link_estimate(alone: bool) -> (u64, u64) {
+    turn_plan().window_link_estimate(alone)
+}
+impl TurnPlan {
+    /// `window_link_estimate` for this plan.
+    pub(crate) const fn window_link_estimate(&self, alone: bool) -> (u64, u64) {
+        let period = self.grid.period_ms;
+        let turns = if alone { self.join_turn_every } else { 1 };
+        let mut bytes = 0;
+        let mut wait_us = 0;
+        let mut turn = 0;
+        while turn < turns {
+            let w = self.window(SlotOwner::Station, turn, alone);
+            bytes += window_capacity(w);
+            let open_ms = latest_check_ms(w, LINK_ESTIMATE_BYTES) - w.open_ms;
+            let closed_us = (period - open_ms) * 1000;
+            wait_us += closed_us * closed_us / (2 * period * 1000);
+            turn += 1;
+        }
+        (
+            bytes * 1000 / (period * turns),
+            wait_us / turns + write_span_us(LINK_ESTIMATE_BYTES),
+        )
     }
-    (
-        bytes * 1000 / (GRID_PERIOD_MS * turns),
-        wait_us / turns + write_span_us(LINK_ESTIMATE_BYTES),
-    )
 }
 /// The declared estimate for RF's link quality `etx` (expected transmissions
 /// per delivered frame, from RF's beacons): the rate divided by it, and a
@@ -621,7 +827,7 @@ pub(crate) fn link_estimate(alone: bool, etx: f64) -> (u64, u32) {
         1.0
     };
     let rate = ((rate as f64) / etx).round().max(1.0) as u64;
-    let latency = latency_us as f64 + (etx - 1.0) * (GRID_PERIOD_MS * 1000) as f64;
+    let latency = latency_us as f64 + (etx - 1.0) * (turn_plan().grid.period_ms * 1000) as f64;
     (rate, latency.round().min(f64::from(u32::MAX)) as u32)
 }
 /// The plan and link quality last declared (alone, etx).
@@ -706,12 +912,21 @@ pub(crate) struct MeshStatus {
     pub slots_enabled: bool,
     pub grid_locked: bool,
     pub phy: &'static str,
+    /// The radio link version in use ("v1" or "v2", profile
+    /// `transport.link_version`).
+    pub link_version: LinkVersion,
     pub turn_period_ms: u64,
     pub station_open_ms: u64,
     pub station_deadline_ms: u64,
     pub station_alone_deadline_ms: u64,
     pub rrls_open_ms: u64,
     pub rrls_deadline_ms: u64,
+    /// The Abort pair budget and the RRLS slot's bytes of this plan.
+    pub abort_pair_budget_bytes: u64,
+    pub rrls_slot_bytes: u64,
+    /// Writes refused because no window of this link can ever carry them
+    /// (link version 2; version 1 lets them run past the deadline).
+    pub size_refusals: u64,
     /// No RRLS heard for RRLS_ABSENT_HOLD_MS: the station may use the RRLS's
     /// part of the turn.
     pub rrls_absent: bool,
@@ -732,6 +947,7 @@ pub(crate) struct MeshStatus {
     pub fec: Option<super::radio_fec::FecStatus>,
 }
 pub(crate) fn mesh_status() -> MeshStatus {
+    let plan = turn_plan();
     let local = local_ms(Instant::now(), crate::simulation_clock_ms());
     let lock = GRID_LOCK
         .lock()
@@ -745,12 +961,16 @@ pub(crate) fn mesh_status() -> MeshStatus {
         slots_enabled: slots_enabled(),
         grid_locked: network_ms(local).is_some() && lock.locked(local),
         phy: PHY.name,
-        turn_period_ms: GRID_PERIOD_MS,
-        station_open_ms: STATION_OPEN_MS,
-        station_deadline_ms: STATION_DEADLINE_MS,
-        station_alone_deadline_ms: STATION_ALONE_DEADLINE_MS,
-        rrls_open_ms: RRLS_OPEN_MS,
-        rrls_deadline_ms: RRLS_DEADLINE_MS,
+        link_version: plan.version,
+        turn_period_ms: plan.grid.period_ms,
+        station_open_ms: plan.plan.station_open_ms,
+        station_deadline_ms: plan.plan.station_deadline_ms,
+        station_alone_deadline_ms: plan.plan.station_alone_deadline_ms,
+        rrls_open_ms: plan.plan.rrls_open_ms,
+        rrls_deadline_ms: plan.plan.rrls_deadline_ms,
+        abort_pair_budget_bytes: plan.grid.abort_pair_bytes,
+        rrls_slot_bytes: plan.grid.rrls_slot_bytes,
+        size_refusals: SIZE_REFUSALS.load(Ordering::Acquire),
         rrls_absent: rrls_absent(local),
         rrls_heard_age_ms: (heard != 0).then(|| local.saturating_sub(heard - 1)),
         rf_beacon_delivery: lock.rf_link.delivery(),
@@ -772,8 +992,12 @@ pub(crate) fn reset_for_test() {
     NET_SAMPLED_AT.store(u64::MAX, Ordering::Release);
     RRLS_HEARD_AT.store(0, Ordering::Release);
     ABORT_WRITTEN_TURN.store(0, Ordering::Release);
+    SIZE_REFUSALS.store(0, Ordering::Release);
 }
 
 #[cfg(test)]
 #[path = "slot_grid_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "slot_grid_v2_tests.rs"]
+mod v2_tests;

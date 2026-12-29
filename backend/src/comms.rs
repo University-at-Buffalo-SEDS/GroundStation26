@@ -31,6 +31,7 @@ mod air_turn;
 mod dummy;
 mod fd_io;
 mod i2c;
+pub(crate) mod link_frame_v2;
 pub(crate) mod mac_policy;
 pub(crate) mod radio_fec;
 mod raw_uart_frame;

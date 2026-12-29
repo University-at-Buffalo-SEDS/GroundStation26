@@ -51,11 +51,10 @@ impl UartComms {
                     None
                 };
                 let body = routed.as_ref().map_or(*payload, |frame| &frame.bytes[..]);
-                let framed = if routed.as_ref().is_some_and(|frame| frame.command) {
-                    build_raw_uart_command_frame(body)?
-                } else {
-                    build_raw_uart_frame(body)?
-                };
+                let framed = self
+                    .raw_uart_frame_wait
+                    .framing
+                    .build(routed.as_ref().is_some_and(|frame| frame.command), body)?;
                 if bytes.len() + framed.len() > RADIO_COMMAND_BATCH_MAX_BYTES {
                     return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
                 }
@@ -251,6 +250,8 @@ impl UartComms {
         if follower.is_some() && !matches!(self.protocol, SerialProtocol::RawUart) {
             return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
         }
+        // Header bytes per frame on this link (4, or 5 with link framing v2).
+        let link_header = self.raw_uart_frame_wait.framing.header_bytes();
         if !self.poll_hardware_flow_control()? {
             return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
         }
@@ -316,11 +317,10 @@ impl UartComms {
                     None => None,
                     Some(routed_next) => {
                         let body = routed_next.as_ref().map_or(next, |frame| &frame.bytes[..]);
-                        Some(if routed_next.as_ref().is_some_and(|frame| frame.command) {
-                            build_raw_uart_command_frame(body)?
-                        } else {
-                            build_raw_uart_frame(body)?
-                        })
+                        Some(self.raw_uart_frame_wait.framing.build(
+                            routed_next.as_ref().is_some_and(|frame| frame.command),
+                            body,
+                        )?)
                     }
                 }
             }
@@ -359,7 +359,10 @@ impl UartComms {
         if write_state.abort_resend_absorbed(sdk_payload) {
             return Ok(0);
         }
-        let Some(bypass) = write_state.sync_turn_for(sdk_payload) else {
+        // The whole write as it goes on the UART (with its follower).
+        let write_bytes =
+            payload.len() + link_header + follower_framed.as_ref().map_or(0, Vec::len);
+        let Some(bypass) = write_state.sync_turn_for(sdk_payload, Some(write_bytes)) else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "an Abort re-send waits for the station's gap",
@@ -382,18 +385,42 @@ impl UartComms {
             )
             .into());
         }
+        // Link version 2: a write no window of this link can ever carry is
+        // refused and logged, never written past its deadline (row A4; on
+        // the locked grid only an Abort-critical write bypasses the turn).
+        if let Some((owner, largest)) = write_state.radio_capacity.as_ref().and_then(|cap| {
+            cap.slot_write_impossible(write_bytes, bypass, capacity_wall, capacity_clock)
+        }) {
+            slot_grid::note_size_refusal(owner, bypass, write_bytes as u64, largest);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the write is larger than any radio window of this link carries",
+            )
+            .into());
+        }
+        // Link version 2: an Abort-critical write on the locked grid goes
+        // only while its actual bytes end by the shared deadline (its gap
+        // copies too, which sync_turn_for never holds).
+        if bypass
+            && slots_locked
+            && slot_grid::turn_plan().actual_size_admission
+            && write_state.radio_capacity.as_ref().is_some_and(|cap| {
+                !cap.safety_slot_open_for(Some(write_bytes), capacity_wall, capacity_clock)
+            })
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "the Abort write waits for a safety slot that holds it",
+            )
+            .into());
+        }
         // A slot write carries what its slot holds (slot_grid); an Abort in
         // the safety slot is sized to fit and is never held here.
         if !bypass
-            && write_state.radio_capacity.as_ref().is_some_and(|cap| {
-                !cap.slot_write_fits(
-                    payload.len()
-                        + RAW_UART_FRAME_HEADER_SIZE
-                        + follower_framed.as_ref().map_or(0, Vec::len),
-                    capacity_wall,
-                    capacity_clock,
-                )
-            })
+            && write_state
+                .radio_capacity
+                .as_ref()
+                .is_some_and(|cap| !cap.slot_write_fits(write_bytes, capacity_wall, capacity_clock))
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
@@ -413,7 +440,7 @@ impl UartComms {
                         capacity_wall,
                         capacity_clock,
                         id,
-                        payload.len() + RAW_UART_FRAME_HEADER_SIZE,
+                        payload.len() + link_header,
                         true,
                     );
                 }
@@ -422,7 +449,7 @@ impl UartComms {
                         capacity_wall,
                         capacity_clock,
                         id,
-                        payload.len() + RAW_UART_FRAME_HEADER_SIZE,
+                        payload.len() + link_header,
                     );
                 }
                 false
@@ -466,7 +493,7 @@ impl UartComms {
         // Packet FEC (radio_fec): an ordinary write on the locked grid is
         // protected once it is written; the repairs it completes wait for the
         // end of the station's window (service_fec_flush), behind the data.
-        let fec_base = payload.len() + RAW_UART_FRAME_HEADER_SIZE;
+        let fec_base = payload.len() + link_header;
         let fec_eligible = matches!(self.protocol, SerialProtocol::RawUart)
             && follower.is_none()
             && !bypass
@@ -506,11 +533,10 @@ impl UartComms {
             SerialProtocol::RawUart => {
                 #[cfg(target_os = "linux")]
                 {
-                    let mut framed = if recovery_command {
-                        build_raw_uart_command_frame(payload)?
-                    } else {
-                        build_raw_uart_frame(payload)?
-                    };
+                    let mut framed = self
+                        .raw_uart_frame_wait
+                        .framing
+                        .build(recovery_command, payload)?;
                     if let Some(next) = &follower_framed {
                         framed.extend_from_slice(next);
                     }
@@ -544,11 +570,10 @@ impl UartComms {
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    let mut framed = if recovery_command {
-                        build_raw_uart_command_frame(payload)?
-                    } else {
-                        build_raw_uart_frame(payload)?
-                    };
+                    let mut framed = self
+                        .raw_uart_frame_wait
+                        .framing
+                        .build(recovery_command, payload)?;
                     if let Some(next) = &follower_framed {
                         framed.extend_from_slice(next);
                     }
@@ -600,7 +625,7 @@ impl UartComms {
                 joined_command_batch = capacity.committed_command(
                     capacity_wall,
                     capacity_clock,
-                    (id, len + RAW_UART_FRAME_HEADER_SIZE),
+                    (id, len + link_header),
                     true,
                     accepted,
                     io_result.is_ok(),
@@ -610,7 +635,7 @@ impl UartComms {
                     capacity_wall,
                     capacity_clock,
                     id,
-                    len + RAW_UART_FRAME_HEADER_SIZE,
+                    len + link_header,
                     accepted,
                     io_result.is_ok(),
                 );
@@ -625,11 +650,11 @@ impl UartComms {
             // Only complete writes and platform drains/flushes fund a close.
             // Accepted prefixes still consume debt on a failed logical frame.
             capacity.certify_completed_ordinary_owner(
-                len + RAW_UART_FRAME_HEADER_SIZE,
+                len + link_header,
                 io_result.is_ok() && ordinary_owner,
             );
             if io_result.is_ok() && priority < 254 && !close_batch {
-                capacity.note_successful_ordinary_service(len + RAW_UART_FRAME_HEADER_SIZE);
+                capacity.note_successful_ordinary_service(len + link_header);
             }
             let mut promoted = false;
             if io_result.is_ok() && close_batch {
@@ -642,10 +667,10 @@ impl UartComms {
                     );
                 }
                 if promoted && let Some(id) = command_id {
-                    capacity.allow_single_command_tail(id, len + RAW_UART_FRAME_HEADER_SIZE);
+                    capacity.allow_single_command_tail(id, len + link_header);
                 }
                 if promoted && let Some(id) = canonical_receipt {
-                    capacity.allow_single_receipt_tail(id, len + RAW_UART_FRAME_HEADER_SIZE);
+                    capacity.allow_single_receipt_tail(id, len + link_header);
                 }
                 if promoted
                     && contract.is_some_and(|(_, receipt)| receipt)
@@ -668,7 +693,7 @@ impl UartComms {
                 #[cfg(test)]
                 (capacity.next_air_virtual_ms(), capacity.airtime_config()),
                 promoted,
-                len + RAW_UART_FRAME_HEADER_SIZE,
+                len + link_header,
                 accepted,
                 io_result.is_ok(),
             );
@@ -750,13 +775,10 @@ impl UartComms {
             None => None,
         };
         let body = routed.as_ref().map_or(repair, |frame| &frame.bytes[..]);
-        Ok(Some(
-            if routed.as_ref().is_some_and(|frame| frame.command) {
-                build_raw_uart_command_frame(body)?
-            } else {
-                build_raw_uart_frame(body)?
-            },
-        ))
+        Ok(Some(self.raw_uart_frame_wait.framing.build(
+            routed.as_ref().is_some_and(|frame| frame.command),
+            body,
+        )?))
     }
     /// At the end of the station's window, once per turn: the repairs this
     /// turn's writes completed (held, radio_fec) and those of an overdue
