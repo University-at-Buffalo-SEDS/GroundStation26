@@ -381,6 +381,8 @@ async fn stable_raw_stream_with_physical_polynomial_load_does_not_bypass_auto_ze
     let mut targets = state.fill_targets_snapshot();
     targets.fill_source = crate::fill_targets::FillSource::Kg1000Absolute;
     state.set_fill_targets(targets);
+    // An empty, vented tank: the automatic zero may be taken.
+    state.gse.lock().unwrap().observe_pressure(Some(0.0));
     {
         let mut zero = state.auto_zero.lock().unwrap();
         *zero = crate::auto_zero::Runtime::testing(true);

@@ -1378,7 +1378,14 @@ unavailable_reason, confirm}` where `available` says whether a press is taken no
 only while the limit locks Nitrous or during a fill; switching off always),
 `unavailable_reason` is the text when it is not, and `confirm` is null while the
 switch is on, else `{title, message, button}` with the present reading. `note` is
-shown whenever it is set (the limit cannot be watched), locked or not.
+shown whenever it is set (the limit cannot be watched), locked or not. `release_ready`
+says the mass has been below 8.7 kg for 3 s; Nitrous stays locked until an operator
+allows it again: `reopen` is `{label, path, permission, shown, available,
+unavailable_reason, confirm}` (`shown` while locked, `available` once the release holds;
+`confirm` `{title, message, button}`), and `POST /api/gse/fill-mass-limit/reopen` (no
+body; SendCommands and the `Nitrous` command; 409 with `unavailable_reason` before the
+release, 409 on an RRLS) unlocks it and answers the new `fill_mass_limit`. It opens
+nothing.
 `POST /api/gse/fill-mass-limit/ignore` `{"ignore": true|false}` (SendCommands and the
 `Nitrous` command, as opening Nitrous; 403 otherwise, 409 on an RRLS, and 409 with
 `unavailable_reason` for a switch-on while not available) switches it and answers the

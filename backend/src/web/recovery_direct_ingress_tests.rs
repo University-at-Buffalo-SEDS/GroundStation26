@@ -27,6 +27,8 @@ pub(super) async fn fixture() -> (
         .with_sender("GS"),
     ));
     state.topology_router.set(router.clone()).unwrap();
+    // An empty, vented tank (the 50 kg cell's calibration may change).
+    state.gse.lock().unwrap().observe_pressure(Some(0.0));
     (root, state, headers, router, observed)
 }
 fn cross_epoch(state: &AppState) {

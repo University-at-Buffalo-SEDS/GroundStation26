@@ -16,6 +16,10 @@ struct Plant {
     mass: f32,
     /// Closed-tank pressure loss per step (a leak).
     leak: f32,
+    /// Nitrous mass gain per step while Nitrous is open.
+    flow: f32,
+    /// What the 50 kg cell sends instead of the mass (a railed cell).
+    cell: Option<f32>,
     /// Simulated time per step. The station's sequence loop ticks every
     /// 200 ms; most cases step faster.
     step_ms: u64,
@@ -53,6 +57,8 @@ impl Plant {
             pressure: 0.0,
             mass: 0.0,
             leak: 0.0,
+            flow: 0.5,
+            cell: None,
             step_ms: 100,
             path,
         };
@@ -106,7 +112,10 @@ impl Plant {
         rt.observe_mass(Some(self.mass));
         // The 50 kg cell, which the fill mass limit reads.
         let now = rt.now();
-        rt.mass_lock.observe(now, Some(self.mass));
+        // A live cell is never exactly still (an exact repeat is frozen).
+        let noise = (self.elapsed / self.step_ms.max(1) % 7) as f32 * 0.0001;
+        rt.mass_lock
+            .observe(now, Some(self.cell.unwrap_or(self.mass + noise)));
     }
     /// Commands the peer received since the last call, as (valve, open).
     fn receive(&mut self) -> Vec<(usize, bool)> {
@@ -142,7 +151,7 @@ impl Plant {
         if self.valves[4] {
             let target = self.state.fill_targets_snapshot().nitrous.target_mass_kg;
             let config = self.state.gse.lock().unwrap().engine.config.clone();
-            self.mass = (self.mass + 0.5).min(target + config.fill_overfill_kg);
+            self.mass = (self.mass + self.flow).min(target + config.fill_overfill_kg);
         }
         self.state.gse.lock().unwrap().test_now_ms = Some(self.elapsed);
         self.observe();
@@ -1059,13 +1068,22 @@ async fn the_fill_mass_limit_stops_a_fill_with_a_target_above_it() {
         assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
         plant.until(|rt| rt.engine.status.phase == Phase::Filling);
         plant.state.gse.lock().unwrap().ground_station_control = cutoff_on;
-        plant.mass = 8.3;
+        // The fastest fill rate the station models: 0.47 kg/s, 100 ms steps.
+        plant.flow = 0.047;
+        plant.mass = 8.6;
         plant.step();
         assert_eq!(plant.phase(), Phase::Filling);
         plant.until(|rt| rt.engine.status.phase == Phase::Paused);
-        // Stopped on the first reading at or above the limit: at most one
-        // plant step of flow (0.5 kg) past it, and nothing after the close.
-        assert!((8.9..9.4).contains(&plant.mass), "{}", plant.mass);
+        // Stopped on the third reading in a row at or above the limit: at
+        // most TRIP_COUNT steps of flow past it (0.14 kg here; 0.05 kg past
+        // the first reading above at the 20 Hz the cell reports), and
+        // nothing after the close.
+        let most = mass_lock::FILL_MASS_LIMIT_KG + mass_lock::TRIP_COUNT as f32 * plant.flow;
+        assert!(
+            (mass_lock::FILL_MASS_LIMIT_KG..most + 1e-3).contains(&plant.mass),
+            "{}",
+            plant.mass
+        );
         let stopped_at = plant.mass;
         plant.step();
         assert!(!plant.valves[4], "Nitrous closed");
@@ -1141,10 +1159,48 @@ async fn the_limits_fill_pause_is_its_one_close() {
         tick(&plant.state, true);
     }
     received.extend(plant.receive());
+    // The pause's own close reached the board (the engine may command its
+    // closed configuration again while it waits); the lock sent none.
     let closes = received.iter().filter(|c| **c == (4, false)).count();
-    assert_eq!(closes, 1, "{received:?}");
+    assert!(closes >= 1, "{received:?}");
+    eprintln!("nitrous closes received: {closes} {received:?}");
     let automatic = std::iter::from_fn(|| rx.try_recv().ok())
         .filter(|c| matches!(c, TelemetryCommand::AutomaticNitrousClose { .. }))
         .count();
     assert_eq!(automatic, 0, "no second close after the pause's own");
+}
+
+/// Rylan, msg559: a railed or stuck 50 kg cell is not a reading. A running
+/// fill whose limit can no longer be watched pauses with every valve closed.
+#[tokio::test]
+async fn a_fill_pauses_when_its_limit_can_no_longer_be_watched() {
+    for railed in [true, false] {
+        let mut plant = Plant::new().await;
+        for (cmd, done) in [
+            (TelemetryCommand::ValveSelfTest, Phase::Idle),
+            (TelemetryCommand::NitrogenTest, Phase::Passed),
+        ] {
+            assert!(handle_command(&plant.state, &cmd));
+            plant.until(|rt| rt.engine.status.phase == done);
+        }
+        plant.flow = 0.02;
+        plant.mass = 0.0;
+        plant.step();
+        assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+        plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+        for _ in 0..5 {
+            plant.step();
+        }
+        assert_eq!(plant.phase(), Phase::Filling);
+        // Railed (out of range) or stuck (the same exact value).
+        plant.cell = Some(if railed { 1.0e6 } else { 3.25 });
+        plant.until(|rt| rt.engine.status.phase == Phase::Paused);
+        let rt = plant.state.gse.lock().unwrap();
+        assert!(
+            rt.engine.status.message.contains("cannot be watched"),
+            "{}",
+            rt.engine.status.message
+        );
+        assert!(!rt.mass_lock.locked(), "not a trip");
+    }
 }

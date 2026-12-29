@@ -39,7 +39,7 @@ async fn at_the_limit_only_nitrous_opens_are_refused_and_the_switch_lifts_that()
         .iter()
         .map(|c| state.is_command_allowed(c))
         .collect();
-    mass_lock::observe(&state, Some(9.0));
+    mass_lock::trip_for_test(&state, 9.0);
     assert!(state.gse.lock().unwrap().mass_lock.locked());
     for (cmd, was) in COMMANDS.iter().zip(&before) {
         let now = state.is_command_allowed(cmd);
@@ -110,7 +110,7 @@ async fn at_the_limit_only_nitrous_opens_are_refused_and_the_switch_lifts_that()
 async fn the_policy_shows_the_lock_with_its_reason_and_abort_stays_offered() {
     crate::mode_suite!(Normal, TestFire, Testing);
     let (state, _rx) = station().await;
-    mass_lock::observe(&state, Some(9.4));
+    mass_lock::trip_for_test(&state, 9.4);
     crate::sequences::refresh_action_policy_now(&state);
     let policy = state.action_policy_snapshot();
     let control = |cmd: &str| policy.controls.iter().find(|c| c.cmd == cmd).cloned();
@@ -177,8 +177,10 @@ fn tick_at(
         if let Some(open) = open {
             rt.observe_valve(A::NitrousOpen as u8, open);
         }
-        rt.mass_lock
-            .observe(now, Some(9.0 + (now % 7) as f32 * 0.001));
+        for _ in 0..mass_lock::TRIP_COUNT {
+            rt.mass_lock
+                .observe(now, Some(9.0 + (now % 7) as f32 * 0.001));
+        }
     }
     let input = state.gse.lock().unwrap().input(true, true);
     mass_lock::tick(state, input);
@@ -222,8 +224,8 @@ async fn a_delivered_close_is_not_repeated_and_one_more_follows_only_a_board_awa
         closes += tick_at(&state, &mut rx, &peer, now, Some(true));
     }
     assert_eq!(closes, 1, "no repeat of a delivered close");
-    // The board away (no report for 5 s), then back with Nitrous open.
-    for _ in 0..25 {
+    // The board away (no report for 6 s), then back with Nitrous open.
+    for _ in 0..30 {
         now += 200;
         closes += tick_at(&state, &mut rx, &peer, now, None);
     }
@@ -233,7 +235,7 @@ async fn a_delivered_close_is_not_repeated_and_one_more_follows_only_a_board_awa
     assert_eq!(closes, 2, "one more close once it is back");
     // Never a third, whatever happens next.
     for round in 0..3 {
-        for _ in 0..25 {
+        for _ in 0..30 {
             now += 200;
             closes += tick_at(&state, &mut rx, &peer, now, None);
         }
@@ -402,7 +404,7 @@ async fn the_limit_reads_the_50_kg_cell_whatever_the_fill_source() {
     state.set_fill_targets(targets);
     // The selected fill mass reads about zero, the 50 kg cell 9 kg.
     state.gse.lock().unwrap().observe_mass(Some(0.1));
-    mass_lock::observe(&state, Some(9.0));
+    mass_lock::trip_for_test(&state, 9.0);
     assert!(!state.is_command_allowed(&TelemetryCommand::Nitrous));
     assert_eq!(
         command_refusal_reason(&state, &TelemetryCommand::Nitrous).as_deref(),
@@ -475,7 +477,7 @@ async fn a_fill_that_stops_ends_the_ignore_switch() {
     crate::mode_suite!(Normal, TestFire, Testing, Hitl);
     for stop in [Phase::PauseSetup, Phase::Paused, Phase::Fault, Phase::Idle] {
         let (state, _rx) = station().await;
-        mass_lock::observe(&state, Some(9.0));
+        mass_lock::trip_for_test(&state, 9.0);
         state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
         let input = state.gse.lock().unwrap().input(true, true);
         {
@@ -504,4 +506,118 @@ async fn a_fill_that_stops_ends_the_ignore_switch() {
         mass_lock::tick(&state, input);
         assert!(state.gse.lock().unwrap().mass_lock.ignored().is_some());
     }
+}
+
+/// Rylan, msg559 Q1: the automatic zero before a fill never zeroes away
+/// nitrous left in the tank: not with the tank PT above 30 psi, and not after
+/// a fill since the last checkout even when the PT reads about 0 (a floating
+/// or failed PT). The operator is told why.
+#[tokio::test]
+async fn the_automatic_zero_never_zeroes_away_nitrous_left_in_the_tank() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let refused = |state: &Arc<AppState>| {
+        state
+            .notifications_snapshot()
+            .iter()
+            .filter(|n| {
+                n.message
+                    .contains("Automatic zero before the fill not taken")
+            })
+            .map(|n| n.message.clone())
+            .collect::<Vec<_>>()
+    };
+    // The tank PT above the threshold.
+    let (state, _rx) = station().await;
+    *state.auto_zero.lock().unwrap() = crate::auto_zero::Runtime::testing(true);
+    state.gse.lock().unwrap().observe_pressure(Some(250.0));
+    assert!(
+        !crate::auto_zero::before_fill(&state, &TelemetryCommand::StartFill),
+        "no automatic zero"
+    );
+    let said = refused(&state);
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("250 psi, above 30 psi"), "{}", said[0]);
+    // A fill since the last checkout, the PT reading about 0.
+    let (state, _rx) = station().await;
+    *state.auto_zero.lock().unwrap() = crate::auto_zero::Runtime::testing(true);
+    state.gse.lock().unwrap().observe_pressure(Some(0.5));
+    state.set_umbilical_valve_state(A::NitrousOpen as u8, true);
+    let input = state.gse.lock().unwrap().input(true, true);
+    mass_lock::tick(&state, input);
+    state.set_umbilical_valve_state(A::NitrousOpen as u8, false);
+    mass_lock::tick(&state, input);
+    assert!(state.gse.lock().unwrap().mass_lock.filled());
+    state.gse.lock().unwrap().observe_pressure(Some(0.5));
+    assert!(!crate::auto_zero::before_fill(
+        &state,
+        &TelemetryCommand::StartFill
+    ));
+    let said = refused(&state);
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].contains("since the last valve self-test"),
+        "{}",
+        said[0]
+    );
+    // The checkout (a valve self-test or nitrogen test starting) clears it;
+    // then an empty tank is zeroed as before.
+    state.gse.lock().unwrap().engine.status.phase = Phase::SelfSetup;
+    mass_lock::tick(&state, input);
+    state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
+    assert!(!state.gse.lock().unwrap().mass_lock.filled());
+    state.gse.lock().unwrap().observe_pressure(Some(0.5));
+    assert_eq!(fill_zero::automatic_zero_refusal(&state), None);
+    // Switched off, nothing is said.
+    *state.auto_zero.lock().unwrap() = crate::auto_zero::Runtime::testing(false);
+    state.gse.lock().unwrap().observe_pressure(Some(250.0));
+    assert!(!crate::auto_zero::before_fill(
+        &state,
+        &TelemetryCommand::StartFill
+    ));
+    assert_eq!(refused(&state).len(), 1);
+}
+
+/// Rylan, msg559 Q2: the release (below 8.7 kg for 3 s) only allows an
+/// operator to unlock Nitrous; nothing re-opens or unlocks by itself.
+#[tokio::test]
+async fn after_the_release_only_an_operator_unlocks_nitrous() {
+    crate::mode_suite!(Normal, TestFire, Testing, Hitl);
+    let (state, mut rx) = station().await;
+    mass_lock::trip_for_test(&state, 9.0);
+    let feed = |from: u64, to: u64, kg: f32| {
+        let mut t = from;
+        while t <= to {
+            let mut rt = state.gse.lock().unwrap();
+            rt.test_now_ms = Some(t);
+            rt.mass_lock.observe(t, Some(kg + (t % 7) as f32 * 0.001));
+            t += 50;
+        }
+    };
+    feed(10_000, 15_000, 8.0);
+    assert!(state.gse.lock().unwrap().mass_lock.release_ready());
+    // A minute later: still locked; every Nitrous open still refused.
+    feed(15_050, 75_000, 8.0);
+    // Back on the station clock with fresh valve reports (the interlocks).
+    state.gse.lock().unwrap().test_now_ms = None;
+    state.set_umbilical_valve_state(A::NitrousOpen as u8, false);
+    state.set_umbilical_valve_state(A::NitrogenOpen as u8, false);
+    let input = state.gse.lock().unwrap().input(true, true);
+    mass_lock::tick(&state, input);
+    assert!(!state.is_command_allowed(&TelemetryCommand::Nitrous));
+    assert!(rx.try_recv().is_err(), "nothing is sent");
+    let served = {
+        let rt = state.gse.lock().unwrap();
+        mass_lock::status(&rt)
+    };
+    assert_eq!(served["release_ready"], true);
+    assert_eq!(served["reopen"]["available"], true);
+    assert_eq!(served["reason"], mass_lock::READY_REASON);
+    let locked_reason = command_refusal_reason(&state, &TelemetryCommand::Nitrous);
+    assert!(state.gse.lock().unwrap().mass_lock.reopen());
+    assert!(!state.gse.lock().unwrap().mass_lock.locked());
+    // The limit no longer refuses Nitrous (other station checks may still).
+    let reason = command_refusal_reason(&state, &TelemetryCommand::Nitrous);
+    assert_ne!(reason, locked_reason, "the lock's refusal is gone");
+    assert_ne!(reason.as_deref(), Some(mass_lock::LOCKED_REASON));
+    assert!(rx.try_recv().is_err(), "allowing Nitrous opens nothing");
 }

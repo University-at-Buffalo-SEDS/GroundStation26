@@ -39,6 +39,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/gse/fill-mass-limit/ignore",
             axum::routing::post(mass_lock::ignore_route),
         )
+        .route(
+            "/api/gse/fill-mass-limit/reopen",
+            axum::routing::post(mass_lock::reopen_route),
+        )
         .route("/api/safety/about", get(crate::safety_catalog::about_route))
         .route(
             "/api/gse/overpressure/acknowledge",

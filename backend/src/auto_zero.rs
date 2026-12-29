@@ -336,6 +336,19 @@ pub fn before_fill(state: &Arc<AppState>, cmd: &TelemetryCommand) -> bool {
     if !matches!(cmd, TelemetryCommand::StartFill) || crate::gse::active(state) {
         return false;
     }
+    // Never zero away nitrous left in the tank: no automatic zero while the
+    // tank may hold any. The fill starts on the kept zero (Rylan, msg559).
+    if state.auto_zero.lock().unwrap().settings().enabled
+        && let Some(reason) = crate::gse::fill_zero::automatic_zero_refusal(state)
+    {
+        state.add_notification_with_persistence(
+            format!(
+                "Automatic zero before the fill not taken: {reason}. The zero is kept as it was; zero the 50 kg cell with the tank empty and vented."
+            ),
+            true,
+        );
+        return false;
+    }
     begin(
         state,
         state.fill_targets_snapshot().fill_source.sensor(),

@@ -92,9 +92,18 @@ pub(crate) fn assess(reading: Reading, tank_may_hold_nitrous: bool) -> Option<Co
 }
 
 /// The tank may hold nitrous: Nitrous open or opening, a fill session kept,
-/// the fill mass lock on, or the tank pressure fresh above the empty-tank
-/// limit. A missing pressure is counted as "may".
+/// Nitrous open or a fill since the last empty-tank checkout, the fill mass
+/// lock on, or the tank pressure fresh above the empty-tank limit. A missing
+/// pressure is counted as "may".
 pub(crate) fn tank_may_hold_nitrous(state: &AppState, rt: &Runtime) -> bool {
+    nitrous_reason(state, rt).is_some()
+}
+
+/// Why the tank may hold nitrous, for the operator (None: it is empty by
+/// every sign the station has). The pressure limit is
+/// `overpressure::TRUST_ZERO_PSI` (30 psi): the tank PT reads an empty tank
+/// with up to 20 psi of noise.
+pub(crate) fn nitrous_reason(state: &AppState, rt: &Runtime) -> Option<String> {
     use crate::rocket_commands::ActuatorBoardCommands as A;
     let now = rt.now();
     let fresh = |s: &Option<Sample>| {
@@ -103,11 +112,36 @@ pub(crate) fn tank_may_hold_nitrous(state: &AppState, rt: &Runtime) -> bool {
             .map(|s| s.value)
     };
     let pressure = fresh(&rt.valve_pressure).or_else(|| fresh(&rt.pressure));
-    rt.valves[4].is_some_and(|v| v.open)
+    if rt.valves[4].is_some_and(|v| v.open)
         || state.get_pending_umbilical_valve_state(A::NitrousOpen as u8) == Some(true)
-        || rt.engine.nitrous_session()
-        || rt.mass_lock.locked()
-        || pressure.is_none_or(|psi| psi > overpressure::TRUST_ZERO_PSI)
+    {
+        return Some("Nitrous is open".into());
+    }
+    if rt.engine.nitrous_session() || rt.mass_lock.filled() {
+        return Some(
+            "Nitrous was open or a fill ran since the last valve self-test or nitrogen test (the tank pressure reading alone is not trusted to say it is empty)"
+                .into(),
+        );
+    }
+    if rt.mass_lock.locked() {
+        return Some("the fill mass limit is locked".into());
+    }
+    match pressure {
+        None => Some("the tank pressure is not known".into()),
+        Some(psi) if psi > overpressure::TRUST_ZERO_PSI => Some(format!(
+            "the tank pressure reads {psi:.0} psi, above {:.0} psi",
+            overpressure::TRUST_ZERO_PSI
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Before a fill: the reason the station's automatic zero is not taken now
+/// (Rylan, msg559: never zero away nitrous left in the tank). Takes the GSE
+/// lock.
+pub(crate) fn automatic_zero_refusal(state: &AppState) -> Option<String> {
+    let rt = state.gse.lock().unwrap();
+    nitrous_reason(state, &rt)
 }
 
 /// Whether the station's own automatic zero before a fill is on. Read before

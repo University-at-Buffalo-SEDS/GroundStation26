@@ -151,7 +151,7 @@ async fn start_fill_over_http_needs_the_answer_to_the_zero_warning() {
 async fn the_ignore_switch_needs_the_nitrous_permission_and_opens_nothing() {
     let (dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
     *state.state.lock().unwrap() = crate::types::FlightState::Idle;
-    crate::gse::mass_lock::observe(&state, Some(9.1));
+    crate::gse::mass_lock::trip_for_test(&state, 9.1);
     let app = super::router(state.clone(), String::new());
     let path = "/api/gse/fill-mass-limit/ignore";
     // An account without the Nitrous command is refused.
@@ -317,7 +317,7 @@ async fn the_ignore_switch_goes_on_only_while_locked_or_during_a_fill() {
         crate::gse::mass_lock::IGNORE_UNAVAILABLE
     );
     // Locked: it goes on.
-    crate::gse::mass_lock::observe(&state, Some(9.0));
+    crate::gse::mass_lock::trip_for_test(&state, 9.0);
     let (_, body) = call(&app, &headers, "GET", "/api/gse/status", None).await;
     let served: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(served["fill_mass_limit"]["switch"]["available"], true);
@@ -330,5 +330,35 @@ async fn the_ignore_switch_goes_on_only_while_locked_or_during_a_fill() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    no_command(&mut commands);
+}
+
+#[tokio::test]
+async fn allow_nitrous_again_is_refused_until_the_release_and_opens_nothing() {
+    let (_dir, state, mut commands, headers) = command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    crate::gse::mass_lock::trip_for_test(&state, 9.0);
+    let app = super::router(state.clone(), String::new());
+    let path = "/api/gse/fill-mass-limit/reopen";
+    let (status, body) = call(&app, &headers, "POST", path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, crate::gse::mass_lock::REOPEN_UNAVAILABLE);
+    let (_, body) = call(&app, &headers, "GET", "/api/gse/status", None).await;
+    let served: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let reopen = &served["fill_mass_limit"]["reopen"];
+    assert_eq!(reopen["shown"], true);
+    assert_eq!(reopen["available"], false);
+    assert_eq!(reopen["label"], crate::gse::mass_lock::REOPEN_LABEL);
+    crate::gse::mass_lock::release_for_test(&state);
+    {
+        let rt = state.gse.lock().unwrap();
+        assert!(rt.mass_lock.locked() && rt.mass_lock.release_ready());
+    }
+    let (status, body) = call(&app, &headers, "POST", path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let served: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(served["locked"], false);
+    assert_eq!(served["reopen"]["shown"], false);
+    assert!(!state.gse.lock().unwrap().mass_lock.locked());
     no_command(&mut commands);
 }

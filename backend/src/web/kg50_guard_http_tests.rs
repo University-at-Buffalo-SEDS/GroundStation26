@@ -36,7 +36,7 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, kind: usize) -> (Sta
             State(state.clone()),
             headers.clone(),
             Json(CaptureLoadcellPointReq {
-                sensor_id: if kind == ZERO { "KG50" } else { "KG1000" }.into(),
+                sensor_id: if kind == ZERO { "kg50" } else { "KG1000" }.into(),
                 raw: 0.09,
                 capture_started_ms: Some(now),
                 revision: Some(base.revision),
@@ -49,7 +49,7 @@ async fn change(state: &Arc<AppState>, headers: &HeaderMap, kind: usize) -> (Sta
             State(state.clone()),
             headers.clone(),
             Json(CaptureLoadcellSpanReq {
-                sensor_id: "KG50".into(),
+                sensor_id: "kg50".into(),
                 raw: 0.2,
                 known_kg: 10.0,
                 capture_started_ms: Some(now),
@@ -107,6 +107,7 @@ async fn the_50_kg_cell_is_not_recalibrated_while_the_tank_may_hold_nitrous() {
     }
     let (_root, state, headers, _router, _) = fixture().await;
     *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    state.gse.lock().unwrap().observe_pressure(None);
     for kind in [ZERO, SPAN, INPUT, SAVE, REFERENCE] {
         *state.loadcell_calibration.lock().unwrap() = calibrated();
         let before = state.loadcell_calibration.lock().unwrap().clone();
@@ -120,7 +121,7 @@ async fn the_50_kg_cell_is_not_recalibrated_while_the_tank_may_hold_nitrous() {
             "kind {kind}: nothing saved"
         );
         // Locked at the fill mass limit: refused also at 0 psi.
-        crate::gse::mass_lock::observe(&state, Some(9.0));
+        crate::gse::mass_lock::trip_for_test(&state, 9.0);
         state.gse.lock().unwrap().observe_pressure(Some(0.0));
         let (status, body) = change(&state, &headers, kind).await;
         assert_eq!(status, StatusCode::CONFLICT, "kind {kind} locked: {body}");
@@ -134,7 +135,7 @@ async fn the_50_kg_cell_is_not_recalibrated_while_the_tank_may_hold_nitrous() {
     }
     // The 1000 kg cell is not the fill mass limit's cell.
     *state.loadcell_calibration.lock().unwrap() = calibrated();
-    crate::gse::mass_lock::observe(&state, Some(9.0));
+    crate::gse::mass_lock::trip_for_test(&state, 9.0);
     let (status, body) = change(&state, &headers, KG1000_ZERO).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }

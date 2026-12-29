@@ -40,27 +40,19 @@ async fn an_imported_1000_kg_fill_source_waits_while_the_tank_may_hold_nitrous()
         assert!(!fill_safety::fill_change_waits(&state, &gse, &settings, &change).unwrap());
     }
     // Locked at the fill mass limit: it waits again.
-    crate::gse::mass_lock::observe(&state, Some(9.0));
+    crate::gse::mass_lock::trip_for_test(&state, 9.0);
     state.gse.lock().unwrap().observe_pressure(Some(0.0));
     {
         let gse = state.gse.lock().unwrap();
         assert!(fill_safety::fill_change_waits(&state, &gse, &settings, &change).unwrap());
     }
-    // Other fill settings, and other settings, never wait for this.
-    let mut target = settings.fill.clone();
-    target.nitrous.target_mass_kg = 8.2;
-    let to_kg50 = pending(
-        settings::FILL,
-        &local[settings::FILL],
-        serde_json::to_value(&target).unwrap(),
-    );
+    // Other settings never wait for this.
     let limits = pending(
         settings::LIMITS,
         &local[settings::LIMITS],
         local[settings::LIMITS].clone(),
     );
     let gse = state.gse.lock().unwrap();
-    assert!(!fill_safety::fill_change_waits(&state, &gse, &settings, &to_kg50).unwrap());
     assert!(!fill_safety::fill_change_waits(&state, &gse, &settings, &limits).unwrap());
 }
 

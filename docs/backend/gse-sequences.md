@@ -142,7 +142,16 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
 (a hand-opened Nitrous is closed), 2026-12-09 to 2026-12-24. Code: `gse/mass_lock.rs`.
 
 - The limit reads the **50 kg cell's own** calibrated DAQ reading, whatever the fill
-  source. At 8.9 kg or more the tank is **locked**: every Nitrous open is refused,
+  source. **Three valid readings in a row** at 8.9 kg or more lock the tank (Rylan,
+  msg559: one sample must not trip it). The cell reports at 20 Hz with 0.01-0.08 kg
+  of noise and single spikes or steps of up to 0.36 kg
+  (docs/loadcell-investigation-2026-11.md); the two extra readings take 100 ms, which
+  at the fastest fill rate the station models (0.47 kg/s, 8.5 kg in 18 s) is at most
+  **0.05 kg** more nitrous before the lock. A railed, non-finite or out-of-range value
+  (below -5 kg or above 60 kg) is not a reading: it counts neither toward nor against
+  the trip and changes no timer; a frozen value (below) counts neither way either.
+  The limit (8.9 kg) and the count (3) are fixed, not station settings: the limit was
+  decided as a fixed stop (msg182). When locked the tank is **locked**: every Nitrous open is refused,
   from the app, the WebSocket, the physical panel, the RRLS and the sequences, with
   the reason "Tank is at 8.9 kg or more: Nitrous is locked until the mass drops".
   Refused: the `Nitrous` toggle when it would open, Start fill, the valve self-test
@@ -167,12 +176,19 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
     still reads open is for the operator to check;
   - a new lock (after a release) or the end of the ignore switch starts again.
   Nothing is sent after a Launch (automatic actions inhibited).
-- The lock releases by itself when every reading stays below 8.7 kg for 3 s, with
-  no gap between readings longer than 1 s. A missing, railed, uncalibrated or
+- The release: every reading below 8.7 kg for 3 s, with no gap between readings
+  longer than 1 s, only **allows** an operator to unlock Nitrous (Rylan, msg559): Nitrous
+  stays locked, nothing re-opens, until **Allow Nitrous again**
+  (`POST /api/gse/fill-mass-limit/reopen`, the Nitrous permission, a confirmation,
+  recorded with the operator and reading). It opens nothing. Refused (409) until the
+  release holds; a reading at 8.7 kg or more (or a frozen one) withdraws it. A missing, railed, uncalibrated or
   frozen reading (the same exact value for 3 s and 10 readings) changes nothing:
   locked stays locked; unlocked stays unlocked, and the status says the limit
-  cannot be watched. Today a hand fill without a live 50 kg reading is not stopped
-  by this limit.
+  cannot be watched. A running fill (fill setup or filling) whose limit was watched
+  and no longer is (no valid reading for 2 s, or frozen) pauses with every valve
+  closed ("Fill stopped: the 8.9 kg fill mass limit cannot be watched ..."), unless
+  the ignore switch is on. A hand fill without a live 50 kg reading is not stopped by
+  this limit.
 - A locked tank stays locked through a station restart (`fill_mass_lock.json` beside
   the station mode's qualification record; an unreadable file locks).
 - **Ignore fill mass limit** (`POST /api/gse/fill-mass-limit/ignore`), for load cells
@@ -187,9 +203,18 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
   ends with Cancel fill, ABORT, the end of the fill (settled mass verified), any stop
   of a running fill (fill setup or filling to anything else: a pause, a fault),
   a change of the fill source, a station restart (never saved), or when switched off.
+- **The automatic zero before a fill** stays on by default but is not taken while the
+  tank may hold nitrous (Rylan, msg559): the tank PT above 30 psi
+  (`overpressure::TRUST_ZERO_PSI`: the PT reads an empty tank with up to 20 psi of
+  noise) or not known, Nitrous open, the fill mass limit locked, or **any fill or
+  Nitrous open since the last valve self-test or nitrogen test** (kept through a
+  restart in `fill_mass_lock.json`), which covers a floating or failed PT reading
+  about 0. The fill then starts on the kept zero, and a persistent notification says
+  "Automatic zero before the fill not taken: <reason>. The zero is kept as it was;
+  zero the 50 kg cell with the tank empty and vented."
 - **The 50 kg cell's calibration does not change while the tank may hold nitrous**
-  (review M1, `gse/kg50_guard.rs`): Nitrous open or opening, a fill session kept,
-  the limit locked, or the tank pressure above 30 psi or not fresh. Refused (409,
+  (review M1, `gse/kg50_guard.rs`): Nitrous open or opening, a fill session kept or
+  any fill since the last checkout, the limit locked, or the tank pressure above 30 psi or not fresh. Refused (409,
   "The 50 kg cell's calibration cannot change while the tank may hold nitrous ...
   Zero and calibrate the 50 kg cell with the tank empty and vented."): a zero or
   span capture of `KG50`, a calibration save, thermal zero or long zero apply that
