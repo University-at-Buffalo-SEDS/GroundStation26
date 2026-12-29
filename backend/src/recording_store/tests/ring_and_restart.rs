@@ -72,7 +72,7 @@ async fn actor_records_from_start_rotates_never_pauses_and_captures_a_launch() {
         .send(telemetry(now - 2_000, "IN_FLIGHT"))
         .await
         .unwrap();
-    // Rotation closes the segment cleanly and opens the next one.
+    // Rotation opens the next segment and closes the old one cleanly.
     state
         .db_queue_tx
         .send(DbQueueItem::Control(RecordingCommand::RotateSegment))
@@ -83,10 +83,17 @@ async fn actor_records_from_start_rotates_never_pauses_and_captures_a_launch() {
         "rotation",
     )
     .await;
-    assert!(
-        crate::telemetry_db::sqlite_sidecars_present(&first).is_empty(),
-        "closed segment finalized"
-    );
+    // The next segment is published first (`RollingRing::rotate` →
+    // `open_segment`, so recording never pauses) and the old one is finalized
+    // after it (`close_and_finalize_sqlite`: checkpoint, journal mode DELETE,
+    // each with an fsync). The new path is therefore no sign that the old
+    // segment's journals are gone yet: wait for the finalization rather than
+    // racing it (it lost every time on a Mac, whose fsync is slower).
+    wait_for(
+        || crate::telemetry_db::sqlite_sidecars_present(&first).is_empty(),
+        "closed segment finalized",
+    )
+    .await;
     state
         .db_queue_tx
         .send(telemetry(now - 1_000, "LANDING"))
