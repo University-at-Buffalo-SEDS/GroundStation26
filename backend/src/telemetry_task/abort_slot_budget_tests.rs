@@ -39,6 +39,18 @@ use std::sync::Arc;
 const RECORDED_WORST_ABORT_BYTES: u64 = 234;
 const RECORDED_WORST_PAIR_BYTES: u64 = 352;
 
+/// The design case: the real vehicle on the pad with the umbilical up. An
+/// ABORT freezes FC, VB, AB and DAQ (SEDSnet keeps the best endpoint-overlap
+/// cohort across every side; see the doc), its FLIGHT_STATE=15 one owner per
+/// announcing segment router: RF, GB and an RRLS heard on the radio side.
+/// SDK frame bytes (measured varints, widest varints), recorded 2026-12-29.
+const PAD_ABORT_RECIPIENTS: usize = 4;
+const PAD_STATE_OWNERS: usize = 3;
+const RECORDED_PAD_ABORT_FRAME: (u64, u64) = (184, 193);
+const RECORDED_PAD_STATE_FRAME: (u64, u64) = (67, 69);
+/// The radio side's largest unchunked frame (`RADIO_SIDE_MAX_FRAME_BYTES`).
+const RADIO_FRAME_LIMIT: u64 = crate::RADIO_SIDE_MAX_FRAME_BYTES as u64;
+
 /// End-to-end recipients an ABORT or FLIGHT_STATE can freeze in its wire
 /// contract at most: every other node of the SEDS network. The harness bay
 /// has one peer (the FC); the worst case counts all of them.
@@ -167,6 +179,18 @@ impl Shape {
     /// shorter), and a reliable header (when the side carries one) with
     /// sequence and ACK at u32::MAX.
     fn worst(&self) -> usize {
+        self.worst_with(MAX_RECIPIENTS)
+    }
+    /// The measured frame with `recipients` frozen in its contract (when it
+    /// carries one); its varints as measured.
+    fn with_recipients(&self, recipients: usize) -> usize {
+        self.len
+            + self.contract.map_or(0, |(_, targets)| {
+                recipients.saturating_sub(targets) * 8 + usize::from(targets == 0)
+            })
+    }
+    /// `worst` with `recipients` frozen in the contract.
+    fn worst_with(&self, recipients: usize) -> usize {
         self.len
             + (10 - self.timestamp)
             + usize::from(self.origin == Some(false)) * 2
@@ -176,9 +200,9 @@ impl Shape {
                 usize::from(seq > 0) * (5 - seq) + usize::from(ack > 0) * (5 - ack)
             })
             + self.contract.map_or(0, |(_, targets)| {
-                // Every other SEDS node a recipient (the count stays one
-                // varint byte); none frozen: the count byte too.
-                MAX_RECIPIENTS.saturating_sub(targets) * 8 + usize::from(targets == 0)
+                // `recipients` frozen (the count stays one varint byte);
+                // none frozen before: the count byte too.
+                recipients.saturating_sub(targets) * 8 + usize::from(targets == 0)
             })
     }
 }
@@ -425,6 +449,43 @@ fn abort_worst_case_fits_the_slot_budgets() {
     );
     assert!(RRLS_OPEN_MS * 1000 + write_span_us(abort) <= RRLS_DEADLINE_MS * 1000);
     assert!(ABORT_LATEST_OPEN_MS * 1000 + write_span_us(pair) <= STATION_DEADLINE_MS * 1000);
+}
+
+/// The pad case (k = 4 ABORT recipients, 3 FLIGHT_STATE owners): the largest
+/// ABORT and FLIGHT_STATE frames, measured varints and widest varints. The
+/// widest ABORT passes the radio side's 192 B frame limit (it would be sent
+/// chunked); the record keeps that visible.
+#[test]
+fn abort_pad_case_is_recorded() {
+    let largest = |set: &[Measured], f: &dyn Fn(&Shape) -> usize| {
+        set.iter().map(|m| f(&m.shape)).max().unwrap() as u64
+    };
+    let aborts = all_aborts();
+    let states = flight_states();
+    let abort = (
+        largest(&aborts, &|s| s.with_recipients(PAD_ABORT_RECIPIENTS)),
+        largest(&aborts, &|s| s.worst_with(PAD_ABORT_RECIPIENTS)),
+    );
+    let state = (
+        largest(&states, &|s| s.with_recipients(PAD_STATE_OWNERS)),
+        largest(&states, &|s| s.worst_with(PAD_STATE_OWNERS)),
+    );
+    let pair = |a: u64, f: u64| a + f + 2 * (RR_SELF_CHECKED + UART_HEADER) as u64;
+    let (pair_measured, pair_widest) = (pair(abort.0, state.0), pair(abort.1, state.1));
+    eprintln!(
+        "pad: ABORT frame {abort:?} B, FLIGHT_STATE frame {state:?} B, v1 pair (self-checked) {pair_measured} / {pair_widest} B: from {ABORT_LATEST_OPEN_MS} ms ends at {} / {} us (deadline {STATION_DEADLINE_MS} ms)",
+        ABORT_LATEST_OPEN_MS * 1000 + write_span_us(pair_measured),
+        ABORT_LATEST_OPEN_MS * 1000 + write_span_us(pair_widest),
+    );
+    assert!(
+        abort.0 <= RADIO_FRAME_LIMIT,
+        "the pad ABORT fits one radio frame"
+    );
+    assert_eq!(
+        (abort, state),
+        (RECORDED_PAD_ABORT_FRAME, RECORDED_PAD_STATE_FRAME),
+        "the pad case changed: update the record here and in docs/backend/radio-slot-grid.md"
+    );
 }
 
 #[test]

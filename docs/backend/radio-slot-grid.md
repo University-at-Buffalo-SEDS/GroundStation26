@@ -123,7 +123,51 @@ inside the RRLS's 88 B; every contract-carrying ABORT is over it, and every
 real pair is over 120 B. Under the current plan an over-budget Abort written
 at the latest check runs past its deadline into the next node's air.
 
-`abort_worst_case_is_recorded` asserts these worst-case values, so any change
+#### Design case: the real vehicle topology
+
+The all-8-recipients figures above are a theoretical bound. Which recipients
+an ABORT actually freezes is decided by SEDSnet 11.0.0 when the frame is
+first queued (`router/tx_retry.rs` → `expected_end_to_end_destinations_locked`
+in `router/e2e_destinations.rs`): across every live side (the AV-bay radio
+side and the umbilical side alike, not only the radio side), the boards whose
+own endpoints best overlap the ABORT's endpoints, leaving out the endpoints
+the station handles itself (GROUND_STATION, ABORT, FLIGHT_STATE). Of
+`ABORT_ENDPOINTS` that leaves FLIGHT_CONTROLLER, VALVE_BOARD, ACTUATOR_BOARD
+and SD_CARD, so the FC, VB, AB and DAQ tie and are all frozen (RF, PB and GB
+host none of them). One contract rides on every side, so on the pad the radio
+frame carries the umbilical boards' 8 B hashes too. The Aborted FLIGHT_STATE
+is a managed variable: it freezes one owner per segment router announcing
+it (RF on the radio side, GB on the umbilical side, and an RRLS heard on the
+radio side).
+
+| Case | ABORT recipients | ABORT frame (B) | FLIGHT_STATE owners | FLIGHT_STATE frame (B) |
+| --- | --- | --- | --- | --- |
+| In flight (umbilical routes expired) | 1 (FC) | 161 (169 widest varints) | 1–2 | 51–59 (53–61) |
+| Pad, umbilical up (design case) | 4 (FC, VB, AB, DAQ) | 184 (193 widest varints) | 2–3 | 59–67 (up to 69) |
+
+The pad pair is 253–272 B on link version 1 (self-checked envelope + UART
+header each; 255–274 B as link version 2 counts it, 1 B RR marker + 5 B
+header each). The widest pad ABORT (193 B) is over the radio side's 192 B
+frame limit (`RADIO_SIDE_MAX_FRAME_BYTES`), where SEDSnet would send it in
+chunks; with measured varints it fits with 8 B to spare.
+`abort_pad_case_is_recorded` records these figures (the measured frames with
+the contract widened to 4 ABORT recipients and 3 FLIGHT_STATE owners).
+
+What an over-budget Abort does today (link version 1): admission checks the
+budget, not the length, so the write is sent whole and never held; written at
+the latest check it ends past the deadline:
+
+| Case | Pair (B) | Ends, written at 126 ms | Past the 173 ms deadline | RRLS repeat (B) | Ends, written at 164 ms (deadline 205) |
+| --- | --- | --- | --- | --- | --- |
+| In flight | 222–230 | 194.5–196.2 ms | 21–23 ms | 166 | 220.7 ms |
+| Pad, umbilical up | 253–261 | 210.6–212.3 ms | 38–39 ms | 189 | 225.5 ms |
+| Pad, widest varints | 272 | 214.6 ms | 42 ms | 198 | 227.4 ms |
+
+A pair checked earlier ends on time if its check is no later than about
+103 ms (in flight) or 87 ms (pad). The run-time check below logs each late
+one.
+
+`abort_worst_case_is_recorded` asserts the all-8 worst-case values, so any change
 to the frame (either way) fails it until the record (the test's constants and
 this section) is updated. `abort_worst_case_fits_the_slot_budgets` is the
 assertion the turn-plan redesign turns on: worst-case ABORT ≤
