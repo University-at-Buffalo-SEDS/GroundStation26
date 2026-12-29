@@ -76,8 +76,12 @@ if os.environ.get('FIXTURE_FALLBACK'):
                 before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in build._frontend_source_files(a)}
                 dx = target / 'dx/renamed_app'; dx.mkdir(parents=True); (dx / 'stale').touch()
                 unrelated = target / 'dx/unrelated'; unrelated.mkdir(); (unrelated / 'keep').touch()
+                # dx 0.7.12 keeps a shared target's output per workspace: dx/<folder>-<8 hex>/<package>.
+                scoped = target / 'dx/bbbb-0123abcd/renamed_app'; scoped.mkdir(parents=True); (scoped / 'stale').touch()
+                scoped_other = target / 'dx/bbbb-0123abcd/unrelated'; scoped_other.mkdir(); (scoped_other / 'keep').touch()
                 self.assertTrue(self.invoke(root, a).endswith('|BUILD=a|a'))
                 self.assertFalse(dx.exists()); self.assertTrue((unrelated / 'keep').exists())
+                self.assertFalse(scoped.exists()); self.assertTrue((scoped_other / 'keep').exists())
                 self.assertTrue(stable_before)
                 self.assertEqual(stable_before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in stable_before})
                 self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before})

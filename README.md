@@ -35,7 +35,8 @@ see the
 ## Dependencies
 
 - Rust: install from https://rustup.rs/
-- `dioxus-cli`: install with `cargo install dioxus-cli`
+- `dioxus-cli` 0.7.12 (the frontend's pinned CLI; the dioxus crates stay 0.7.10): install with
+  `cargo install dioxus-cli --version 0.7.12`
 - SEDSnet 11.0.0, pinned from crates.io. The untracked workspace lockfile is local build state; this release uses the
   same networking version as the firmware.
 
@@ -86,7 +87,9 @@ and build the same binary.
 `--frontend-dev` selects the frontend's `dev` branch; the default selects `main`.
 The branch cache is fast-forwarded, then both builds use a detached copy of that
 exact commit. Concurrent builds cannot switch each other's source. Revisions
-share one compiler cache, and WebUI generation is serialized.
+share one compiler cache, and WebUI generation is serialized. With dx 0.7.12 each revision's
+dx output sits in its own `target/dx/<revision>-<8 hex>/` folder of that shared cache;
+a source change clears the frontend package's output in all of them.
 
 `--backend-only` reuses existing WebUI assets. Adding `--frontend-dev` explicitly
 requests a fresh development WebUI, including with `run_rrls.py`.
@@ -104,6 +107,9 @@ station; HOST needs SSH, rsync and Docker):
 ```bash
 python3 build.py --remote HOST --frontend-dev
 ```
+
+The builder image on HOST installs the pinned Dioxus CLI (`DX_VERSION` in
+`scripts/remote_build.py`, 0.7.12), not the local `dx` version.
 
 HOST keeps one copy of each checkout under `~/.cache/gs-remote-build/ws`. Before
 a build, that copy is made equal to the checkout: new and changed files are sent,

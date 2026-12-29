@@ -1,3 +1,4 @@
+import io
 import os
 import shutil
 import subprocess
@@ -5,6 +6,8 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -189,6 +192,19 @@ class SimBundleTests(unittest.TestCase):
             self.assertIn(need, remote_build.DOCKERFILE)
         # Ubuntu's gcc-multilib conflicts with the aarch64/armhf cross compilers, so apt cannot install both.
         self.assertNotIn("gcc-multilib", remote_build.DOCKERFILE)
+
+    def test_builder_image_installs_the_pinned_dioxus_cli(self) -> None:
+        # dx is pinned (0.7.12, CLI only; the dioxus crates stay 0.7.10), not copied from the local dx.
+        self.assertEqual(remote_build.DX_VERSION, "0.7.12")
+        remote = unittest.mock.Mock()
+        remote.ssh.return_value = "no"
+        with patch.object(remote_build, "_version", side_effect=lambda command, pattern, default: "9.9.9"), \
+                patch.object(remote_build, "_dx_esbuild_version", return_value="0.27.3"), \
+                patch.object(remote_build.events, "note"), redirect_stdout(io.StringIO()):
+            remote_build._image(remote)
+        command = remote.run.call_args.args[0]
+        self.assertIn("--build-arg DX_VERSION=0.7.12", command)
+        self.assertNotIn("DX_VERSION=9.9.9", command)
 
 
 class ConnectTimeoutTests(unittest.TestCase):

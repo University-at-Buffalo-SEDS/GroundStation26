@@ -676,8 +676,7 @@ def _run_frontend_script_with_source_lease(
                 if previous:
                     names.add(previous["application"]["name"])
                 for name in names:
-                    cache = target / "dx" / name
-                    if cache.exists():
+                    for cache in _dx_package_caches(target, name):
                         shutil.rmtree(cache)
             with _frontend_public_attempt(checkout, reuse, lifecycle, publication_destination):
                 _execute_frontend_script_with_wasm_opt_fallback(script, checkout, args, environment, lifecycle, allow_fallback=not reuse)
@@ -1008,6 +1007,18 @@ def _immutable_frontend_checkout(checkout: Path, branch: str) -> Path:
         _browser_asset_digest(source)
         print(f"Frontend revision: {revision}")
         return source
+
+
+def _dx_package_caches(target: Path, name: str) -> list[Path]:
+    """dx's output folders for package `name` in a target dir: `dx/<name>`, and
+    since dx 0.7.12 `dx/<workspace folder>-<8 hex>/<name>`, which dx uses when
+    the target dir is outside the workspace (shared revision targets)."""
+    dx = target / "dx"
+    caches = [dx / name] if (dx / name).is_dir() else []
+    if dx.is_dir():
+        caches += sorted(scope / name for scope in dx.iterdir()
+                         if re.fullmatch(r".+-[0-9a-f]{8}", scope.name) and (scope / name).is_dir())
+    return caches
 
 
 def _frontend_shared_target(checkout: Path) -> Optional[Path]:

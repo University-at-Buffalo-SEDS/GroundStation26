@@ -54,6 +54,11 @@ REMOTE_ROOT = ".cache/gs-remote-build"
 REMOTE_ROOT_ABS = "$HOME/" + REMOTE_ROOT
 TARGET = "aarch64-unknown-linux-gnu"
 IMAGE = "gs-station-builder"
+# The Dioxus CLI the builder image installs, pinned like the app's CI
+# (DIOXUS_CLI_VERSION in the frontend's scripts/ci/frontend.py). CLI-only
+# patch releases leave the dioxus library crates (video_transcoder, the
+# frontend) at 0.7.10. Not taken from the local dx, so every host builds alike.
+DX_VERSION = "0.7.12"
 
 DOCKERFILE = r"""
 FROM ubuntu:24.04
@@ -655,7 +660,7 @@ def _image(remote: Remote) -> str:
     rust = _version(["rustc", "--version"], r"rustc (\S+)", "stable")
     args = {
         "RUST_VERSION": rust,
-        "DX_VERSION": _version(["dx", "--version"], r"dioxus (\S+)", "0.7.10"),
+        "DX_VERSION": DX_VERSION,
         "WASM_BINDGEN_VERSION": _version(["wasm-bindgen", "--version"], r"wasm-bindgen (\S+)", "0.2.130"),
         "BINARYEN_VERSION": _version(["wasm-opt", "--version"], r"version[ _](\d+)", "126"),
         # dx bundles with esbuild; in a container the frontend build forbids
