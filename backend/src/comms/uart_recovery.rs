@@ -268,6 +268,29 @@ impl UartComms {
                 + transmission
                     .follower_frame()
                     .map_or(0, |follower| follower.bytes.len() + link_header);
+            // Link version 2: a mesh write no window of this link can carry
+            // is dropped once, with one log line (row A4), instead of being
+            // held at the head of the queue for ever. A write carrying an
+            // ABORT is never dropped (its size is bounded under the window).
+            let impossible = write_state.radio_capacity.as_ref().and_then(|cap| {
+                cap.slot_write_impossible(slot_bytes, false, capacity_wall, capacity_clock)
+            });
+            if let Some((owner, largest)) = impossible.filter(|_| {
+                !mesh_write_carries_abort(
+                    &transmission.frame().bytes,
+                    transmission.follower_frame().map(|f| &f.bytes[..]),
+                )
+            }) {
+                if let Some(cap) = write_state.radio_capacity.as_mut() {
+                    cap.set_turn_bypass(false);
+                }
+                slot_grid::note_size_refusal(owner, slot_bytes as u64, largest);
+                shared
+                    .lock()
+                    .unwrap()
+                    .drop_bounded_transmission(transmission);
+                continue;
+            }
             let refused = stale_gap
                 || write_state.radio_capacity.as_ref().is_some_and(|cap| {
                     !cap.turn_bypassed()

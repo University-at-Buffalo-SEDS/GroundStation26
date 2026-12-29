@@ -122,8 +122,8 @@ fn a_v2_station_write_goes_bare_behind_the_crc8_header() {
 }
 
 /// Row A4: on the locked v2 grid a write that no window of the station can
-/// carry is refused (an error, not a wait) and counted, never written past
-/// its deadline; nothing reaches the wire.
+/// carry is refused (SizeRefused, not a wait) and counted once, never
+/// written past its deadline; nothing reaches the wire.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_v2_write_larger_than_any_window_is_refused_and_counted() {
@@ -154,14 +154,8 @@ fn a_v2_write_larger_than_any_window_is_refused_and_counted() {
         uart.send_data_with_priority(&big, 16)
     });
     let error = result.expect_err("refused");
-    assert_eq!(
-        error
-            .downcast_ref::<std::io::Error>()
-            .map(std::io::Error::kind),
-        Some(std::io::ErrorKind::InvalidInput),
-        "{error}"
-    );
-    assert!(slot_grid::mesh_status().size_refusals > before);
+    assert!(slot_grid::is_size_refusal(error.as_ref()), "{error}");
+    assert_eq!(slot_grid::mesh_status().size_refusals, before + 1);
     let mut buf = [0u8; 64];
     assert!(
         !matches!(peer.read(&mut buf), Ok(n) if n > 0),
@@ -209,5 +203,195 @@ fn the_radio_link_uses_v2_framing_with_or_without_the_rrls_mesh() {
     assert_eq!(
         link_framing_for(&raw, "/dev/ttyRFD", radio, false),
         LinkFraming::V1
+    );
+}
+
+/// An ABORT of `counted` bytes as the writer counts it on v2 (its SEDSnet
+/// frame, the 1 B RR marker and the 5 B header); `ts` keeps packet IDs apart.
+fn abort_of_counted_size(counted: usize, ts: u64) -> Vec<u8> {
+    crate::telemetry_schema::initialize().unwrap();
+    let pack = |reason: &[u8]| {
+        serialize::pack_packet(
+            &Packet::new(
+                crate::telemetry_schema::data_type("ABORT"),
+                &[crate::telemetry_schema::endpoint("ABORT")],
+                "GS",
+                ts,
+                std::sync::Arc::from(reason),
+            )
+            .unwrap(),
+        )
+        .to_vec()
+    };
+    let mut reason = b"SEDS_MANUAL_ABORT_V1:".to_vec();
+    loop {
+        let frame = pack(&reason);
+        let size =
+            frame.len() + crate::rrls::RR_SELF_CHECKED_OVERHEAD + link_frame_v2::HEADER_BYTES;
+        if size == counted {
+            return frame;
+        }
+        assert!(size < counted, "no reason length gives {counted} B");
+        reason.push(b'x');
+    }
+}
+
+/// Reviewer M3 (rows A2, A4): on the real writer and the locked v2 grid, a
+/// real Abort-critical write of 183 B goes while its own bytes end by 200 ms
+/// (up to 139 ms into the turn), waits (WouldBlock) at 140 ms and goes at the
+/// next window's opening; it is never refused for size.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_real_abort_write_is_admitted_by_its_actual_size_on_the_v2_grid() {
+    if !in_child("a_real_abort_write_is_admitted_by_its_actual_size_on_the_v2_grid") {
+        return;
+    }
+    let _v2 = V2::on();
+    let (mut peer, port) = serialport::TTYPort::pair().unwrap();
+    peer.set_timeout(Duration::from_millis(20)).unwrap();
+    let (mut uart, _mesh, _) = recovery_uart_fixture(port);
+    uart.raw_uart_frame_wait.framing = LinkFraming::V2;
+    {
+        let mut capacity = rfd_capacity::Capacity::new(64000, 100, 16)
+            .with_turn_period(slot_grid::PLAN_V2.grid.period_ms);
+        capacity.enable_turn_gate();
+        uart.write_lock.lock().unwrap().radio_capacity = Some(capacity);
+    }
+    uart.enable_radio_capacity_control();
+    let mut read_all = || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 512];
+        while let Ok(n) = peer.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        out
+    };
+    // Sends at `phase` ms of the locked grid (re-locked on each call: the
+    // wall clock moves; it can only move later).
+    let mut send_at = |phase: u64, frame: &[u8]| {
+        let local = slot_grid::local_ms(Instant::now(), crate::simulation_clock_ms());
+        slot_grid::lock_grid_for_test(Some((local, phase)));
+        let result = uart.send_data_with_priority(frame, u8::MAX);
+        if let Err(error) = &result {
+            assert!(
+                !slot_grid::is_size_refusal(error.as_ref()),
+                "an Abort-critical write was refused for size: {error}"
+            );
+            assert_ne!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind),
+                Some(std::io::ErrorKind::InvalidInput),
+                "an Abort-critical write was refused: {error}"
+            );
+        }
+        result
+    };
+    let would_block = |result: &Result<(), Box<dyn Error + Send + Sync>>| {
+        result.as_ref().err().and_then(|error| {
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind)
+        }) == Some(std::io::ErrorKind::WouldBlock)
+    };
+    // 139 ms into the turn: its 183 B still end on air by 200 ms. (A retry
+    // only when the wall clock crossed into 140 between lock and check.)
+    let first = abort_of_counted_size(183, 1);
+    let mut result = send_at(139, &first);
+    for _ in 0..20 {
+        if !would_block(&result) {
+            break;
+        }
+        result = send_at(139, &first);
+    }
+    assert!(result.is_ok(), "admitted at 139 ms: {result:?}");
+    let wire = read_all();
+    assert_eq!(wire.len(), first.len() + link_frame_v2::HEADER_BYTES);
+    assert_eq!(wire[0], link_frame_v2::SYNC_SEDSNET);
+    assert_eq!(&wire[link_frame_v2::HEADER_BYTES..], &first[..]);
+    // Let the modem model drain the first write.
+    std::thread::sleep(Duration::from_millis(300));
+    // 140 ms: it would end past 200 ms. It waits, never refused.
+    let second = abort_of_counted_size(183, 2);
+    let result = send_at(140, &second);
+    assert!(would_block(&result), "held at 140 ms: {result:?}");
+    for phase in [160, 200, 249] {
+        assert!(would_block(&send_at(phase, &second)), "held at {phase} ms");
+    }
+    assert!(read_all().is_empty(), "nothing written after 139 ms");
+    // The next window's opening: it goes.
+    let result = send_at(slot_grid::PLAN_V2.plan.station_open_ms, &second);
+    assert!(result.is_ok(), "next window: {result:?}");
+    let wire = read_all();
+    assert_eq!(&wire[link_frame_v2::HEADER_BYTES..], &second[..]);
+}
+
+/// Reviewer M2 / LOW (row A4): a mesh write no window of the link can carry
+/// (here a standby RRLS's 256 B command proxy against its 200 B slot) is
+/// dropped once with one log line and one count, not held at the head of the
+/// queue and refused every turn; nothing reaches the wire.
+#[test]
+#[cfg(target_os = "linux")]
+fn an_oversize_mesh_write_is_dropped_once_on_the_v2_grid() {
+    if !in_child("an_oversize_mesh_write_is_dropped_once_on_the_v2_grid") {
+        return;
+    }
+    let _v2 = V2::on();
+    let (mut peer, port) = serialport::TTYPort::pair().unwrap();
+    peer.set_timeout(Duration::from_millis(5)).unwrap();
+    let mesh = Arc::new(Mutex::new(crate::rrls::Mesh::new(
+        crate::rrls::Role::Rrls,
+        1,
+    )));
+    let mut uart = UartComms::test_mesh_pty(port, mesh.clone());
+    uart.raw_uart_frame_wait.framing = LinkFraming::V2;
+    {
+        let mut capacity = rfd_capacity::Capacity::new(64000, 100, 16)
+            .with_turn_period(slot_grid::PLAN_V2.grid.period_ms);
+        capacity.enable_turn_gate();
+        uart.write_lock.lock().unwrap().radio_capacity = Some(capacity);
+    }
+    uart.enable_radio_capacity_control();
+    crate::rrls::set_takeover_for_test(false);
+    let mut payload = vec![0; crate::command_proxy::MAX_WIRE];
+    payload[..4].copy_from_slice(b"CP\x01\x00");
+    {
+        let mut mesh = mesh.lock().unwrap();
+        let now = mesh.now();
+        assert!(mesh.queue_command_proxy(&payload, now));
+    }
+    let before = slot_grid::mesh_status().size_refusals;
+    let dropped_before = mesh.lock().unwrap().dropped_frames_for_test();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 512];
+    for step in 0..60u64 {
+        // In and around the RRLS's slot of successive turns.
+        let local = slot_grid::local_ms(Instant::now(), crate::simulation_clock_ms());
+        slot_grid::lock_grid_for_test(Some((local, 250 * step + 185 + step % 20)));
+        let _ = uart.flush_recovery_output(0);
+        while let Ok(n) = peer.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        slot_grid::mesh_status().size_refusals,
+        before + 1,
+        "counted once"
+    );
+    assert_eq!(
+        mesh.lock().unwrap().dropped_frames_for_test(),
+        dropped_before + 1,
+        "dropped once"
+    );
+    assert!(
+        !out.windows(4).any(|w| w == b"CP\x01\x00"),
+        "the oversize write never reached the wire"
     );
 }

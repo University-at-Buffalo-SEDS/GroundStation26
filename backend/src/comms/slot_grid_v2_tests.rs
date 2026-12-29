@@ -85,6 +85,76 @@ fn the_v2_plan_is_the_approved_one() {
     assert_eq!(turn_plan().mesh_control_turn_hold_ms, 250);
 }
 
+/// Reviewer M2: an Abort-critical write can never be larger than its window,
+/// so it is never refused for size. The bound behind the compile-time check:
+/// the largest ABORT (RADIO_SIDE_MAX_FRAME_BYTES) and the real FLIGHT_STATE=15.
+#[test]
+fn no_abort_critical_write_exceeds_its_v2_window() {
+    let _v2 = V2::on();
+    assert_eq!(V2_ABORT_WRITE_MAX_BYTES, 192 + 1 + 5);
+    assert!(V2_ABORT_WRITE_MAX_BYTES <= turn_plan().largest_write(SlotOwner::Rrls, true, false));
+    crate::telemetry_schema::initialize().unwrap();
+    let state = sedsnet::wire_format::pack_packet(
+        &sedsnet::packet::Packet::new(
+            crate::telemetry_schema::data_type("FLIGHT_STATE"),
+            &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+            "GS",
+            u64::MAX,
+            std::sync::Arc::from([15u8]),
+        )
+        .unwrap(),
+    );
+    assert!(
+        state.len() as u64 <= ABORT_STATE_FRAME_MAX_BYTES,
+        "FLIGHT_STATE=15 is {} B",
+        state.len()
+    );
+    let wall = Instant::now();
+    lock_grid_for_test(Some((60_000, 0)));
+    let cap = slotted_v2(SlotOwner::Station);
+    let pair = V2_ABORT_WRITE_MAX_BYTES + state.len() as u64 + 1 + 5;
+    assert_eq!(
+        cap.slot_write_impossible(pair as usize, true, wall, Some(60_000 + 106)),
+        None
+    );
+    let mut rrls = slotted_v2(SlotOwner::Rrls);
+    rrls.set_turn_sense(true, wall, Some(60_000 + 191));
+    assert!(
+        rrls.slot_write_impossible(
+            V2_ABORT_WRITE_MAX_BYTES as usize + 3,
+            false,
+            wall,
+            Some(60_000 + 191)
+        )
+        .is_some(),
+        "the RRLS's slot rules apply here"
+    );
+    assert_eq!(
+        rrls.slot_write_impossible(
+            V2_ABORT_WRITE_MAX_BYTES as usize,
+            true,
+            wall,
+            Some(60_000 + 191)
+        ),
+        None
+    );
+    lock_grid_for_test(None);
+}
+
+/// Reviewer LOW: on v2 RF's beacon is a link-own frame (B6, a command frame
+/// in version 1's terms); a SEDSnet frame (B5, data) is never taken for one.
+#[test]
+fn a_v2_beacon_is_taken_from_link_frames_only() {
+    let _v2 = V2::on();
+    let bytes = beacon_v2_bytes(3, BEACON_FLAG_LOCKED, 1);
+    assert!(heard_beacon(&bytes, true).is_some());
+    assert_eq!(heard_beacon(&bytes, false), None);
+    set_link_version_for_test(LinkVersion::V1);
+    let v1 = [0x52, 0x42, 1, 7, 3, 15];
+    assert!(heard_beacon(&v1, true).is_some());
+    assert!(heard_beacon(&v1, false).is_some(), "version 1 unchanged");
+}
+
 #[test]
 fn the_v2_guards_hold() {
     // As window_guards_hold, for version 2's numbers.
@@ -342,18 +412,4 @@ fn the_link_stats_report_the_v2_plan() {
     // The declared link estimate follows the 250 ms plan.
     let (shared_rate, _) = window_link_estimate(false);
     assert_eq!(shared_rate, 297 * 1000 / 250);
-}
-
-/// Reviewer LOW: on v2 RF's beacon is a link-own frame (B6, a command frame
-/// in version 1's terms); a SEDSnet frame (B5, data) is never taken for one.
-#[test]
-fn a_v2_beacon_is_taken_from_link_frames_only() {
-    let _v2 = V2::on();
-    let bytes = beacon_v2_bytes(3, BEACON_FLAG_LOCKED, 1);
-    assert!(heard_beacon(&bytes, true).is_some());
-    assert_eq!(heard_beacon(&bytes, false), None);
-    set_link_version_for_test(LinkVersion::V1);
-    let v1 = [0x52, 0x42, 1, 7, 3, 15];
-    assert!(heard_beacon(&v1, true).is_some());
-    assert!(heard_beacon(&v1, false).is_some(), "version 1 unchanged");
 }

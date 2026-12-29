@@ -153,16 +153,28 @@ budget (`slot_grid::PLAN_V2`; same radio timing and error budgets as above):
   deadline (A4). The other ground node's air stays clear.
 - **No oversize exception.** A write that no window of the link can carry
   even when started at its opening into an idle modem (station: 297 B, or
-  531 B with no RRLS heard; an Abort-critical write: 297 B, it must end by
-  the shared deadline; RRLS: 200 B) is refused with an error instead of
-  running past its deadline, logged at error level and counted in
-  `mesh.size_refusals` (`TurnGate::slot_write_impossible`,
-  `slot_grid::note_size_refusal`). Today's writes are far smaller (compact
-  bundles 160 B, command batches 192 B, radio frames 192 B, the pair 247 B),
-  so the plan's budgets say this never happens.
-- An Abort pair larger than its 248 B budget but within the 297 B window is
-  still sent (a manual ABORT always goes through); it just loses the
-  reservation's guarantee and waits for a check at which it fits.
+  531 B with no RRLS heard; RRLS: 200 B) is dropped instead of running past
+  its deadline: the writer answers `slot_grid::SizeRefused`, logs it once at
+  error level and counts it once in `mesh.size_refusals`
+  (`TurnGate::slot_write_impossible`, `slot_grid::note_size_refusal`); the
+  radio worker releases its owners and moves on to the next frame, it is
+  never retried. A mesh write of that size (an RRLS's 256 B command proxy
+  against its 200 B slot) leaves the mesh queue the same way, counted as
+  dropped. Today's station writes are far smaller (compact bundles 160 B,
+  command batches 192 B, radio frames 192 B), so the plan's budgets say
+  this never happens.
+- **An Abort-critical write is never refused for size.** Its size is
+  bounded below both windows at compile time
+  (`slot_grid::V2_ABORT_WRITE_MAX_BYTES`, 198 B: the radio side's largest
+  192 B frame, the counted RR marker and the header, within the RRLS's
+  200 B; with the FLIGHT_STATE=15 frame, at most 64 B, within the station's
+  297 B up to the shared deadline), and the writer never applies the
+  refusal to it. An Abort pair larger than its 248 B budget but within the
+  window is still sent (a manual ABORT always goes through); it just loses
+  the reservation's guarantee and waits for a check at which it fits.
+- The ABORT gap copies the writer sends unasked are still checked against
+  the 248 B budget rather than their actual size: conservative (they start
+  no later than an actual-size check would let them), so left as is.
 
 ### Framing v2
 

@@ -808,7 +808,7 @@ Full description: [radio-link-stats.md](backend/radio-link-stats.md) and
 - `GET /api/radio/link_stats` `mesh` adds `link_version` (`"v1"` by default,
   `"v2"` with the link version 2 RFD profile), `abort_pair_budget_bytes`
   (120 on v1, 248 on v2), `rrls_slot_bytes` (88, 200) and `size_refusals`
-  (writes refused because no window of the radio link can carry them; v2
-  only). `turn_period_ms` and the window fields follow the version (v2: 250,
+  (writes dropped because no window of the radio link can carry them, each
+  counted once; v2 only). `turn_period_ms` and the window fields follow the version (v2: 250,
   station 106 to 200, alone 259, RRLS 191 to 255). Contract fixture:
   `backend/tests/contract-fixtures/radio/link-stats.json`.

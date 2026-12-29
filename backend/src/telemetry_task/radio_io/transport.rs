@@ -36,6 +36,21 @@ pub(super) fn discard_retired_write(
     }
     true
 }
+/// A write the radio dropped unsent (larger than any window of the link):
+/// its frames are complete, and their owners released.
+pub(super) fn complete_dropped_write(
+    budget: Option<&TxQueueBudget>,
+    activity: Option<&TransportTxActivity>,
+    priority: u8,
+    payload: &[u8],
+) {
+    if let Some(budget) = budget {
+        budget.complete(priority, payload);
+    }
+    if let Some(activity) = activity {
+        activity.complete_frame(payload);
+    }
+}
 pub(super) fn send_owned_write(
     comms: &mut dyn CommsDevice,
     budget: Option<&TxQueueBudget>,

@@ -555,6 +555,16 @@ impl Mesh {
         self.finish_bounded_transmission(transmission, sent)
             .map(|(first, _)| first)
     }
+    #[cfg(test)]
+    pub(crate) fn dropped_frames_for_test(&self) -> u64 {
+        self.dropped
+    }
+    /// Drops the active transmission unsent: its frames leave the queue and
+    /// count as dropped (a write no radio window can carry, link version 2).
+    pub(crate) fn drop_bounded_transmission(&mut self, transmission: Transmission) {
+        self.active_cancelled = true;
+        let _ = self.finish_bounded_transmission(transmission, false);
+    }
     pub(crate) fn finish_bounded_transmission(
         &mut self,
         transmission: Transmission,

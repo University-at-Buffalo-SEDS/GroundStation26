@@ -175,6 +175,27 @@ const _: () = assert!(
         && PLAN_V2.plan.rrls_deadline_ms == 255
         && PLAN_V2.rf_write_window_ms < PLAN_V2.grid.rf_air_end_ms
 );
+/// The largest Abort-critical write of one frame as the writer counts it on
+/// link version 2: an ABORT of the radio side's largest frame
+/// (`RADIO_SIDE_MAX_FRAME_BYTES`), its 1 B RR marker (counted, though v2
+/// drops it) and the 5 B v2 header. An RRLS repeats exactly this.
+pub(crate) const V2_ABORT_WRITE_MAX_BYTES: u64 = crate::RADIO_SIDE_MAX_FRAME_BYTES as u64
+    + crate::rrls::RR_SELF_CHECKED_OVERHEAD as u64
+    + super::link_frame_v2::HEADER_BYTES as u64;
+/// Bound of the station's FLIGHT_STATE=15 SEDSnet frame that rides behind
+/// the ABORT (checked against the real frame in the v2 tests).
+pub(crate) const ABORT_STATE_FRAME_MAX_BYTES: u64 = 64;
+// An Abort-critical write is never refused for size (row A4; a manual ABORT
+// always goes through): the largest ABORT fits the RRLS's slot, and with its
+// FLIGHT_STATE=15 the station's window up to the shared deadline.
+const _: () = assert!(
+    V2_ABORT_WRITE_MAX_BYTES <= PLAN_V2.largest_write(SlotOwner::Rrls, true, false)
+        && V2_ABORT_WRITE_MAX_BYTES
+            + ABORT_STATE_FRAME_MAX_BYTES
+            + crate::rrls::RR_SELF_CHECKED_OVERHEAD as u64
+            + super::link_frame_v2::HEADER_BYTES as u64
+            <= PLAN_V2.largest_write(SlotOwner::Station, true, false)
+);
 /// The link version in use: the active RFD profile's (version 1 without
 /// one, `link_version_of`). A unit test may select another for its own
 /// thread; otherwise tests see the profile like the station does.
@@ -778,16 +799,39 @@ pub(crate) fn abort_written_in(turn: u64) -> bool {
     ABORT_WRITTEN_TURN.load(Ordering::Acquire) == turn + 1
 }
 
+/// The writer's answer to a write no window of the link can carry (link
+/// version 2, row A4). The radio worker drops such a write once and moves
+/// on; it is never retried. Never returned for an Abort-critical write.
+#[derive(Debug)]
+pub(crate) struct SizeRefused {
+    pub bytes: u64,
+    pub largest: u64,
+}
+impl std::fmt::Display for SizeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a {} B write is larger than any radio window of this link carries ({} B)",
+            self.bytes, self.largest
+        )
+    }
+}
+impl std::error::Error for SizeRefused {}
+/// `error` is the writer's size refusal (`SizeRefused`).
+pub(crate) fn is_size_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<SizeRefused>().is_some()
+}
 /// Writes refused for size (link version 2, `note_size_refusal`).
 static SIZE_REFUSALS: AtomicU64 = AtomicU64::new(0);
 /// A write of `bytes` that no window of `owner` can ever carry (`largest`
-/// bytes at most) was refused instead of overrunning the slot (row A4).
-/// Logged loudly: the plan's budgets say this never happens.
-pub(crate) fn note_size_refusal(owner: SlotOwner, safety: bool, bytes: u64, largest: u64) {
+/// bytes at most) was refused and dropped instead of overrunning the slot
+/// (row A4). Called once per write: the write is not retried. Logged
+/// loudly: the plan's budgets say this never happens. Never an
+/// Abort-critical write.
+pub(crate) fn note_size_refusal(owner: SlotOwner, bytes: u64, largest: u64) {
     SIZE_REFUSALS.fetch_add(1, Ordering::AcqRel);
     log::error!(
-        "radio slot grid: refused a {bytes} B {} write of the {owner:?}: its window carries at most {largest} B",
-        if safety { "Abort-critical" } else { "routine" }
+        "radio slot grid: dropped a {bytes} B write of the {owner:?}: its window carries at most {largest} B"
     );
 }
 

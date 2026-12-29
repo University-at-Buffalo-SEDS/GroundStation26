@@ -423,6 +423,24 @@ pub(in crate::telemetry_task) fn spawn_comms_worker_threads(
                             // no LoRa cooldown, AUX or receive window is used.
                             next_tx_allowed_at = TxDeadline::now();
                         }
+                        Err(e) if crate::comms::slot_grid::is_size_refusal(e.as_ref()) => {
+                            // Link version 2: no radio window can ever carry
+                            // this write (the writer logged and counted it
+                            // once, wrote nothing). It is dropped, never
+                            // retried, and the queue moves on (row A4).
+                            backlog.restore_selection(selection_state);
+                            for (p, f) in core::iter::once((priority, &payload[..]))
+                                .chain(extras.iter().map(|(p, f)| (*p, &f[..])))
+                            {
+                                complete_dropped_write(
+                                    comms_handle.tx_budget.as_deref(),
+                                    comms_handle.transport_activity.as_deref(),
+                                    p,
+                                    f,
+                                );
+                            }
+                            continue;
+                        }
                         Err(e) => {
                             // Logical completion is unconfirmed: a partial UART
                             // write may already be on wire. Preserve every owner

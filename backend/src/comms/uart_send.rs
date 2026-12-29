@@ -386,17 +386,23 @@ impl UartComms {
             .into());
         }
         // Link version 2: a write no window of this link can ever carry is
-        // refused and logged, never written past its deadline (row A4; on
-        // the locked grid only an Abort-critical write bypasses the turn).
-        if let Some((owner, largest)) = write_state.radio_capacity.as_ref().and_then(|cap| {
+        // refused and logged once, never written past its deadline (row A4);
+        // the radio worker drops it (SizeRefused) and moves on. An
+        // Abort-critical write is never refused: its size is bounded under
+        // both windows at compile time (slot_grid::V2_ABORT_WRITE_MAX_BYTES).
+        let impossible = write_state.radio_capacity.as_ref().and_then(|cap| {
             cap.slot_write_impossible(write_bytes, bypass, capacity_wall, capacity_clock)
-        }) {
-            slot_grid::note_size_refusal(owner, bypass, write_bytes as u64, largest);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "the write is larger than any radio window of this link carries",
-            )
-            .into());
+        });
+        debug_assert!(
+            !(bypass && impossible.is_some()),
+            "an Abort-critical write of {write_bytes} B exceeds its window"
+        );
+        if let Some((owner, largest)) = impossible.filter(|_| !bypass) {
+            slot_grid::note_size_refusal(owner, write_bytes as u64, largest);
+            return Err(Box::new(slot_grid::SizeRefused {
+                bytes: write_bytes as u64,
+                largest,
+            }));
         }
         // Link version 2: an Abort-critical write on the locked grid goes
         // only while its actual bytes end by the shared deadline (its gap

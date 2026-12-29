@@ -709,3 +709,125 @@ async fn uart_backpressure_retains_budget_and_selects_new_controls_before_bulk()
     assert_eq!(budget.pending.load(Ordering::Acquire), 0);
     assert_eq!(budget.pending_control.load(Ordering::Acquire), 0);
 }
+
+/// Answers one frame (`refuse`) as the v2 writer answers a write no window
+/// carries (SizeRefused) and records everything else.
+struct SizeRefusingDevice {
+    sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    refused: Arc<AtomicUsize>,
+    refuse: Vec<u8>,
+}
+impl CommsDevice for SizeRefusingDevice {
+    fn recv_packet(
+        &mut self,
+        _: &Router,
+        _: &mut dyn FnMut(&Packet),
+    ) -> sedsnet::TelemetryResult<()> {
+        Ok(())
+    }
+    fn send_data(&mut self, bytes: &[u8]) -> Result<(), Box<dyn Error + Send + Sync>> {
+        if bytes == self.refuse {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            return Err(Box::new(crate::comms::slot_grid::SizeRefused {
+                bytes: bytes.len() as u64,
+                largest: 297,
+            }));
+        }
+        self.sent.lock().unwrap().push(bytes.to_vec());
+        Ok(())
+    }
+    fn set_side_id(&mut self, _: RouterSideId) {}
+}
+
+/// Reviewer M2 (row A4): a write the radio refuses for size is dropped once,
+/// its owner released, and the queue moves on. Before, it was held as a
+/// retry and offered again for ever, starving what queued behind it
+/// (station heartbeats past the FC's 3 s timeout) and counting every time.
+#[tokio::test]
+async fn a_size_refused_write_is_dropped_once_and_the_queue_moves_on() {
+    let state = crate::state::tests::test_app_state().await;
+    let router = Arc::new(Router::new(Default::default()));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let budget = Arc::new(TxQueueBudget::new(1 << 20));
+    crate::telemetry_schema::initialize().unwrap();
+    let frame = |marker: u8| {
+        let packet = Packet::new(
+            crate::telemetry_schema::data_type("AV_BAY_UNDERGLOW"),
+            &[crate::telemetry_schema::endpoint("AV_BAY_UNDERGLOW_OWNER")],
+            "GS",
+            u64::from(marker),
+            Arc::from([marker]),
+        )
+        .unwrap();
+        serialize::pack_packet(&packet).to_vec()
+    };
+    let big = frame(0);
+    let device = || {
+        Box::new(SizeRefusingDevice {
+            sent: sent.clone(),
+            refused: refused.clone(),
+            refuse: big.clone(),
+        }) as Box<dyn CommsDevice>
+    };
+    assert!(budget.try_send(&sender, 16, &big).is_ok());
+    let mut expected = Vec::new();
+    for marker in 1..=8u8 {
+        let bytes = frame(marker);
+        assert!(budget.try_send(&sender, 16, &bytes).is_ok());
+        expected.push(bytes);
+    }
+    let workers = spawn_comms_worker_threads(
+        router,
+        state.clone(),
+        CommsWorkerHandle {
+            transport_activity: None,
+            name: "rocket_comms",
+            tx_budget: Some(budget.clone()),
+            comms: Arc::new(Mutex::new(device())),
+            tx_comms: Some(Arc::new(Mutex::new(device()))),
+            side_id: 0,
+            tx_rx: receiver,
+            legacy_single_worker: false,
+            prioritize_rx: false,
+            dedicated_radio_io: false,
+        },
+    )
+    .unwrap();
+    let watch = sent.clone();
+    let delivered = tokio::task::spawn_blocking(move || {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            if watch.lock().unwrap().len() >= 8 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    })
+    .await
+    .unwrap();
+    // A little longer: the refused write must not come back.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    state.request_shutdown();
+    drop(sender);
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert!(
+        delivered,
+        "the frames behind the refused write were not sent"
+    );
+    assert_eq!(*sent.lock().unwrap(), expected);
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        1,
+        "the refused write was offered once"
+    );
+    assert_eq!(
+        budget.pending.load(Ordering::SeqCst),
+        0,
+        "every owner released"
+    );
+}

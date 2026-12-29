@@ -156,8 +156,8 @@ filter `data_type` `GS_RADIO_LINK_HOST` / `GS_RADIO_MODEM_STATS`).
 the link version 2 profile), `turn_period_ms`, the plan
 (`station_open_ms`, `station_deadline_ms`, `station_alone_deadline_ms`,
 `rrls_open_ms`, `rrls_deadline_ms`), its budgets (`abort_pair_budget_bytes`,
-`rrls_slot_bytes`), `size_refusals` (writes refused because no window of the
-link can carry them; version 2 only, always 0 on version 1), `rrls_absent`, `rrls_heard_age_ms`,
+`rrls_slot_bytes`), `size_refusals` (writes dropped because no window of the
+link can carry them, each counted once; version 2 only, always 0 on version 1), `rrls_absent`, `rrls_heard_age_ms`,
 `rf_beacon_delivery` (share of RF's per-turn beacons heard, 0-1),
 `rf_link_etx`, `airtime_cost_100b_us` and `off_grid_frames` (null where not
 yet known).
