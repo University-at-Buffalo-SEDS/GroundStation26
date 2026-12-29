@@ -157,10 +157,51 @@ pub(crate) fn manifest() -> Option<Value> {
     serde_json::from_slice(&std::fs::read(cache_dir().join("manifest.json")).ok()?).ok()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: this thread's answer to "does this machine have a complete
+    /// firmware-sim build this station can run" (None: read the cache).
+    static TEST_BUILD_PRESENT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Test only: pins `unavailable_reason`'s build check on this thread, so
+/// output that names it (the contract fixtures' Simulator catalog) is the same
+/// on every machine, with or without a FirmwareSimulator build in the cache.
+#[cfg(test)]
+pub(crate) mod test_support {
+    pub(crate) struct ThreadBuild(Option<bool>);
+    impl Drop for ThreadBuild {
+        fn drop(&mut self) {
+            super::TEST_BUILD_PRESENT.with(|cell| cell.set(self.0));
+        }
+    }
+    /// Until the guard drops, this thread sees a complete, usable build when
+    /// `present`, and no build at all otherwise.
+    pub(crate) fn thread_build_present(present: bool) -> ThreadBuild {
+        ThreadBuild(super::TEST_BUILD_PRESENT.with(|cell| cell.replace(Some(present))))
+    }
+    /// This thread's pin (None: not pinned), for a handler to carry to the
+    /// blocking thread it hands its work to.
+    pub(crate) fn pinned() -> Option<bool> {
+        super::TEST_BUILD_PRESENT.with(std::cell::Cell::get)
+    }
+    /// Re-establishes a carried pin on this thread (nothing when None).
+    pub(crate) fn adopt(pinned: Option<bool>) -> Option<ThreadBuild> {
+        pinned.map(thread_build_present)
+    }
+}
+
+const NO_BUILD: &str =
+    "No firmware simulation build on this machine. Run: python3 tools/firmware_sim.py build";
+
 /// Why this station cannot offer firmware simulation at all (None: it can).
 pub(crate) fn unavailable_reason(rrls: bool) -> Option<String> {
     if rrls {
         return Some("Firmware simulation runs on the primary station only.".into());
+    }
+    #[cfg(test)]
+    if let Some(present) = TEST_BUILD_PRESENT.with(std::cell::Cell::get) {
+        return (!present).then(|| NO_BUILD.into());
     }
     let manifest = manifest();
     if cfg!(feature = "raspberry_pi")
@@ -175,13 +216,20 @@ pub(crate) fn unavailable_reason(rrls: bool) -> Option<String> {
     match manifest {
         Some(m)
             if m.get("boards").and_then(Value::as_object).is_some_and(|b| {
-                ["flight", "rf", "power", "gateway", "actuator", "valve", "daq"].iter().all(|n| b.contains_key(*n))
+                [
+                    "flight", "rf", "power", "gateway", "actuator", "valve", "daq",
+                ]
+                .iter()
+                .all(|n| b.contains_key(*n))
             }) =>
         {
             None
         }
-        Some(_) => Some("The firmware simulation cache is incomplete. Run: python3 tools/firmware_sim.py build".into()),
-        None => Some("No firmware simulation build on this machine. Run: python3 tools/firmware_sim.py build".into()),
+        Some(_) => Some(
+            "The firmware simulation cache is incomplete. Run: python3 tools/firmware_sim.py build"
+                .into(),
+        ),
+        None => Some(NO_BUILD.into()),
     }
 }
 
@@ -617,6 +665,23 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pinned build check answers for this thread only and is restored
+    /// when the guard drops; an RRLS is refused either way.
+    #[test]
+    fn pinned_build_check_overrides_the_cache_on_this_thread() {
+        {
+            let _build = test_support::thread_build_present(true);
+            assert_eq!(unavailable_reason(false), None);
+            {
+                let _none = test_support::thread_build_present(false);
+                assert_eq!(unavailable_reason(false).as_deref(), Some(NO_BUILD));
+            }
+            assert_eq!(unavailable_reason(false), None);
+            assert!(unavailable_reason(true).is_some());
+        }
+        assert!(TEST_BUILD_PRESENT.with(std::cell::Cell::get).is_none());
+    }
 
     /// Outside firmware simulation the station is on the wall clock, whatever the environment says; a simclock
     /// preload or page there refuses the start.

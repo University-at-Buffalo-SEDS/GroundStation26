@@ -75,7 +75,17 @@ async fn get_catalog(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     // The refusal reads the station's mode on this thread.
     let gate = gate();
     let st = state.clone();
-    match tokio::task::spawn_blocking(move || catalog(&st, gate)).await {
+    // A test's pinned firmware-sim build check (contract fixtures) goes with
+    // the work to the blocking thread.
+    #[cfg(test)]
+    let pinned = crate::firmware_sim_mode::test_support::pinned();
+    match tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _build = crate::firmware_sim_mode::test_support::adopt(pinned);
+        catalog(&st, gate)
+    })
+    .await
+    {
         Ok(c) => ([(header::CACHE_CONTROL, "no-store")], Json(c)).into_response(),
         Err(_) => error((StatusCode::INTERNAL_SERVER_ERROR, "Catalog failed.".into())),
     }

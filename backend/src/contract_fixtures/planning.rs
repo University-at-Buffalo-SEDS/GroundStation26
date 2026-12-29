@@ -731,6 +731,11 @@ async fn fire_archive(state: &Arc<AppState>, app: &axum::Router, out: &mut Fixtu
 /// list of both.
 pub(super) async fn sim_runs(app: &axum::Router, state: &Arc<AppState>, out: &mut Fixtures) {
     use crate::sim_runs::{SimRequest, Wind};
+    // The FirmwareSimulator entry's reason names whether this machine has a
+    // firmware-sim build; the fixtures state a station that has one, as the
+    // station-mode fixtures do (`firmware_unavailable: None`), so they are the
+    // same with or without a build in the cache.
+    let _build = crate::firmware_sim_mode::test_support::thread_build_present(true);
     let mut refused = get_ok(app, "/api/sim/catalog", Some("viewer")).await;
     refused["running"] = Value::Null;
     out.add("sim/catalog-refused", refused);

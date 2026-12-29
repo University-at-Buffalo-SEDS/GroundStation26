@@ -12,7 +12,14 @@ challenge".)
 The fixtures are those of a station without the private motor data files
 (docs/motor-data.md), on every machine. Two show the physics motor, the
 `motor_prediction` of `live-prediction/status` and `sim/run-ground-test`: they are
-checked and rewritten only where the files are installed.
+checked and rewritten only where the files are installed. They are also those
+of a station with a complete FirmwareSimulator build, whether or not this
+machine has one in its cache (docs/firmware-sim.md): the station-mode
+fixtures set `firmware_unavailable: None`, and `sim/catalog` and
+`sim/catalog-refused` are read with the build check pinned
+(`firmware_sim_mode::test_support::thread_build_present`, carried to the
+catalog handler's blocking thread), so the
+`firmware_e2e` entry's reason is the same on every machine.
 
 Covered: station mode capability, review (in place and restart), confirmation
 receipt, snapshot after a switch and the `StationModeChanged` frame;
