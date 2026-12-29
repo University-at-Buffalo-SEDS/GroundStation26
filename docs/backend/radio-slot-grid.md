@@ -136,6 +136,12 @@ budget (`slot_grid::PLAN_V2`; same radio timing and error budgets as above):
 - The link metric's memory is 26 turns (6.5 s), the turn sequence in RF's
   beacon is network ms / 250, and the declared link estimate follows the
   plan (1188 B/s with an RRLS heard).
+- Timers tied to the turn keep their share of it: the extra FLIGHT_STATE=15
+  copies of an Abort are due 138 and 275 ms after its write (110 and 220 ms
+  on the 200 ms turn: the next turn's window and the one after), and RR
+  mesh control alone waits at most 313 ms for the station's turn (250 ms,
+  1.25 turns, on version 1), so it still bounds only a turn that never
+  comes; HEALTH stays at most 500 + 313 ms apart inside its 2 s leases.
 
 ### Actual-size admission
 

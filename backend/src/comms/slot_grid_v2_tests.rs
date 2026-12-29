@@ -73,10 +73,16 @@ fn the_v2_plan_is_the_approved_one() {
     );
     assert_eq!(turn_phase(1_000), (4, 0));
     assert_eq!(turn_phase(1_249), (4, 249));
+    // The FLIGHT_STATE=15 copies and the mesh control hold keep their share
+    // of the turn (reviewer LOW).
+    assert_eq!(plan.abort_state_copy_offsets_ms, [138, 275]);
+    assert_eq!(plan.mesh_control_turn_hold_ms, 313);
     // Version 1 is untouched.
     set_link_version_for_test(LinkVersion::V1);
     assert_eq!(turn_plan().grid.period_ms, 200);
     assert_eq!(turn_plan().plan.station_deadline_ms, 173);
+    assert_eq!(turn_plan().abort_state_copy_offsets_ms, [110, 220]);
+    assert_eq!(turn_plan().mesh_control_turn_hold_ms, 250);
 }
 
 #[test]

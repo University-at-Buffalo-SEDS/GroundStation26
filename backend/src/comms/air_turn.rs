@@ -144,6 +144,8 @@ pub(super) fn is_station_own_mesh_frame(bytes: &[u8]) -> bool {
 /// budget_negotiation LEASE_MS) then see HEALTH at most 500 + 250 ms apart.
 /// With RF silent past TURN_FREE_RUN_SILENCE_MS, or while relaying through
 /// the RRLS, the gate is open and nothing is held.
+/// Link version 1's value; version 2 scales it to its 250 ms turn
+/// (`TurnPlan::mesh_control_turn_hold_ms`).
 pub(crate) const MESH_CONTROL_TURN_HOLD_MS: u64 = 250;
 /// Mesh control takes only a young gap: at most this long after the AV bay's
 /// air was last heard. RF's next turn starts 200 ms after its last one began
@@ -186,7 +188,7 @@ impl UartWriteState {
             (Some(then), Some(now)) => now.saturating_sub(then),
             _ => wall.saturating_duration_since(since.0).as_millis() as u64,
         };
-        waited >= MESH_CONTROL_TURN_HOLD_MS
+        waited >= slot_grid::turn_plan().mesh_control_turn_hold_ms
     }
 }
 /// An SDK FLIGHT_STATE frame carrying Aborted (15): the Abort's flight-state
@@ -207,6 +209,8 @@ pub(crate) fn is_abort_flight_state(payload: &[u8]) -> bool {
 /// them and the station cannot hear RF; in the gap the first copy reaches RF
 /// within 110 + 138 ms whatever the write's phase. They stop once RF, FC and
 /// PB all show the Abort; there is no further repetition.
+/// Link version 1's offsets; version 2 scales them to its 250 ms turn
+/// (`TurnPlan::abort_state_copy_offsets_ms`).
 pub(crate) const ABORT_STATE_COPY_OFFSETS_MS: [u64; 2] = [110, 220];
 #[derive(Default)]
 pub(crate) struct AbortStateBurst {
@@ -231,7 +235,8 @@ impl AbortStateBurst {
             return false;
         }
         self.last = Some(id);
-        self.copies = ABORT_STATE_COPY_OFFSETS_MS
+        self.copies = slot_grid::turn_plan()
+            .abort_state_copy_offsets_ms
             .iter()
             .map(|at| (now_ms + at, payload.to_vec()))
             .collect();

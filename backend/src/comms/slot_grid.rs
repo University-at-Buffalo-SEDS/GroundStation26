@@ -117,6 +117,14 @@ pub(crate) struct TurnPlan {
     pub actual_size_admission: bool,
     /// The beacon version RF sends with this plan.
     pub beacon_version: u8,
+    /// When the extra copies of an Abort's FLIGHT_STATE=15 are due after its
+    /// write (`air_turn::AbortStateBurst`): the next turn's window and the
+    /// one after, the same share of the turn in either version.
+    pub abort_state_copy_offsets_ms: [u64; 2],
+    /// Longest RR mesh control alone waits for the station's turn
+    /// (`mesh_control_may_bypass`): a quarter turn past one period, so
+    /// it bounds only a turn that never comes.
+    pub mesh_control_turn_hold_ms: u64,
 }
 pub(crate) const PLAN_V1: TurnPlan = TurnPlan {
     version: LinkVersion::V1,
@@ -127,6 +135,8 @@ pub(crate) const PLAN_V1: TurnPlan = TurnPlan {
     link_metric_ewma_turns: mac_policy::LINK_METRIC_EWMA_TURNS,
     actual_size_admission: false,
     beacon_version: BEACON_VERSION,
+    abort_state_copy_offsets_ms: super::air_turn::ABORT_STATE_COPY_OFFSETS_MS,
+    mesh_control_turn_hold_ms: super::air_turn::MESH_CONTROL_TURN_HOLD_MS,
 };
 /// Link version 2 (approved, radio link design 5.2): RF's burst pinned at an
 /// absolute 60 ms of write with its air done by 115 ms, a 250 ms period, the
@@ -147,6 +157,11 @@ pub(crate) const PLAN_V2: TurnPlan = TurnPlan {
     link_metric_ewma_turns: 26.0,
     actual_size_admission: true,
     beacon_version: 2,
+    // 110 and 220 ms of a 200 ms turn, scaled to 250 ms.
+    abort_state_copy_offsets_ms: [138, 275],
+    // 250 ms of a 200 ms turn (1.25 turns), scaled to 250 ms: HEALTH stays
+    // at most 500 + 313 ms apart, inside the 2 s leases.
+    mesh_control_turn_hold_ms: 313,
 };
 // Version 2's plan (design 5.2): RF's next air 260, station 106 -> 200 (259
 // alone), the owed pair's latest check 125, RRLS 191 -> 255.
