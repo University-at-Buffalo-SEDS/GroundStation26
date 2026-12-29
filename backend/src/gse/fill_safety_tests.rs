@@ -562,20 +562,18 @@ async fn the_automatic_zero_never_zeroes_away_nitrous_left_in_the_tank() {
     let said = refused(&state);
     assert_eq!(said.len(), 1);
     assert!(
-        said[0].contains("since the tank was last vented"),
+        said[0].contains("since the tank was last shown empty"),
         "{}",
         said[0]
     );
-    // A completed vent (Vent open, then a fresh low tank pressure) clears
-    // it; then an empty tank is zeroed as before.
-    state.gse.lock().unwrap().observe_valve(
-        crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
-        true,
-    );
-    mass_lock::tick(&state, input);
-    state.gse.lock().unwrap().observe_pressure(Some(0.5));
-    mass_lock::tick(&state, input);
-    assert!(!state.gse.lock().unwrap().mass_lock.filled());
+    // Once the tank is shown empty again (the vent rule and the nitrogen
+    // test have their own tests), an empty tank is zeroed as before.
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .mass_lock
+        .set_filled_for_test(false);
     state.gse.lock().unwrap().observe_pressure(Some(0.5));
     assert_eq!(fill_zero::automatic_zero_refusal(&state), None);
     // Switched off, nothing is said.
@@ -731,21 +729,15 @@ async fn a_fill_does_not_start_while_the_limit_cannot_be_watched() {
 /// baseline, or the operator's reset. Entering (or resuming) a self-test or
 /// nitrogen test does not clear it.
 #[tokio::test]
-async fn the_filled_flag_clears_only_when_the_tank_is_shown_empty() {
+async fn the_filled_flag_is_set_by_nitrous_and_not_cleared_by_a_setup_phase() {
     crate::mode_suite!(Normal, TestFire, Testing);
     let (state, _rx) = station().await;
-    let tick = |state: &Arc<AppState>| {
-        let input = state.gse.lock().unwrap().input(true, true);
-        mass_lock::tick(state, input);
-    };
-    let filled = |state: &Arc<AppState>| state.gse.lock().unwrap().mass_lock.filled();
-    // Nitrous open sets it.
     {
         let mut rt = state.gse.lock().unwrap();
         rt.observe_pressure(Some(300.0));
         rt.observe_valve(A::NitrousOpen as u8, true);
     }
-    tick(&state);
+    tick_lock(&state);
     assert!(filled(&state));
     state
         .gse
@@ -755,70 +747,150 @@ async fn the_filled_flag_clears_only_when_the_tank_is_shown_empty() {
     // A self-test or nitrogen test starting or resuming does not clear it.
     for phase in [Phase::SelfSetup, Phase::NitrogenSetup] {
         state.gse.lock().unwrap().engine.status.phase = phase;
-        tick(&state);
+        tick_lock(&state);
         assert!(filled(&state), "{phase:?}");
     }
-    state.gse.lock().unwrap().engine.status.phase = Phase::Idle;
-    // Vent opens while the tank pressure is still high: not yet.
-    state.gse.lock().unwrap().observe_valve(
-        crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
-        true,
-    );
-    tick(&state);
-    state.gse.lock().unwrap().observe_pressure(Some(300.0));
-    tick(&state);
-    assert!(filled(&state), "the tank still holds pressure");
-    // The pressure falls to 10 psi with Vent open: vented.
-    state.gse.lock().unwrap().observe_pressure(Some(10.0));
-    tick(&state);
-    assert!(!filled(&state), "a completed vent clears it");
+}
 
-    // A nitrogen test passed on a high baseline does not clear it; on a low
-    // one it does.
-    {
-        let mut rt = state.gse.lock().unwrap();
-        rt.observe_valve(
-            crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
-            false,
-        );
-        rt.observe_pressure(Some(300.0));
-        rt.mass_lock.set_filled_for_test(true);
-    }
-    for (average_psi, clears) in [(100.0, false), (3.0, true)] {
-        state.gse.lock().unwrap().engine.status.nitrogen_passed = false;
-        tick(&state);
+fn tick_lock(state: &Arc<AppState>) {
+    let input = state.gse.lock().unwrap().input(true, true);
+    mass_lock::tick(state, input);
+}
+fn filled(state: &Arc<AppState>) -> bool {
+    state.gse.lock().unwrap().mass_lock.filled()
+}
+/// The tank PT reads `psi` every `step` ms on the test clock from `from` to
+/// `to`, Vent reported open or closed, the limit ticking at each sample.
+fn feed_tank(state: &Arc<AppState>, from: u64, to: u64, step: u64, psi: f32, vent: bool) {
+    let mut t = from;
+    while t <= to {
         {
             let mut rt = state.gse.lock().unwrap();
-            rt.engine.status.baseline = Some(gse_sequence::Baseline {
-                average_psi,
-                min_psi: average_psi,
-                max_psi: average_psi,
-                noise_psi: 1.0,
-                samples: 10,
-            });
-            rt.engine.status.nitrogen_passed = true;
+            rt.test_now_ms = Some(t);
+            rt.observe_pressure(Some(psi));
+            rt.observe_valve(
+                crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
+                vent,
+            );
+            rt.observe_valve(A::NitrousOpen as u8, false);
         }
-        tick(&state);
-        assert_eq!(!filled(&state), clears, "baseline {average_psi} psi");
+        tick_lock(state);
+        t += step;
     }
-
-    // A pass already standing at start-up proves nothing new.
+}
+/// `filled` set by a Nitrous open on the test clock at 10 s, the tank PT
+/// reading `psi`.
+async fn filled_station(psi: f32) -> Arc<AppState> {
     let (state, _rx) = station().await;
     {
         let mut rt = state.gse.lock().unwrap();
-        rt.observe_pressure(Some(300.0));
-        rt.mass_lock.set_filled_for_test(true);
-        rt.engine.status.baseline = Some(gse_sequence::Baseline {
-            average_psi: 2.0,
-            min_psi: 2.0,
-            max_psi: 2.0,
-            noise_psi: 1.0,
-            samples: 10,
-        });
-        rt.engine.status.nitrogen_passed = true;
+        rt.test_now_ms = Some(10_000);
+        rt.observe_pressure(Some(psi));
+        rt.observe_valve(A::NitrousOpen as u8, true);
     }
-    tick(&state);
+    tick_lock(&state);
     assert!(filled(&state));
+    state
+}
+
+/// Coordinator review: a vent shows the tank empty only after the tank PT
+/// read high, then stayed low for 60 s with Vent open and no sample gap.
+#[tokio::test]
+async fn a_vent_clears_filled_only_after_a_real_decay_and_a_minute_low_with_vent_open() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let state = filled_station(650.0).await;
+    // The tank decays through Vent.
+    feed_tank(&state, 10_100, 40_000, 100, 400.0, true);
+    // Low for 59 s with Vent open: not yet.
+    feed_tank(&state, 40_100, 99_100, 100, 5.0, true);
+    assert!(filled(&state), "59 s low");
+    // 60 s: the tank is shown empty.
+    feed_tank(&state, 99_200, 100_200, 100, 5.0, true);
+    assert!(!filled(&state), "a completed vent clears it");
+}
+
+#[tokio::test]
+async fn a_pt_floating_at_zero_never_clears_filled_through_a_vent() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    // Unplugged, the tank PT floats near 0 psi: it never read high.
+    let state = filled_station(0.4).await;
+    feed_tank(&state, 10_100, 200_000, 100, 0.4, true);
+    assert!(filled(&state));
+}
+
+#[tokio::test]
+async fn a_brief_vent_or_a_gap_does_not_clear_filled() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let state = filled_station(650.0).await;
+    feed_tank(&state, 10_100, 12_000, 100, 650.0, false);
+    // A brief vent, then Vent closed while the tank reads low for minutes.
+    feed_tank(&state, 10_100, 20_000, 100, 5.0, true);
+    feed_tank(&state, 20_100, 150_000, 100, 5.0, false);
+    assert!(filled(&state), "Vent closed");
+    // Vent open again: the minute starts again from here.
+    feed_tank(&state, 150_100, 200_000, 100, 5.0, true);
+    assert!(filled(&state), "50 s since Vent opened again");
+    // A sample gap over 1 s restarts the minute as well.
+    feed_tank(&state, 201_200, 250_000, 100, 5.0, true);
+    assert!(filled(&state), "the gap restarted it");
+    // One reading above 30 psi restarts it too.
+    feed_tank(&state, 250_100, 250_100, 100, 31.0, true);
+    feed_tank(&state, 250_200, 300_000, 100, 5.0, true);
+    assert!(filled(&state), "a high sample restarted it");
+    feed_tank(&state, 300_100, 311_000, 100, 5.0, true);
+    assert!(!filled(&state), "a full minute low with Vent open");
+}
+
+/// Coordinator review (HIGH): only a nitrogen test the engine passed itself
+/// clears `filled`; a restored pass (Cancel fill, a mode switch, cold flow)
+/// does not.
+#[tokio::test]
+async fn only_a_real_nitrogen_test_pass_clears_filled() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    let low = gse_sequence::Baseline {
+        average_psi: 3.0,
+        min_psi: 3.0,
+        max_psi: 3.0,
+        noise_psi: 1.0,
+        samples: 10,
+    };
+    let state = filled_station(0.0).await;
+    state
+        .gse
+        .lock()
+        .unwrap()
+        .observe_valve(A::NitrousOpen as u8, false);
+    // A restored pass on a low baseline (what Cancel fill and a mode switch
+    // do: false, then true again) changes nothing.
+    state.gse.lock().unwrap().engine.status.nitrogen_passed = false;
+    tick_lock(&state);
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.engine.status.baseline = Some(low.clone());
+        rt.engine.status.nitrogen_passed = true;
+        rt.engine.status.phase = Phase::Passed;
+    }
+    tick_lock(&state);
+    assert!(filled(&state), "a restored pass");
+    // The engine's own pass on a high baseline does not clear it ...
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.engine.status.baseline = Some(gse_sequence::Baseline {
+            average_psi: 100.0,
+            ..low.clone()
+        });
+        rt.engine.count_nitrogen_pass_for_test();
+    }
+    tick_lock(&state);
+    assert!(filled(&state), "a high baseline");
+    // ... on a low one it does.
+    {
+        let mut rt = state.gse.lock().unwrap();
+        rt.engine.status.baseline = Some(low);
+        rt.engine.count_nitrogen_pass_for_test();
+    }
+    tick_lock(&state);
+    assert!(!filled(&state));
 }
 
 /// Review M3: the operator's reset of the operation checks takes the tank as
@@ -874,4 +946,65 @@ async fn allow_nitrous_again_is_unavailable_on_an_rrls() {
         served["reopen"]["unavailable_reason"],
         mass_lock::REOPEN_RRLS
     );
+    // The switch too: its route refuses on an RRLS.
+    assert_eq!(served["switch"]["available"], false);
+    assert_eq!(
+        served["switch"]["unavailable_reason"],
+        mass_lock::IGNORE_RRLS
+    );
+}
+
+async fn switch_on(state: &Arc<AppState>, headers: &axum::http::HeaderMap) {
+    let response = mass_lock::ignore_route(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::Json(mass_lock::IgnoreRequest { ignore: true }),
+    )
+    .await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+}
+
+/// Coordinator review: a switch turned on only because the cell could not be
+/// watched (no lock, no fill session) says so, and ends by itself once the
+/// cell is watched again.
+#[tokio::test]
+async fn an_ignore_for_an_unwatched_cell_ends_once_the_cell_is_watched_again() {
+    let (_dir, state, _commands, headers) =
+        crate::web::command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    let served = mass_lock::status(&state.gse.lock().unwrap());
+    assert_eq!(served["switch"]["available"], true);
+    let message = served["switch"]["confirm"]["message"].as_str().unwrap();
+    assert!(!message.contains("for this fill"), "{message}");
+    assert!(
+        message.contains("until the cell is watched again"),
+        "{message}"
+    );
+    switch_on(&state, &headers).await;
+    // Still unwatched: it stays on.
+    tick_lock(&state);
+    assert!(state.gse.lock().unwrap().mass_lock.ignored().is_some());
+    // Watched again: it ends by itself.
+    mass_lock::watch_for_test(&state, 4.0);
+    tick_lock(&state);
+    assert!(state.gse.lock().unwrap().mass_lock.ignored().is_none());
+}
+
+/// ... unless a fill started first: the switch is then that fill's.
+#[tokio::test]
+async fn an_ignore_for_an_unwatched_cell_becomes_the_fills_once_a_fill_starts() {
+    let (_dir, state, _commands, headers) =
+        crate::web::command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    switch_on(&state, &headers).await;
+    state.gse.lock().unwrap().engine.status.phase = Phase::Filling;
+    tick_lock(&state);
+    mass_lock::watch_for_test(&state, 4.0);
+    tick_lock(&state);
+    assert!(state.gse.lock().unwrap().mass_lock.ignored().is_some());
+    // The fill's confirmation text, for a switch turned on during a fill.
+    state.gse.lock().unwrap().mass_lock.end_ignore();
+    let served = mass_lock::status(&state.gse.lock().unwrap());
+    let message = served["switch"]["confirm"]["message"].as_str().unwrap();
+    assert!(message.contains("for this fill"), "{message}");
 }

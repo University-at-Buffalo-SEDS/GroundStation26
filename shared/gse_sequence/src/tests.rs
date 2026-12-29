@@ -558,6 +558,8 @@ fn dump_to_zero_still_needs_a_full_second_in_the_zero_band() {
         }
     }
     rig.until(Phase::Paused);
+    // The verdict at pressure is the engine's own pass.
+    assert_eq!(rig.engine.nitrogen_passes(), 1);
     rig.dump();
     rig.until(Phase::Dumping);
     for _ in 0..10 {
@@ -592,6 +594,8 @@ fn dump_to_zero_still_needs_a_full_second_in_the_zero_band() {
     rig.tick_by(200);
     rig.tick_by(200);
     assert_eq!(rig.engine.status.phase, Phase::Passed);
+    // So is the dump to zero.
+    assert_eq!(rig.engine.nitrogen_passes(), 2);
 }
 #[test]
 fn nitrogen_pt_overshoot_settles_then_holds_before_each_next_level() {

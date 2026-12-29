@@ -531,3 +531,50 @@ fn a_failure_pause_sends_the_nitrous_close_once() {
     let closes = rig.trace.iter().filter(|c| **c == (4, false)).count();
     assert_eq!(closes, 1, "{:?}", rig.trace);
 }
+
+/// Review LOW: a Nitrous close that is lost (no closed report) is sent again
+/// only after its acknowledgement time ran out, and the pause is not reached
+/// until Nitrous reports closed.
+#[test]
+fn a_lost_nitrous_close_is_resent_after_its_ack_time_and_never_paused_unconfirmed() {
+    let mut rig = Rig::new();
+    rig.filling();
+    rig.stuck[4] = true;
+    rig.pressure_fresh = false;
+    rig.tick();
+    rig.pressure_fresh = true;
+    let closes = |rig: &Rig| rig.trace.iter().filter(|c| **c == (4, false)).count();
+    assert_eq!(closes(&rig), 1, "{:?}", rig.trace);
+    // Within its acknowledgement time: not sent again, not paused.
+    for _ in 0..45 {
+        rig.tick();
+    }
+    assert_eq!(closes(&rig), 1, "{:?}", rig.trace);
+    assert_ne!(rig.engine.status.phase, Phase::Paused);
+    // After it: sent again, still not paused while Nitrous reports open.
+    for _ in 0..20 {
+        rig.tick();
+    }
+    assert!(closes(&rig) >= 2, "{:?}", rig.trace);
+    assert_ne!(rig.engine.status.phase, Phase::Paused);
+    assert!(rig.valves[4], "Nitrous still reports open");
+    rig.stuck[4] = false;
+    rig.until(Phase::Paused);
+    assert_eq!(rig.valves, CLOSED);
+}
+
+/// A cancelled fill, or a pass set by its caller, is not a nitrogen-test pass
+/// of the engine (the station's "tank shown empty" needs a real one).
+#[test]
+fn cancel_fill_and_a_set_pass_are_not_nitrogen_test_passes() {
+    let mut rig = Rig::new();
+    rig.filling();
+    assert_eq!(rig.engine.nitrogen_passes(), 0);
+    rig.request(Action::CancelFill);
+    for _ in 0..100 {
+        rig.tick();
+    }
+    rig.engine.status.nitrogen_passed = true;
+    rig.tick();
+    assert_eq!(rig.engine.nitrogen_passes(), 0);
+}

@@ -415,6 +415,7 @@ impl Runtime {
             self.pressure = value
                 .filter(|v| v.is_finite())
                 .map(|value| Sample { value, at_ms });
+            self.mass_lock.observe_tank_pressure(self.pressure);
         }
     }
     /// Test only: the station clock, and setting it.
@@ -441,6 +442,7 @@ impl Runtime {
             value,
             at_ms: self.now(),
         });
+        self.mass_lock.observe_tank_pressure(self.pressure);
     }
     #[cfg(test)]
     pub(crate) fn observe_valve_source(

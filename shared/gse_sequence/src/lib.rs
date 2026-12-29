@@ -467,6 +467,10 @@ pub struct Engine {
     /// Reason a non-safety failure paused this sequence. Cleared only by an
     /// explicit operator request (pause, resume, cancel, start) or a fault.
     failure: Option<String>,
+    /// Nitrogen tests this engine passed itself (the verdict at pressure and
+    /// the dump to zero). A restored or re-set `nitrogen_passed` does not
+    /// count: the station uses this to see a real pass.
+    nitrogen_passes: u64,
     /// Fresh tank pressure when the current pause began closing.
     pause_reference_psi: Option<f32>,
     /// Nitrogen test result held at pressure for the operator's choice.
@@ -518,6 +522,17 @@ fn test_phase(phase: Phase) -> bool {
             | Phase::Dumping
     )
 }
+impl Engine {
+    /// How many nitrogen tests this engine passed itself (see the field).
+    pub fn nitrogen_passes(&self) -> u64 {
+        self.nitrogen_passes
+    }
+    /// Test only (station fixtures): count a pass as the engine's own.
+    #[doc(hidden)]
+    pub fn count_nitrogen_pass_for_test(&mut self) {
+        self.nitrogen_passes += 1;
+    }
+}
 impl Default for Engine {
     fn default() -> Self {
         Self {
@@ -525,6 +540,7 @@ impl Default for Engine {
             legacy_resume_deadband: false,
             manual_fill_control: false,
             overfill_warned: false,
+            nitrogen_passes: 0,
             nitrous_target_psi: 750.0,
             nitrous_session: false,
             resume_existing_inventory: false,
@@ -654,6 +670,9 @@ impl Engine {
         self.hold_reference = None;
         self.hold_samples = 0;
         self.status.nitrogen_passed = hold == TestHold::Passed;
+        if hold == TestHold::Passed {
+            self.nitrogen_passes += 1;
+        }
         self.status.nitrogen_overridden = false;
         self.failure = match &hold {
             TestHold::Failed(reason) => Some(format!("Nitrogen test failed: {reason}")),
@@ -1334,6 +1353,7 @@ impl Engine {
                         };
                     }
                     self.status.nitrogen_passed = true;
+                    self.nitrogen_passes += 1;
                     self.transition(
                         Phase::Passed,
                         input.now_ms,

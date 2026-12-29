@@ -1376,9 +1376,12 @@ while the ignore switch is on), `refuses_open`, nullable `reason`, nullable
 nullable `storage_error`, and `switch`: `{label, on, path, permission, available,
 unavailable_reason, confirm}` where `available` says whether a press is taken now (on
 only while the limit locks Nitrous, during a fill, or while the limit cannot be watched;
-switching off always),
+switching off always; never on an RRLS, where `unavailable_reason` says to use the main
+station),
 `unavailable_reason` is the text when it is not, and `confirm` is null while the
-switch is on, else `{title, message, button}` with the present reading. `note` is
+switch is on, else `{title, message, button}` with the present reading (its message
+says how long the switch lasts: for this fill, or, when switched on only because the
+cell cannot be watched, until the cell is watched again, when it ends by itself). `note` is
 shown whenever it is set (the limit cannot be watched), locked or not. `release_ready`
 says the mass has been below 8.7 kg for 3 s and the cell is still watched; Nitrous
 stays locked until an operator allows it again: `reopen` is `{label, path, permission,

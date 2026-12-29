@@ -29,6 +29,18 @@ use std::path::PathBuf;
 
 /// The fixed fill mass limit, kg on the 50 kg cell.
 pub(crate) const FILL_MASS_LIMIT_KG: f32 = 8.9;
+
+/// Vent rule for `filled` (coordinator review): a vent shows the tank empty
+/// only if the tank PT read at least this much since `filled` was set. The
+/// Valve Board's tank PT floats near 0 psi when unplugged, so a PT that never
+/// read high proves nothing; the operator's reset stays the explicit route.
+pub(crate) const VENT_HIGH_PSI: f32 = 100.0;
+/// ... then every fresh tank PT sample stayed at or below
+/// `overpressure::TRUST_ZERO_PSI` for this long, with Vent reported open
+/// the whole time ...
+pub(crate) const VENT_LOW_HOLD_MS: u64 = 60_000;
+/// ... and no two samples further apart than this.
+pub(crate) const VENT_SAMPLE_GAP_MS: u64 = 1_000;
 /// Every reading below this ...
 pub(crate) const RELEASE_BELOW_KG: f32 = 8.7;
 /// Valid readings at or above the limit in a row that lock (Rylan, msg559:
@@ -84,6 +96,11 @@ pub struct Ignore {
     pub by: Option<String>,
     pub at_ms: u64,
     pub reading_kg: Option<f32>,
+    /// Switched on only because the cell could not be watched (no lock, no
+    /// fill session): it ends by itself once the cell is watched again,
+    /// unless a fill starts first (then it is that fill's switch).
+    #[serde(skip)]
+    pub until_watched: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -113,17 +130,24 @@ pub struct MassLock {
     /// The release condition holds: an operator may allow Nitrous again.
     release_ready: bool,
     /// Nitrous was open or a fill ran since the tank was last shown empty:
-    /// a completed vent (Vent opened, then a fresh tank pressure at or below
-    /// `overpressure::TRUST_ZERO_PSI`), a passed nitrogen test on a low
-    /// baseline, or the operator's reset of the operation checks. Kept
-    /// through a restart.
+    /// a completed vent (see [`VENT_HIGH_PSI`]), a nitrogen test the engine
+    /// passed itself on a low baseline, or the operator's reset of the
+    /// operation checks. Kept through a restart.
     filled: bool,
-    /// When Vent was first seen open with Nitrous closed and no fill, while
-    /// `filled`: a fresh low tank pressure after this clears `filled`.
+    /// Since `filled` was set, the tank PT read at least [`VENT_HIGH_PSI`]
+    /// (a PT that is plugged in and was under pressure).
+    pt_read_high: bool,
+    /// Since when Vent has been reported open without a break, while
+    /// `filled` and no fill or Nitrous open.
     vent_open_since: Option<u64>,
-    /// The nitrogen test's passed state at the last tick (None before the
-    /// first tick: a pass restored at start-up proves nothing new).
-    nitrogen_passed: Option<bool>,
+    /// The tank PT's current run of fresh samples at or below
+    /// `overpressure::TRUST_ZERO_PSI`: (first sample, last sample) times.
+    /// A higher, missing or invalid sample, or a gap over
+    /// [`VENT_SAMPLE_GAP_MS`], ends the run.
+    pt_low_run: Option<(u64, u64)>,
+    /// The engine's own nitrogen-test pass count at the last tick (None
+    /// before the first tick). A restored `nitrogen_passed` is not a pass.
+    nitrogen_passes: Option<u64>,
     /// Where a lock is kept through a restart; None keeps nothing (tests).
     path: Option<PathBuf>,
     /// Test only: fixtures that are not about this limit count the cell as
@@ -300,8 +324,48 @@ impl MassLock {
     pub(crate) fn set_filled(&mut self, filled: bool) {
         if self.filled != filled {
             self.filled = filled;
+            self.pt_read_high = false;
+            self.vent_open_since = None;
+            self.pt_low_run = None;
             self.persist();
         }
+    }
+    /// Every tank PT sample (fresh from its source, or None when missing or
+    /// invalid): the vent rule's high reading and run of low samples.
+    pub(crate) fn observe_tank_pressure(&mut self, sample: Option<Sample>) {
+        let Some(sample) = sample.filter(|p| p.value.is_finite()) else {
+            self.pt_low_run = None;
+            return;
+        };
+        if self.filled && sample.value >= VENT_HIGH_PSI {
+            self.pt_read_high = true;
+        }
+        if sample.value > overpressure::TRUST_ZERO_PSI {
+            self.pt_low_run = None;
+            return;
+        }
+        self.pt_low_run = match self.pt_low_run {
+            Some((first, last))
+                if sample.at_ms >= last && sample.at_ms - last <= VENT_SAMPLE_GAP_MS =>
+            {
+                Some((first, sample.at_ms))
+            }
+            // An older sample than the last one changes nothing.
+            Some(run) if sample.at_ms < run.1 => Some(run),
+            _ => Some((sample.at_ms, sample.at_ms)),
+        };
+    }
+    /// The vent rule: the PT read high since `filled`, then every tank PT
+    /// sample stayed low for [`VENT_LOW_HOLD_MS`] with no gap, while Vent
+    /// stayed reported open.
+    fn vent_complete(&self, now: u64) -> bool {
+        let (Some(vent), Some((first, last))) = (self.vent_open_since, self.pt_low_run) else {
+            return false;
+        };
+        self.pt_read_high
+            && last <= now
+            && now - last <= VENT_SAMPLE_GAP_MS
+            && last.saturating_sub(first.max(vent)) >= VENT_LOW_HOLD_MS
     }
     #[cfg(test)]
     pub(crate) fn set_filled_for_test(&mut self, filled: bool) {
@@ -336,6 +400,17 @@ impl MassLock {
     /// Switches the limit off for this fill, with or without a live reading
     /// (the switch is for a cell that acts up). False when it was on already.
     pub(crate) fn ignore(&mut self, by: Option<String>, at_ms: u64, now: u64) -> bool {
+        self.ignore_scoped(by, at_ms, now, false)
+    }
+    /// As [`Self::ignore`]; `until_watched` for a switch that is on only
+    /// because the cell cannot be watched (see [`Ignore::until_watched`]).
+    pub(crate) fn ignore_scoped(
+        &mut self,
+        by: Option<String>,
+        at_ms: u64,
+        now: u64,
+        until_watched: bool,
+    ) -> bool {
         if self.ignore.is_some() {
             return false;
         }
@@ -343,6 +418,7 @@ impl MassLock {
             by,
             at_ms,
             reading_kg: self.reading(now),
+            until_watched,
         });
         true
     }
@@ -589,6 +665,26 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
         // ignore switch: it is for the fill it was switched on in.
         let filling = matches!(rt.engine.status.phase, Phase::FillSetup | Phase::Filling);
         let stopped = std::mem::replace(&mut rt.mass_lock.filling, filling) && !filling;
+        // A switch that is on only because the cell could not be watched:
+        // a fill session makes it that fill's; otherwise it ends once the
+        // cell is watched again.
+        let session = filling || rt.engine.nitrous_session() || rt.mass_lock.locked();
+        let now = rt.now();
+        let watched = rt.mass_lock.watched(now);
+        if let Some(ignore) = rt.mass_lock.ignore.as_mut()
+            && ignore.until_watched
+        {
+            if session {
+                ignore.until_watched = false;
+            } else if watched {
+                rt.mass_lock.end_ignore();
+                drop(rt);
+                state.add_notification(
+                    "Fill mass limit in force again (the 50 kg cell is watched again); the ignore switch is off.",
+                );
+                rt = state.gse.lock().unwrap();
+            }
+        }
         if stopped && rt.mass_lock.end_ignore() {
             drop(rt);
             state.add_notification(
@@ -607,34 +703,28 @@ pub(super) fn tick(state: &Arc<AppState>, input: Inputs) -> bool {
             };
             let reported_open = fresh(&rt.valves[4]).is_some_and(|v| v.open);
             let vent_open = fresh(&rt.valves[1]).is_some_and(|v| v.open);
-            let nitrogen_passed = rt.engine.status.nitrogen_passed;
-            let newly_passed = rt.mass_lock.nitrogen_passed.replace(nitrogen_passed) == Some(false)
-                && nitrogen_passed;
+            // A nitrogen test the engine passed itself (never a restored or
+            // re-set `nitrogen_passed`: Cancel fill, a mode switch, cold flow).
+            let passes = rt.engine.nitrogen_passes();
+            let newly_passed =
+                matches!(rt.mass_lock.nitrogen_passes.replace(passes), Some(seen) if passes > seen);
             if filling || reported_open || nitrous_pending_open {
                 rt.mass_lock.set_filled(true);
                 rt.mass_lock.vent_open_since = None;
             } else if rt.mass_lock.filled() {
-                if vent_open && rt.mass_lock.vent_open_since.is_none() {
+                if !vent_open {
+                    rt.mass_lock.vent_open_since = None;
+                } else if rt.mass_lock.vent_open_since.is_none() {
                     rt.mass_lock.vent_open_since = Some(now);
                 }
-                let vented = rt.mass_lock.vent_open_since.is_some_and(|since| {
-                    [rt.valve_pressure, rt.pressure].iter().flatten().any(|p| {
-                        p.at_ms >= since
-                            && p.at_ms <= now
-                            && now - p.at_ms <= 2_000
-                            && p.value.is_finite()
-                            && p.value <= overpressure::TRUST_ZERO_PSI
-                    })
-                });
                 let low_baseline = rt
                     .engine
                     .status
                     .baseline
                     .as_ref()
                     .is_some_and(|b| b.average_psi <= overpressure::TRUST_ZERO_PSI);
-                if vented || (newly_passed && low_baseline) {
+                if rt.mass_lock.vent_complete(now) || (newly_passed && low_baseline) {
                     rt.mass_lock.set_filled(false);
-                    rt.mass_lock.vent_open_since = None;
                 }
             }
         }
@@ -817,11 +907,18 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
     let on = lock.ignored().is_some();
     let label = if on { SWITCH_OFF_LABEL } else { SWITCH_LABEL };
     let confirm = (!on).then(|| {
+        let message = if fill_scope(rt) {
+            format!(
+                "The 50 kg cell reads {reading_text}. With the switch on, the {FILL_MASS_LIMIT_KG} kg fill stop and the Nitrous lock are off for this fill: nothing stops Nitrous at {FILL_MASS_LIMIT_KG} kg. The switch opens no valve; the overpressure protection and every other protection stay. It ends with Cancel fill, ABORT, the end or any stop of the fill (a pause included), a change of the fill source or a station restart."
+            )
+        } else {
+            format!(
+                "The 50 kg cell reads {reading_text}. With the switch on, the {FILL_MASS_LIMIT_KG} kg fill stop and the Nitrous lock are off until the cell is watched again (a live, moving reading); a fill started before then may run without them, and the switch is then that fill's. Nothing stops Nitrous at {FILL_MASS_LIMIT_KG} kg meanwhile. The switch opens no valve; the overpressure protection and every other protection stay. It also ends with Cancel fill, ABORT, any stop of that fill (a pause included), a change of the fill source or a station restart."
+            )
+        };
         serde_json::json!({
             "title": "Ignore the fill mass limit?",
-            "message": format!(
-                "The 50 kg cell reads {reading_text}. With the switch on, the {FILL_MASS_LIMIT_KG} kg fill stop and the Nitrous lock are off for this fill: nothing stops Nitrous at {FILL_MASS_LIMIT_KG} kg. The switch opens no valve; the overpressure protection and every other protection stay. It ends with Cancel fill, ABORT, the end or any stop of the fill (a pause included), a change of the fill source or a station restart."
-            ),
+            "message": message,
             "button": "Ignore the limit",
         })
     });
@@ -858,8 +955,12 @@ pub(super) fn status(rt: &Runtime) -> serde_json::Value {
             "on": on,
             "path": "/api/gse/fill-mass-limit/ignore",
             "permission": "Nitrous",
-            "available": on || ignore_available(rt),
-            "unavailable_reason": (!on && !ignore_available(rt)).then_some(IGNORE_UNAVAILABLE),
+            "available": !rrls && (on || ignore_available(rt)),
+            "unavailable_reason": if rrls {
+                Some(IGNORE_RRLS)
+            } else {
+                (!on && !ignore_available(rt)).then_some(IGNORE_UNAVAILABLE)
+            },
             "confirm": confirm,
         },
     })
@@ -871,11 +972,16 @@ pub(crate) const IGNORE_UNAVAILABLE: &str = "The fill mass limit can be ignored 
 /// exists (a fill started and not cancelled or reset), or the limit cannot
 /// be watched (the way to start a fill without it; review H1).
 pub(crate) fn ignore_available(rt: &Runtime) -> bool {
-    rt.mass_lock.locked()
-        || rt.engine.nitrous_session()
-        || rt.engine.active()
-        || !rt.mass_lock.watched(rt.now())
+    !crate::rrls::is_rrls() && (fill_scope(rt) || !rt.mass_lock.watched(rt.now()))
 }
+
+/// The limit locks Nitrous or a fill session exists: a switch turned on now
+/// is for that fill.
+fn fill_scope(rt: &Runtime) -> bool {
+    rt.mass_lock.locked() || rt.engine.nitrous_session() || rt.engine.active()
+}
+
+pub(crate) const IGNORE_RRLS: &str = "Switch the fill mass limit on the main station.";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -899,37 +1005,40 @@ pub(crate) async fn ignore_route(
         return (StatusCode::FORBIDDEN, "permission denied").into_response();
     }
     if crate::rrls::is_rrls() {
-        return (
-            StatusCode::CONFLICT,
-            "Switch the fill mass limit on the main station.",
-        )
-            .into_response();
+        return (StatusCode::CONFLICT, IGNORE_RRLS).into_response();
     }
     let user = principal.username.clone();
-    let (changed, reading) = {
+    let (changed, reading, until_watched) = {
         let mut rt = state.gse.lock().unwrap();
         let now = rt.now();
         let reading = rt.mass_lock.reading(now);
         if request.ignore && rt.mass_lock.ignored().is_none() && !ignore_available(&rt) {
             return (StatusCode::CONFLICT, IGNORE_UNAVAILABLE).into_response();
         }
+        let until_watched = !fill_scope(&rt);
         let changed = if request.ignore {
-            rt.mass_lock.ignore(
+            rt.mass_lock.ignore_scoped(
                 user.clone(),
                 crate::telemetry_task::get_current_timestamp_ms(),
                 now,
+                until_watched,
             )
         } else {
             rt.mass_lock.end_ignore()
         };
-        (changed, reading)
+        (changed, reading, until_watched)
     };
     let who = user.as_deref().unwrap_or("an operator");
     let reading = reading.map_or("no live reading".to_owned(), |kg| format!("{kg:.2} kg"));
     if changed {
         let text = if request.ignore {
+            let scope = if until_watched {
+                "until the 50 kg cell is watched again, or for a fill started before then"
+            } else {
+                "for this fill"
+            };
             format!(
-                "{IGNORED_NOTICE}: switched on by {who}, 50 kg cell {reading}. The {FILL_MASS_LIMIT_KG} kg stop and the Nitrous lock are off for this fill."
+                "{IGNORED_NOTICE}: switched on by {who}, 50 kg cell {reading}. The {FILL_MASS_LIMIT_KG} kg stop and the Nitrous lock are off {scope}."
             )
         } else {
             format!("Fill mass limit in force again: switched back by {who}, 50 kg cell {reading}.")

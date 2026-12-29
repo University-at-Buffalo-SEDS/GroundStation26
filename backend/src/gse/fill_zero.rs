@@ -119,7 +119,7 @@ pub(crate) fn nitrous_reason(state: &AppState, rt: &Runtime) -> Option<String> {
     }
     if rt.engine.nitrous_session() || rt.mass_lock.filled() {
         return Some(
-            "Nitrous was open or a fill ran since the tank was last vented (Vent opened, then the tank pressure read 30 psi or less), a nitrogen test passed on an empty tank, or the operation checks were reset"
+            "Nitrous was open or a fill ran since the tank was last shown empty: a vent after the tank pressure read 100 psi or more (Vent open and the tank pressure at 30 psi or less for 60 s), a nitrogen test passed on an empty tank, or a reset of the operation checks"
                 .into(),
         );
     }

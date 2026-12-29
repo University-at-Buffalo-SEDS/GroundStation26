@@ -1268,10 +1268,11 @@ async fn a_fill_on_a_frozen_cell_does_not_start_or_resume_and_pauses_without_the
 }
 
 /// Review M3, the real flow: a valve self-test opens Nitrous (the tank may
-/// hold nitrous from then on) and ends by opening Vent on the empty tank,
-/// which shows it empty again.
+/// hold nitrous from then on). Its closing vent does not show the tank empty
+/// (the tank PT never read high: coordinator's vent rule); the nitrogen test
+/// that follows, passed by the engine on an empty-tank baseline, does.
 #[tokio::test]
-async fn a_self_test_opening_nitrous_sets_filled_and_its_closing_vent_clears_it() {
+async fn a_self_test_opening_nitrous_sets_filled_and_the_nitrogen_test_pass_clears_it() {
     let mut plant = Plant::new().await;
     assert!(!plant.state.gse.lock().unwrap().mass_lock.filled());
     assert!(handle_command(
@@ -1291,7 +1292,33 @@ async fn a_self_test_opening_nitrous_sets_filled_and_its_closing_vent_clears_it(
     assert_eq!(plant.phase(), Phase::Idle);
     plant.step();
     assert!(
-        !plant.state.gse.lock().unwrap().mass_lock.filled(),
-        "its closing vent on an empty tank clears it"
+        plant.state.gse.lock().unwrap().mass_lock.filled(),
+        "its closing vent proves nothing: the tank PT never read high"
     );
+    assert!(handle_command(
+        &plant.state,
+        &TelemetryCommand::NitrogenTest
+    ));
+    plant.until(|rt| rt.engine.status.phase == Phase::Passed);
+    plant.step();
+    assert!(
+        !plant.state.gse.lock().unwrap().mass_lock.filled(),
+        "the engine's own nitrogen-test pass on an empty tank clears it"
+    );
+    // Coordinator review (HIGH): a fill sets it again, and Cancel fill, which
+    // restores the nitrogen-test pass, keeps it.
+    plant.mass = 0.0;
+    plant.step();
+    assert!(handle_command(&plant.state, &TelemetryCommand::StartFill));
+    plant.until(|rt| rt.engine.status.phase == Phase::Filling);
+    plant.until(|rt| rt.fresh_mass(rt.now()).is_some_and(|m| m.value >= 1.0));
+    assert!(plant.state.gse.lock().unwrap().mass_lock.filled());
+    assert!(handle_command(&plant.state, &TelemetryCommand::CancelFill));
+    plant.until(|rt| rt.engine.status.phase == Phase::Passed);
+    for _ in 0..20 {
+        plant.step();
+    }
+    let rt = plant.state.gse.lock().unwrap();
+    assert!(rt.engine.status.nitrogen_passed, "the pass was restored");
+    assert!(rt.mass_lock.filled(), "Cancel fill keeps it");
 }

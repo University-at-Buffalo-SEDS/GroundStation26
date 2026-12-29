@@ -193,12 +193,17 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
   be watched (...); switch on Ignore fill mass limit to fill without it". A running
   fill (fill setup or filling) whose limit cannot be watched pauses with every valve
   closed ("Fill stopped: the 8.9 kg fill mass limit cannot be watched ..."), unless
-  the ignore switch is on; that pause is the lock's close as well. A hand-opened
-  Nitrous without a live 50 kg reading is not stopped by this limit. Kept as they are
-  (review, noted): a valid but stale reading counts as gone after 2 s, a frozen one
-  after 3 s and 10 readings; the reopen and ignore routes take no server-side
-  confirmation token (the app asks first); a refused automatic zero is a notification
-  only.
+  the ignore switch is on; that pause is the lock's close as well. Both fill pauses
+  send the Nitrous close once; a close that gets no closed report is sent again only
+  after its acknowledgement time (the engine's `valve_ack_timeout`), and the fill is
+  not taken as paused until Nitrous reports closed. Kept as they are (review, noted):
+  a valid but stale reading counts as gone after 2 s, a frozen one after 3 s and 10
+  readings; the reopen and ignore routes take no server-side confirmation token (the
+  app asks first); a refused automatic zero is a notification only. Known, left as
+  they are: a hand-opened Nitrous (the manual toggle) while the limit cannot be
+  watched is not stopped by this limit; a Nitrous close the engine sends again on its
+  own is not counted in the limit's close tracking (that tracking only keeps the
+  limit from sending its own close twice).
 - A locked tank stays locked through a station restart (`fill_mass_lock.json` beside
   the station mode's qualification record; an unreadable file locks).
 - **Ignore fill mass limit** (`POST /api/gse/fill-mass-limit/ignore`), for load cells
@@ -210,24 +215,41 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
   only while the limit locks Nitrous, during a fill (a fill session exists), or while
   the limit cannot be watched (to start a fill without it); otherwise 409 "The fill
   mass limit can be ignored only while it locks Nitrous, during a fill, or while it
-  cannot be watched." (`switch.available` false with `switch.unavailable_reason`). It
-  ends with Cancel fill, ABORT, the end of the fill (settled mass verified), any stop
-  of a running fill (fill setup or filling to anything else: a pause, a fault),
-  a change of the fill source, a station restart (never saved), or when switched off.
+  cannot be watched." (`switch.available` false with `switch.unavailable_reason`). On
+  an RRLS it is served unavailable ("Switch the fill mass limit on the main
+  station.") and the route answers 409. It ends with Cancel fill, ABORT, the end of
+  the fill (settled mass verified), any stop of a running fill (fill setup or filling
+  to anything else: a pause, a fault), a change of the fill source, a station restart
+  (never saved), or when switched off. Switched on only because the cell could not be
+  watched (no lock, no fill session), it ends by itself once the cell is watched
+  again ("Fill mass limit in force again (the 50 kg cell is watched again) ..."), and
+  its confirmation says so instead of "for this fill"; if a fill starts first, it is
+  that fill's switch from then on.
 - **The automatic zero before a fill** stays on by default but is not taken while the
   tank may hold nitrous (Rylan, msg559): the tank PT above 30 psi
   (`overpressure::TRUST_ZERO_PSI`: the PT reads an empty tank with up to 20 psi of
   noise) or not known, Nitrous open, the fill mass limit locked, or **any fill or
   Nitrous open since the tank was last shown empty** (`filled`, kept through a restart
-  in `fill_mass_lock.json`; review M3): it clears on a completed vent (Vent opened
-  with Nitrous closed and no fill, then a fresh tank pressure at or below 30 psi), on
-  a nitrogen test that passes on an empty-tank baseline at or below 30 psi, or on the
-  operator's reset of the operation checks (`POST /api/gse/qualification/reset`);
-  starting a self-test or nitrogen test, or resuming one, does not clear it. A valve
-  self-test that opens Nitrous sets it, and its own closing vent on an empty tank
-  clears it. This covers a floating or failed PT reading about 0 until a vent; a PT
-  that floats near 0 through the vent itself clears it (the vent is then taken as
-  done). The fill then starts on the kept zero, and a persistent notification says
+  in `fill_mass_lock.json`; review M3). It clears only on:
+  - **a completed vent**, deliberately conservative because the Valve Board's tank
+    PT floats near 0 psi when it is unplugged: the tank PT (`pressure`, not the
+    Valve Board side reading) read at least 100 psi at some point after `filled` was
+    set (so it is plugged in and saw the tank under pressure), then every fresh tank
+    PT sample stayed at or below 30 psi for 60 s without a gap over 1 s, while Vent
+    stayed reported open the whole time (Vent closing, a sample above 30 psi, a
+    missing or invalid sample, or a gap starts the minute again). A PT that never
+    read high never clears it through a vent; that high reading is not kept through
+    a restart;
+  - **a nitrogen test the engine itself passed** in this process after `filled` was
+    set (its verdict at pressure, or its dump to zero), on an empty-tank baseline at
+    or below 30 psi. A pass that is only restored (Cancel fill, a mode switch, Cold
+    flow, a fault clearing) is not one;
+  - **the operator's reset of the operation checks** (`POST
+    /api/gse/qualification/reset`), the explicit route.
+  Starting or resuming a self-test or nitrogen test does not clear it, nor does Clear
+  GSE abort. A valve self-test that opens Nitrous sets it; its own closing vent does
+  not clear it (the tank PT never read high), the nitrogen test that follows does.
+  The fill then starts on the kept zero, and a persistent notification says
   "Automatic zero before the fill not taken: <reason>. The zero is kept as it was;
   zero the 50 kg cell with the tank empty and vented."
 - **The 50 kg cell's calibration does not change while the tank may hold nitrous**
