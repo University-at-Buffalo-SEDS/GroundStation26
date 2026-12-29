@@ -192,7 +192,7 @@ async fn manual_utc_cancelled_prepare_cannot_restore_late_durable_reservation() 
     assert!(crate::manual_abort_utc::publish_claim(&state, &router, &mut claim).unwrap());
     assert_eq!(
         claim.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     claim.accepted();
     assert!(
@@ -240,7 +240,7 @@ async fn manual_utc_pending_stop_refuses_actual_prepare_until_sdk_ownership_tran
     );
     assert_eq!(
         claim.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     claim.accepted();
     fixture.query(Board::ActuatorBoard).await;
@@ -316,7 +316,7 @@ async fn manual_utc_actual_status_capability_and_per_board_history_remain_conser
     );
     assert_eq!(
         claim.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     claim.accepted();
 }
@@ -381,7 +381,7 @@ async fn manual_utc_cancelled_reservation_waiter_retains_actual_writer_claim() {
     assert!(crate::manual_abort_utc::publish_claim(&state, &router, &mut claim).unwrap());
     assert_eq!(
         claim.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     claim.accepted();
 }
@@ -658,7 +658,7 @@ async fn manual_utc_prepare_wait_refreshes_queries_and_cold_rollback_refuses_tic
     );
     assert_eq!(
         stop.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     stop.accepted();
     let response = prepare.await.unwrap();

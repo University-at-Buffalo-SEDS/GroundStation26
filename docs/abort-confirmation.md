@@ -50,6 +50,42 @@ stage is `confirmed` with its time.
   and the FLIGHT_STATE cache are idempotent; the SDK drops duplicate packet
   IDs).
 
+## The ABORT's stamp: one per press (A20)
+
+The boards key an operator ABORT on its SEDSnet header stamp (epoch and
+milliseconds): a copy of the press that latched the current Abort only
+re-asserts the stop, and a copy stamped before a completed Reset is
+acknowledged and retired (it does not abort again). A header stamp of 0, or
+one below 2020 (an uptime), keys nothing and acts in full.
+
+* A known-UTC ABORT (`SEDS_MANUAL_ABORT_V1:K`) carries its original stamp.
+* An untimed ABORT (`SEDS_MANUAL_ABORT_V1:`: an RRLS, a secondary-origin
+  Stop, or no proven original UTC) carries the station's network stamp read
+  when the press is first frozen (`manual_abort_utc::untimed_header_sample`,
+  `ManualAbortIntent` `Claim::freeze_wire`). Every copy of that press keeps
+  it, with its epoch, also after a network clock step: SDK retries, refused
+  publications retried, the station's re-sends (rows 1 and 23 of
+  [station-command-repeats.md](station-command-repeats.md)), the unrouted
+  radio injection, the sticky gap copies and the RRLS repeat (copies of the
+  written frame).
+* Each new press gets a strictly newer stamp than every earlier press of the
+  station (untimed or known): two presses in the same millisecond are 1 ms
+  apart, never equal. A known original not newer than the last untimed stamp
+  goes untimed with a newer one.
+* The stamp is used only when it is provably newer than every Reset a board
+  may hold as its floor; otherwise the header stays 0 and every board acts on
+  the ABORT in full, as before: no network UTC, an uptime, no time sync, a
+  time base behind the network's (`newest_seen_epoch`), on the primary a busy
+  or unhealthy journal or a clock at or behind the journal's last Reset
+  boundary, and on an RRLS whenever it leads or holds instead of following the
+  network's time.
+
+When and how often an ABORT is sent does not change, nor its admission: only
+the untimed ABORT's header stamp. Its frame grows by 5 B (the timestamp
+varint) and stays 1 B shorter than the known-UTC ABORT with the same stamp,
+which the radio budgets already cover
+(`abort_frame_size_tests::a_stamped_untimed_abort_is_never_larger_than_a_known_utc_abort`).
+
 ## No repeats once PILOT has opened
 
 Rylan (to-do 774/358): "once pilot triggers it should drop pending aborts

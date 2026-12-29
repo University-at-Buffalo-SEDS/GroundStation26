@@ -21,6 +21,11 @@ use sedsnet::{packet::Packet, router::Router, timesync::NetworkStampAge};
 /// Unix ms of 2020-01-01: stamps below it are boot counters, not UTC.
 pub(crate) const UTC_2020_MS: i64 = 1_577_836_800_000;
 
+/// Timestamps the boards can key (their `network_stamp_key`: a 47-bit
+/// millisecond field under the epoch) are below this; a larger one keys as
+/// invalid.
+pub(crate) const MAX_KEYED_MS: i64 = 1 << 47;
+
 /// A network stamp: the epoch its timestamp was taken in and the timestamp.
 /// The derived order is `(epoch, ms)`, SEDSnet's
 /// `timesync::compare_network_stamps`.

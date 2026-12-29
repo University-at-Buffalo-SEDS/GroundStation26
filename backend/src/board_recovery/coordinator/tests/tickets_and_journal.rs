@@ -523,7 +523,7 @@ async fn preparing_a_recovery_stops_the_operator_abort_resend() {
     let state = fixture.state();
     state.abort_resend.arm(
         state.manual_abort_intent.epoch(),
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
         None,
         crate::manual_abort_resend::send_mark_routed_for_test(),
     );

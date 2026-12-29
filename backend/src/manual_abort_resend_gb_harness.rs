@@ -222,7 +222,7 @@ pub(super) fn gb_case(case: GbCase) -> GbRun {
     let resender = AbortResend::default();
     let mark = av_bay_routed_now(&gs);
     let (press, _, _) =
-        crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
+        crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::UNTIMED).unwrap();
     // As the publisher: transmitted, its owners read, then armed and noted.
     let _ = gs.process_all_queues();
     let sent = |id: u64| crate::manual_abort_utc::PressSent {
@@ -251,7 +251,7 @@ pub(super) fn gb_case(case: GbCase) -> GbRun {
         {
             second = None;
             let (id, _, _) =
-                crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed)
+                crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::UNTIMED)
                     .unwrap();
             let _ = gs.process_all_queues();
             if owner == Second::Own {

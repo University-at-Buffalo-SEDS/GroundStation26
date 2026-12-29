@@ -414,7 +414,7 @@ fn absence(abort_every: u32, state_every: u32) -> (Vec<usize>, Vec<(String, usiz
         if abort_every > 0 && n % abort_every == 0 {
             crate::telemetry_task::queue_manual_abort_wire_receipted(
                 &gs,
-                crate::manual_abort_intent::WirePolicy::Untimed,
+                crate::manual_abort_intent::WirePolicy::UNTIMED,
             )
             .unwrap();
         }
@@ -827,7 +827,7 @@ async fn a_retired_automatic_abort_never_displaces_the_held_operator_abort() {
     link.step(true);
     crate::telemetry_task::queue_manual_abort_wire_receipted(
         &link.gs,
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
     )
     .unwrap();
     // Until the SDK stops re-sending the operator copy (it holds it pending

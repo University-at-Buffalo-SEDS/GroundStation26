@@ -148,7 +148,7 @@ pub(crate) const MANUAL_ABORT_PREFIX: &str = "SEDS_MANUAL_ABORT_V1:";
 /// The actual logical router sender also owns its fallback ACK return path.
 #[cfg(test)]
 pub(crate) fn queue_priority_manual_abort_packet(router: &Router) -> sedsnet::TelemetryResult<()> {
-    queue_manual_abort_wire(router, crate::manual_abort_intent::WirePolicy::Untimed)
+    queue_manual_abort_wire(router, crate::manual_abort_intent::WirePolicy::UNTIMED)
 }
 
 #[cfg(test)]
@@ -166,21 +166,22 @@ pub(crate) fn manual_abort_packet(
     router: &Router,
     wire: crate::manual_abort_intent::WirePolicy,
 ) -> sedsnet::TelemetryResult<Packet> {
-    // A known original keeps the epoch its timestamp was taken in, also when
-    // the retained Stop is re-sent after a network clock step.
-    let (body, original, epoch) = match wire {
-        crate::manual_abort_intent::WirePolicy::Untimed => (MANUAL_ABORT_PREFIX, 0, 0),
-        crate::manual_abort_intent::WirePolicy::KnownUtc(original) => (
-            "SEDS_MANUAL_ABORT_V1:K",
-            original.ms.max(0) as u64,
-            original.epoch,
-        ),
+    // A known original, and an untimed press's header stamp, keep the epoch
+    // their timestamp was taken in, also when the retained Stop is re-sent
+    // after a network clock step: every copy of one press keys the same.
+    let (body, stamp) = match wire {
+        crate::manual_abort_intent::WirePolicy::Untimed(header) => (MANUAL_ABORT_PREFIX, header),
+        crate::manual_abort_intent::WirePolicy::KnownUtc(original) => {
+            ("SEDS_MANUAL_ABORT_V1:K", original)
+        }
     };
-    // An untimed Stop takes the router's current epoch; a known original
-    // states its own (epoch 0 included).
-    abort_packet_from_at(router, body, &router.sender(), original).map(|packet| {
-        if matches!(wire, crate::manual_abort_intent::WirePolicy::KnownUtc(_)) {
-            packet.with_time_epoch(epoch)
+    let stated =
+        matches!(wire, crate::manual_abort_intent::WirePolicy::KnownUtc(_)) || stamp.ms > 0;
+    // An untimed Stop with no header stamp (0) takes the router's current
+    // epoch, as before; a stamp states its own (epoch 0 included).
+    abort_packet_from_at(router, body, &router.sender(), stamp.ms.max(0) as u64).map(|packet| {
+        if stated {
+            packet.with_time_epoch(stamp.epoch)
         } else {
             packet
         }
@@ -534,7 +535,7 @@ mod manual_stop_owner_tests {
             Box::new(|| 0),
         );
         let mut filled = 0;
-        while queue_manual_abort_wire(&router, WirePolicy::Untimed).is_ok() {
+        while queue_manual_abort_wire(&router, WirePolicy::UNTIMED).is_ok() {
             filled += 1;
             assert!(filled < 1024, "bounded real queue must refuse");
         }
@@ -544,9 +545,10 @@ mod manual_stop_owner_tests {
         let mut claim = intent.try_claim().unwrap();
         let original = 1_793_000_000_123;
         let wire = claim
-            .freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
-                original as i64,
-            )))
+            .freeze_wire(
+                WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(original as i64)),
+                None,
+            )
             .unwrap();
         assert!(queue_manual_abort_wire(&router, wire).is_err());
         assert_eq!(
@@ -562,9 +564,10 @@ mod manual_stop_owner_tests {
             .unwrap();
         let mut retry = intent.try_claim().unwrap();
         let wire = retry
-            .freeze_wire(WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(
-                original as i64 + 10_000,
-            )))
+            .freeze_wire(
+                WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(original as i64 + 10_000)),
+                None,
+            )
             .unwrap();
         assert_eq!(
             wire,
@@ -578,7 +581,7 @@ mod manual_stop_owner_tests {
             &[(original, b"SEDS_MANUAL_ABORT_V1:K".to_vec())]
         );
         assert_eq!(intent.pending_epoch(), None);
-        queue_manual_abort_wire(&router, WirePolicy::Untimed).unwrap();
+        queue_manual_abort_wire(&router, WirePolicy::UNTIMED).unwrap();
         router.process_all_queues_with_timeout(0).unwrap();
         assert_eq!(
             captured.lock().unwrap().last().unwrap(),

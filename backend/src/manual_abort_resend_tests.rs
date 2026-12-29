@@ -109,10 +109,10 @@ fn abort_across_rf_until_pilot(
     let abort_at = now.load(Ordering::Relaxed);
     deaf_until.store(abort_at + deaf_ms, Ordering::Relaxed);
     let resender = AbortResend::default();
-    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
+    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::UNTIMED).unwrap();
     resender.arm(
         1,
-        WirePolicy::Untimed,
+        WirePolicy::UNTIMED,
         None,
         SendMark {
             av_bay_routed: av_bay_abort_route(&gs),
@@ -205,7 +205,7 @@ fn resend_stops_on_readback_reset_or_recovery() {
         (0b010, true, Some("operation 7")),
     ] {
         let resender = AbortResend::default();
-        resender.arm(1, WirePolicy::Untimed, None, routed_mark());
+        resender.arm(1, WirePolicy::UNTIMED, None, routed_mark());
         assert_eq!(resender.step(&gs, seen(owed, aborted, recovery)), None);
         assert_eq!(
             resender.active_resends(),
@@ -215,7 +215,7 @@ fn resend_stops_on_readback_reset_or_recovery() {
     }
     // A newer operator Abort epoch also disarms the old one.
     let resender = AbortResend::default();
-    resender.arm(1, WirePolicy::Untimed, None, routed_mark());
+    resender.arm(1, WirePolicy::UNTIMED, None, routed_mark());
     assert_eq!(
         resender.step(
             &gs,
@@ -232,7 +232,7 @@ fn resend_stops_on_readback_reset_or_recovery() {
     // ABORT would be addressed to it (none here: no topology). Real rows:
     // a_ground_board_through_real_pending_rows_gets_one_copy_when_back.
     let resender = AbortResend::default();
-    resender.arm(1, WirePolicy::Untimed, None, routed_mark());
+    resender.arm(1, WirePolicy::UNTIMED, None, routed_mark());
     assert_eq!(resender.step(&gs, seen(0b1111000, true, None)), None);
     assert!(!crate::comms::abort_sticky_owed(), "no AV-bay copies");
     let later = |dt| Observation {
@@ -425,7 +425,7 @@ fn abort_across_a_radio_outage_counted(
     }
     let resender = AbortResend::default();
     let routed = av_bay_routed_now(&gs);
-    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
+    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::UNTIMED).unwrap();
     arm_now(&resender, routed);
     let mut max_resends = 0;
     while now.load(Ordering::Relaxed) < abort_at + run_ms {
@@ -503,7 +503,7 @@ fn av_bay_routed_now(router: &Router) -> SendMark {
     send_mark(router)
 }
 fn arm_now(resender: &AbortResend, mark: SendMark) {
-    resender.arm(1, WirePolicy::Untimed, None, mark);
+    resender.arm(1, WirePolicy::UNTIMED, None, mark);
 }
 fn routed_mark() -> SendMark {
     SendMark {
@@ -563,7 +563,7 @@ fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset(
         presence_known: true,
     };
     let resender = AbortResend::default();
-    resender.arm(1, WirePolicy::Untimed, None, routed_mark());
+    resender.arm(1, WirePolicy::UNTIMED, None, routed_mark());
     resender.step(&gs, seen(0b100, true));
     assert_eq!(
         crate::comms::abort_gap_flight_state_for_test(),
@@ -577,7 +577,7 @@ fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset(
         "every AV-bay board reads Aborted"
     );
     let resender = AbortResend::default();
-    resender.arm(1, WirePolicy::Untimed, None, routed_mark());
+    resender.arm(1, WirePolicy::UNTIMED, None, routed_mark());
     resender.step(&gs, seen(0b100, true));
     assert_eq!(crate::comms::abort_gap_flight_state_for_test(), Some(id));
     resender.step(&gs, seen(0b100, false));
@@ -587,7 +587,7 @@ fn the_owed_aborted_flight_state_rides_abort_gap_copies_until_readback_or_reset(
         "Reset: the station left Aborted"
     );
     let resender = AbortResend::default();
-    resender.arm(1, WirePolicy::Untimed, None, routed_mark());
+    resender.arm(1, WirePolicy::UNTIMED, None, routed_mark());
     resender.step(&gs, seen(0b100, true));
     resender.disarm("recovery prepared");
     assert_eq!(
@@ -754,8 +754,8 @@ fn an_abort_with_no_route_to_fc_still_reaches_fc_and_rf_at_once() {
     gs.set_network_variable(own).unwrap();
     let resender = AbortResend::default();
     let mark = send_mark(&gs);
-    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
-    resender.arm(1, WirePolicy::Untimed, None, mark);
+    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::UNTIMED).unwrap();
+    resender.arm(1, WirePolicy::UNTIMED, None, mark);
     let pressed = now.load(Ordering::Relaxed);
     while now.load(Ordering::Relaxed) < pressed + 2_000 {
         let t = now.load(Ordering::Relaxed);
@@ -1237,7 +1237,7 @@ fn another_aborts_traffic_does_not_count_as_reaching_a_board() {
         armed.extra_sent |= FC;
         armed.extra_verify = Some((FC, t0));
     }
-    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::Untimed).unwrap();
+    crate::telemetry_task::queue_manual_abort_wire_receipted(&gs, WirePolicy::UNTIMED).unwrap();
     while now.load(Ordering::Relaxed) < t0 + 1_500 {
         pump(10);
         resender.step(

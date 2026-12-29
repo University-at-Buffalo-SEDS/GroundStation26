@@ -196,7 +196,7 @@ pub(super) fn rocket_side_abort_frames() -> Vec<(&'static str, Vec<u8>)> {
     for _ in 0..4 {
         crate::telemetry_task::queue_manual_abort_wire_receipted(
             &rrls,
-            crate::manual_abort_intent::WirePolicy::Untimed,
+            crate::manual_abort_intent::WirePolicy::UNTIMED,
         )
         .unwrap();
         for _ in 0..5 {

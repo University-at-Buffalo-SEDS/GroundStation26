@@ -16,7 +16,7 @@ async fn manual_utc_missing_busy_rrls_and_first_max_histories_select_only_legacy
         assert!(crate::manual_abort_utc::publish_claim(&state, &router, &mut claim).unwrap());
         assert_eq!(
             claim.wire(),
-            Some(crate::manual_abort_intent::WirePolicy::Untimed)
+            Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
         );
         claim.accepted();
     };
@@ -74,7 +74,7 @@ async fn manual_utc_missing_busy_rrls_and_first_max_histories_select_only_legacy
     );
     assert_eq!(
         claim.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     claim.accepted();
 }
@@ -115,7 +115,7 @@ async fn manual_utc_actual_clock_record_revision_invalidates_cached_selection() 
     assert!(crate::manual_abort_utc::publish_claim(&state, &router, &mut claim).unwrap());
     assert_eq!(
         claim.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     claim.accepted();
 }
@@ -173,7 +173,7 @@ async fn manual_utc_authorized_proxy_remains_untimed_with_eligible_primary_cache
     assert!(crate::manual_abort_utc::publish_claim(&state, &router, &mut proxy).unwrap());
     assert_eq!(
         proxy.wire(),
-        Some(crate::manual_abort_intent::WirePolicy::Untimed)
+        Some(crate::manual_abort_intent::WirePolicy::UNTIMED)
     );
     proxy.accepted();
     assert_eq!(
@@ -497,5 +497,55 @@ async fn board_abort_managed_cache_keeps_original_board_provenance_without_overw
         } else {
             4
         }
+    );
+}
+/// A20: an untimed ABORT's header stamp must be newer than the Reset the
+/// boards hold as their floor (`source < floor` retires it). On a station
+/// that comes back on a clock behind its journal's last Reset boundary, the
+/// header stays 0 (acts in full on every board); a stamp past it is used.
+#[tokio::test]
+async fn untimed_header_is_never_at_or_below_the_journal_reset_boundary() {
+    if isolated("untimed_header_is_never_at_or_below_the_journal_reset_boundary") {
+        return;
+    }
+    let fixture = Fixture::new().await;
+    completed_manual_cohort(&fixture).await;
+    let state = fixture.state();
+    let boundary = state
+        .launch_history
+        .lock()
+        .unwrap()
+        .recovery_pending_ref()
+        .unwrap()
+        .origin();
+    assert!(boundary.ms > crate::network_stamp::UTC_2020_MS);
+    let at = |ms: i64| {
+        let router = sedsnet::router::Router::new_with_clock(
+            sedsnet::router::RouterConfig::new([])
+                .with_sender("GS")
+                .with_timesync(sedsnet::timesync::TimeSyncConfig {
+                    role: sedsnet::timesync::TimeSyncRole::Source,
+                    priority: 50,
+                    ..Default::default()
+                }),
+            Box::new(|| 10_000),
+        );
+        router.raise_network_time_epoch(boundary.epoch);
+        router
+            .try_set_local_network_time(sedsnet::timesync::PartialNetworkTime::from_unix_ms(
+                ms as u64,
+            ))
+            .unwrap();
+        assert_eq!(router.network_time_epoch(), boundary.epoch);
+        crate::manual_abort_utc::untimed_header_sample(&state, &router)
+    };
+    assert_eq!(at(boundary.ms - 60_000), None);
+    assert_eq!(at(boundary.ms), None, "equal is not newer");
+    assert_eq!(
+        at(boundary.ms + 1),
+        Some(crate::network_stamp::Stamp::new(
+            boundary.epoch,
+            boundary.ms + 1
+        ))
     );
 }

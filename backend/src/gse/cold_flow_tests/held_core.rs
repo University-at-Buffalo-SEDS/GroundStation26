@@ -411,7 +411,7 @@ async fn actual_cold_flow_held_core_preserves_run_packet_and_stop_revokes() {
             let router = f.state.topology_router.get().unwrap();
             crate::telemetry_task::queue_manual_abort_wire(
                 router,
-                crate::manual_abort_intent::WirePolicy::Untimed,
+                crate::manual_abort_intent::WirePolicy::UNTIMED,
             )
             .unwrap();
             assert!(

@@ -133,7 +133,7 @@ impl LocalStopAdmission {
                 .is_some_and(|owner| std::ptr::eq(owner.as_ref(), router))
             && self.timestamp
                 == match self.wire {
-                    WirePolicy::Untimed => 0,
+                    WirePolicy::Untimed(header) => header.ms.max(0) as u64,
                     WirePolicy::KnownUtc(original) => original.ms as u64,
                 }
     }
@@ -231,10 +231,15 @@ fn publish_claim_receipt(
     claim: &mut Claim,
 ) -> sedsnet::TelemetryResult<Option<LocalStopAdmission>> {
     let generation = crate::gse::automatic_generation(state);
-    let wire = if let Some(wire) = claim.wire() {
+    let wire = if let Some(wire) = claim.frozen_wire() {
+        // A copy of this press: the very wire (and header stamp) it was
+        // first frozen with.
         wire
     } else {
-        let proposed = if let Some(before) = eligible(state, router) {
+        let proposed = if let Some(WirePolicy::Untimed(_)) = claim.wire() {
+            // A secondary-origin Stop: untimed from its request on.
+            WirePolicy::UNTIMED
+        } else if let Some(before) = eligible(state, router) {
             // No new application lock is held over this existing SDK API.
             let sample = crate::system_clock::required_control_network_stamp(router).ok();
             let after = eligible(state, router);
@@ -248,12 +253,17 @@ fn publish_claim_receipt(
                 {
                     WirePolicy::KnownUtc(original)
                 }
-                _ => WirePolicy::Untimed,
+                _ => WirePolicy::UNTIMED,
             }
         } else {
-            WirePolicy::Untimed
+            WirePolicy::UNTIMED
         };
-        let Some(wire) = claim.freeze_wire(proposed) else {
+        // Sampled outside every intent lock, as the known original above.
+        let header = match proposed {
+            WirePolicy::Untimed(_) => untimed_header_sample(state, router),
+            WirePolicy::KnownUtc(_) => None,
+        };
+        let Some(wire) = claim.freeze_wire(proposed, header) else {
             return Ok(None);
         };
         wire
@@ -269,6 +279,58 @@ fn publish_claim_receipt(
         sender,
         timestamp,
     }))
+}
+/// The network stamp an untimed press's ABORT header may carry, read now
+/// (A20: the boards key an untimed ABORT on its header stamp and retire a
+/// copy stamped before a completed Reset, `source < floor`). `None` (the
+/// header stays 0, which every board acts on in full) unless the stamp is
+/// provably newer than every Reset a board can hold as its floor:
+///
+/// - network UTC with its epoch, read together, on a node whose time base is
+///   not behind the network's (`newest_seen_epoch`); epochs only grow and a
+///   node never steps back inside one, so on this station's clock it is
+///   newer than every Reset this process stamped before;
+/// - on a primary, newer than the Reset boundary its healthy journal
+///   retains (a restart may come back on a host clock that went back);
+/// - on an RRLS, which issues no Reset, only while it follows the network's
+///   time (synced, not leading, not holding): its stamps are then in the
+///   station's time base, whose Resets it is judged against.
+///
+/// Never waits: a busy journal gives `None`.
+pub(crate) fn untimed_header_sample(
+    state: &AppState,
+    router: &Router,
+) -> Option<crate::network_stamp::Stamp> {
+    let stamp = crate::system_clock::required_control_network_stamp(router).ok()?;
+    let rrls = crate::rrls::is_rrls();
+    if !time_base_keys(&router.timesync_status()?, stamp, rrls) {
+        return None;
+    }
+    if rrls {
+        return Some(stamp);
+    }
+    let history = state.launch_history.try_lock().ok()?;
+    // A journal that cannot be trusted proves nothing (the same health the
+    // recovery boundary admission needs, `retained_boundary`).
+    history.retained_manual_utc_ceiling().ok()?;
+    let retained = history.recovery_pending_ref().map(|marker| marker.origin());
+    retained
+        .is_none_or(|boundary| stamp > boundary)
+        .then_some(stamp)
+}
+/// Whether `stamp`, read on a router in `status`, is in the network's time
+/// base: UTC, read in the router's current epoch, which is not behind any
+/// epoch heard; on an RRLS also only while it follows (synced, neither
+/// leading nor holding).
+fn time_base_keys(
+    status: &sedsnet::timesync::TimeSyncStatus,
+    stamp: crate::network_stamp::Stamp,
+    rrls: bool,
+) -> bool {
+    stamp.ms >= crate::network_stamp::UTC_2020_MS
+        && status.epoch == stamp.epoch
+        && status.newest_seen_epoch <= status.epoch
+        && (!rrls || (!status.is_reference && !status.holding && status.state.is_synced()))
 }
 struct Reservation(Arc<AppState>);
 impl Drop for Reservation {
@@ -436,4 +498,8 @@ mod local_stop_sdk_tests {
 #[cfg(test)]
 mod rrls_takeover_abort_tests {
     include!("rrls_takeover_abort_tests.rs");
+}
+#[cfg(test)]
+mod untimed_abort_stamp_tests {
+    include!("untimed_abort_stamp_tests.rs");
 }

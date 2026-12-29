@@ -441,7 +441,7 @@ async fn actual_dummy_http_query_and_all_seven_rpc_recovery() {
         // A real command is never routed through the state-provenance filter.
         crate::telemetry_task::queue_manual_abort_wire(
             &mesh.host,
-            crate::manual_abort_intent::WirePolicy::Untimed,
+            crate::manual_abort_intent::WirePolicy::UNTIMED,
         )
         .unwrap();
         mesh.pump();

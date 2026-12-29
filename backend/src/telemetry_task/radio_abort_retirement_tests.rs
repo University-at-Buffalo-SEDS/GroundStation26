@@ -364,7 +364,7 @@ async fn manual_abort_is_never_retired() {
     let mut bench = Bench::new().await;
     let (id, _, _) = crate::telemetry_task::queue_manual_abort_wire_receipted(
         &bench.router,
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
     )
     .unwrap();
     bench.pump(0);

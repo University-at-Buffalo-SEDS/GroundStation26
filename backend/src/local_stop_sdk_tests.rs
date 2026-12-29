@@ -72,7 +72,7 @@ async fn local_stop_sdk_closed_recovery_blocks_begin_but_still_coherently_stops(
     );
     assert_eq!(
         claim.wire(),
-        Some(WirePolicy::Untimed),
+        Some(WirePolicy::UNTIMED),
         "authenticated secondary-original intent remains untimed"
     );
     claim.accepted();
@@ -82,7 +82,7 @@ async fn local_stop_sdk_queue_refusal_has_no_host_phase_effect() {
     let (state, router) = host().await;
     let mut full = false;
     for _ in 0..10000 {
-        if crate::telemetry_task::queue_manual_abort_wire(&router, WirePolicy::Untimed).is_err() {
+        if crate::telemetry_task::queue_manual_abort_wire(&router, WirePolicy::UNTIMED).is_err() {
             full = true;
             break;
         }

@@ -141,7 +141,7 @@ fn a_press_after_pilot_gets_no_sticky_radio_copies() {
     set_ended_for_test(false);
     resend.arm(
         1,
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
         None,
         crate::manual_abort_resend::send_mark_routed_for_test(),
     );
@@ -155,7 +155,7 @@ fn a_press_after_pilot_gets_no_sticky_radio_copies() {
     set_ended_for_test(true);
     resend.arm(
         2,
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
         None,
         crate::manual_abort_resend::send_mark_routed_for_test(),
     );
@@ -401,7 +401,7 @@ fn now_ms() -> i64 {
 fn arm_abort(state: &AppState) {
     state.abort_resend.arm(
         1,
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
         None,
         crate::manual_abort_resend::send_mark_routed_for_test(),
     );
@@ -901,7 +901,7 @@ async fn a_press_before_pilot_keeps_its_one_delivery_and_its_flight_state() {
         return;
     }
     use crate::manual_abort_resend::{AbortResend, SendMark};
-    let wire = crate::manual_abort_intent::WirePolicy::Untimed;
+    let wire = crate::manual_abort_intent::WirePolicy::UNTIMED;
     let press = AbortResend::default();
     press.arm(1, wire, None, SendMark::default());
     assert!(

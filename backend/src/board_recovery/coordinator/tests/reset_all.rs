@@ -328,7 +328,7 @@ async fn prepare_refuses_while_an_abort_is_still_being_delivered_and_rearms_the_
     }
     state.abort_resend.arm(
         state.manual_abort_intent.epoch(),
-        crate::manual_abort_intent::WirePolicy::Untimed,
+        crate::manual_abort_intent::WirePolicy::UNTIMED,
         None,
         crate::manual_abort_resend::send_mark_routed_for_test(),
     );

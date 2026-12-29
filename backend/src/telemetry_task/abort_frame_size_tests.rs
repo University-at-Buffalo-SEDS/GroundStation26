@@ -183,7 +183,15 @@ fn every_abort_the_station_builds_fits_one_radio_frame() {
     for (case, wire, payload) in [
         (
             "operator, untimed",
-            crate::manual_abort_intent::WirePolicy::Untimed,
+            crate::manual_abort_intent::WirePolicy::UNTIMED,
+            commands::MANUAL_ABORT_PREFIX.to_string(),
+        ),
+        (
+            "operator, untimed with its header stamp (A20)",
+            crate::manual_abort_intent::WirePolicy::Untimed(crate::network_stamp::Stamp::new(
+                u16::MAX,
+                crate::network_stamp::MAX_KEYED_MS - 1,
+            )),
             commands::MANUAL_ABORT_PREFIX.to_string(),
         ),
         (
@@ -212,4 +220,59 @@ fn every_abort_the_station_builds_fits_one_radio_frame() {
         });
         assert_one_frame("command path", &frames, &received, expected.as_bytes());
     }
+}
+
+/// A20: the untimed operator ABORT now carries a real header stamp (a 6 B
+/// varint for today's UTC instead of 1 B for 0). Its frame is still one byte
+/// shorter than the known-UTC ABORT with the same stamp (its marker lacks the
+/// `K`), which every slot budget already covers; only the timestamp field
+/// grows. Printed: the radio frames before (header 0) and after.
+#[test]
+fn a_stamped_untimed_abort_is_never_larger_than_a_known_utc_abort() {
+    use crate::manual_abort_intent::WirePolicy;
+    use crate::network_stamp::Stamp;
+    crate::telemetry_schema::initialize().unwrap();
+    let router = Router::new_with_clock(RouterConfig::new([]).with_sender("GS"), Box::new(|| 0));
+    let packed = |wire: WirePolicy| {
+        // The same (widest) nonce for every form: only the stamp and the
+        // marker differ.
+        let packet = commands::manual_abort_packet(&router, wire)
+            .unwrap()
+            .with_nonce(16_383);
+        sedsnet::wire_format::pack_packet(&packet).len()
+    };
+    for stamp in [
+        Stamp::new(0, 1_800_000_000_000),
+        Stamp::new(7, 1_800_000_000_000),
+        Stamp::new(u16::MAX - 1, crate::network_stamp::MAX_KEYED_MS - 1),
+    ] {
+        let untimed = packed(WirePolicy::Untimed(stamp));
+        let known = packed(WirePolicy::KnownUtc(stamp));
+        assert_eq!(untimed + 1, known, "{stamp:?}");
+    }
+    let before = packed(WirePolicy::UNTIMED);
+    let after = packed(WirePolicy::Untimed(Stamp::new(0, 1_800_000_000_000)));
+    let known = packed(WirePolicy::KnownUtc(Stamp::new(0, 1_800_000_000_000)));
+    assert_eq!(after, before + 5, "0 (1 B) -> today's UTC ms (6 B)");
+    let radio = |wire: WirePolicy| {
+        let (frames, received) = radio_abort(move |gs| {
+            commands::queue_manual_abort_wire_receipted(gs, wire).unwrap();
+        });
+        let marker = match wire {
+            WirePolicy::Untimed(_) => commands::MANUAL_ABORT_PREFIX.to_string(),
+            WirePolicy::KnownUtc(_) => format!("{}K", commands::MANUAL_ABORT_PREFIX),
+        };
+        assert!(received.iter().any(|p| p == marker.as_bytes()));
+        frames.iter().map(Vec::len).max().unwrap()
+    };
+    let (radio_before, radio_after) = (
+        radio(WirePolicy::UNTIMED),
+        radio(WirePolicy::Untimed(Stamp::new(0, 1_800_000_000_000))),
+    );
+    let radio_known = radio(WirePolicy::KnownUtc(Stamp::new(0, 1_800_000_000_000)));
+    eprintln!(
+        "untimed ABORT SDK frame {before} B -> {after} B (known UTC {known} B); radio frame {radio_before} B -> {radio_after} B (known UTC {radio_known} B, limit {})",
+        crate::RADIO_SIDE_MAX_FRAME_BYTES
+    );
+    assert!(radio_after <= crate::RADIO_SIDE_MAX_FRAME_BYTES);
 }
