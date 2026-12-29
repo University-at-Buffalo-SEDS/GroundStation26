@@ -237,14 +237,28 @@ fn is_row_key(stored: &str) -> bool {
 /// force. Digest rows are left alone, so a second run changes nothing.
 /// Returns how many rows were rewritten; no token is logged.
 pub async fn hash_raw_session_rows(db: &SqlitePool) -> Result<u64, sqlx::Error> {
-    let mut tx = db.begin().await?;
+    // Take the write lock at once: a second station process starting at the
+    // same moment waits for it instead of failing on a lock upgrade.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let stored: Vec<String> = sqlx::query_scalar("SELECT token FROM auth_sessions")
         .fetch_all(&mut *tx)
         .await?;
     let mut rewritten = 0;
     for raw in stored.iter().filter(|t| !is_row_key(t)) {
-        // A digest row for the same token already present wins over the raw one.
         let key = session_row_key(raw);
+        // A digest row for the same token already exists (a downgrade, then
+        // an upgrade again): keep one row, revoked if either row is revoked,
+        // so a paired session signed out on the older build stays out.
+        sqlx::query(
+            "UPDATE auth_sessions SET session_type='revoked', can_view_data=0, can_send_commands=0, \
+             expires_at_ms=MAX(expires_at_ms, (SELECT expires_at_ms FROM auth_sessions WHERE token = ?)) \
+             WHERE token = ? AND EXISTS(SELECT 1 FROM auth_sessions WHERE token = ? AND session_type='revoked')",
+        )
+        .bind(raw)
+        .bind(&key)
+        .bind(raw)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM auth_sessions WHERE token = ? AND EXISTS(SELECT 1 FROM auth_sessions WHERE token = ?)")
             .bind(raw)
             .bind(&key)

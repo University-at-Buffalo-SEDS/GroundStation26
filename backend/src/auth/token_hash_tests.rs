@@ -299,3 +299,69 @@ async fn upload_tokens_store_only_the_digest_and_list_revoke_and_expire() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn a_revoked_row_wins_when_raw_and_digest_rows_meet() {
+    // Downgrade, sign-out on the older build, upgrade again: the tombstone
+    // may sit in either row; the one row kept must stay revoked.
+    let s = station().await;
+    for (raw, raw_type, digest_type) in [
+        ("paired1.raw-revoked.sig", "revoked", "session"),
+        ("paired1.digest-revoked.sig", "session", "revoked"),
+        ("paired1.both-live.sig", "session", "session"),
+    ] {
+        for (key, kind, expires) in [
+            (raw.to_string(), raw_type, 9_999_999_999_999_i64),
+            (format!("gsa1h:{}", digest_hex(raw)), digest_type, 5_000),
+        ] {
+            let live = (kind != "revoked") as i64;
+            sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'pilot',?,?,?,0,?)")
+                .bind(key)
+                .bind(kind)
+                .bind(live)
+                .bind(live)
+                .bind(expires)
+                .execute(&s.db)
+                .await
+                .unwrap();
+        }
+    }
+    crate::ensure_auth_sessions_table(&s.db).await.unwrap();
+    let rows: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT token, session_type, can_view_data, can_send_commands, expires_at_ms FROM auth_sessions",
+    )
+    .fetch_all(&s.db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3);
+    let row = |raw: &str| {
+        let key = format!("gsa1h:{}", digest_hex(raw));
+        rows.iter().find(|r| r.0 == key).cloned().unwrap()
+    };
+    let raw_revoked = row("paired1.raw-revoked.sig");
+    assert_eq!(
+        (raw_revoked.1.as_str(), raw_revoked.2, raw_revoked.3),
+        ("revoked", 0, 0)
+    );
+    // The tombstone lasts as long as the longer of the two rows.
+    assert_eq!(raw_revoked.4, 9_999_999_999_999);
+    let digest_revoked = row("paired1.digest-revoked.sig");
+    assert_eq!(
+        (
+            digest_revoked.1.as_str(),
+            digest_revoked.2,
+            digest_revoked.3
+        ),
+        ("revoked", 0, 0)
+    );
+    let live = row("paired1.both-live.sig");
+    assert_eq!((live.1.as_str(), live.2), ("session", 1));
+    // Idempotent.
+    crate::ensure_auth_sessions_table(&s.db).await.unwrap();
+    let again: Vec<(String, String)> =
+        sqlx::query_as("SELECT token, session_type FROM auth_sessions")
+            .fetch_all(&s.db)
+            .await
+            .unwrap();
+    assert_eq!(again.len(), 3);
+}
