@@ -300,6 +300,15 @@ async fn upload_tokens_store_only_the_digest_and_list_revoke_and_expire() {
     );
 }
 
+async fn session_rows(db: &SqlitePool) -> Vec<(String, String, i64, i64, i64)> {
+    sqlx::query_as(
+        "SELECT token, session_type, can_view_data, can_send_commands, expires_at_ms FROM auth_sessions ORDER BY token",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn a_revoked_row_wins_when_raw_and_digest_rows_meet() {
     // Downgrade, sign-out on the older build, upgrade again: the tombstone
@@ -309,31 +318,29 @@ async fn a_revoked_row_wins_when_raw_and_digest_rows_meet() {
         ("paired1.raw-revoked.sig", "revoked", "session"),
         ("paired1.digest-revoked.sig", "session", "revoked"),
         ("paired1.both-live.sig", "session", "session"),
+        ("paired1.both-revoked.sig", "revoked", "revoked"),
     ] {
-        for (key, kind, expires) in [
-            (raw.to_string(), raw_type, 9_999_999_999_999_i64),
-            (format!("gsa1h:{}", digest_hex(raw)), digest_type, 5_000),
+        // The raw row may not send commands and lasts longer, so a kept
+        // digest row that took either value from it would show.
+        for (key, kind, commands, expires) in [
+            (raw.to_string(), raw_type, 0_i64, 9_999_999_999_999_i64),
+            (format!("gsa1h:{}", digest_hex(raw)), digest_type, 1, 5_000),
         ] {
             let live = (kind != "revoked") as i64;
             sqlx::query("INSERT INTO auth_sessions(token,username,session_type,can_view_data,can_send_commands,created_at_ms,expires_at_ms) VALUES(?,'pilot',?,?,?,0,?)")
                 .bind(key)
                 .bind(kind)
                 .bind(live)
-                .bind(live)
+                .bind(live * commands)
                 .bind(expires)
                 .execute(&s.db)
                 .await
                 .unwrap();
         }
     }
-    crate::ensure_auth_sessions_table(&s.db).await.unwrap();
-    let rows: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT token, session_type, can_view_data, can_send_commands, expires_at_ms FROM auth_sessions",
-    )
-    .fetch_all(&s.db)
-    .await
-    .unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(hash_raw_session_rows(&s.db).await.unwrap(), 4);
+    let rows = session_rows(&s.db).await;
+    assert_eq!(rows.len(), 4);
     let row = |raw: &str| {
         let key = format!("gsa1h:{}", digest_hex(raw));
         rows.iter().find(|r| r.0 == key).cloned().unwrap()
@@ -354,14 +361,26 @@ async fn a_revoked_row_wins_when_raw_and_digest_rows_meet() {
         ),
         ("revoked", 0, 0)
     );
+    assert_eq!(digest_revoked.4, 5_000);
+    // Both live: the digest row is kept exactly as it was.
     let live = row("paired1.both-live.sig");
-    assert_eq!((live.1.as_str(), live.2), ("session", 1));
-    // Idempotent.
+    assert_eq!(
+        (live.1.as_str(), live.2, live.3, live.4),
+        ("session", 1, 1, 5_000)
+    );
+    let both_revoked = row("paired1.both-revoked.sig");
+    assert_eq!(
+        (
+            both_revoked.1.as_str(),
+            both_revoked.2,
+            both_revoked.3,
+            both_revoked.4
+        ),
+        ("revoked", 0, 0, 9_999_999_999_999)
+    );
+    // Idempotent: a second run, and a restart, rewrite nothing.
+    assert_eq!(hash_raw_session_rows(&s.db).await.unwrap(), 0);
+    assert_eq!(session_rows(&s.db).await, rows);
     crate::ensure_auth_sessions_table(&s.db).await.unwrap();
-    let again: Vec<(String, String)> =
-        sqlx::query_as("SELECT token, session_type FROM auth_sessions")
-            .fetch_all(&s.db)
-            .await
-            .unwrap();
-    assert_eq!(again.len(), 3);
+    assert_eq!(session_rows(&s.db).await, rows);
 }
