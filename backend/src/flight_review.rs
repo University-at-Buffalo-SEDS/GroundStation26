@@ -272,6 +272,8 @@ fn archive_report(
         measured_thrust_label: String::new(),
         comparison: Vec::new(),
         channels: record.channels.clone(),
+        // The archived curve is the record's own, not computed with its marks.
+        unreliable_readings: Vec::new(),
         samples_csv: None,
     }
     .with_comparison()

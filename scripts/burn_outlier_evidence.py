@@ -18,7 +18,10 @@ test that is ignored unless asked for) and runs it: for every recording the
 report's total impulse, peak thrust, burn time, lower-bound mark and flags,
 and every KG1000 reading the report left out of its window with the reason.
 A version from before the screen was written down (scripts' `VARIANTS`) gets
-a copy of the rule it had, so its drops are listed by the same reasons.
+a copy of the rule it had, so its drops are listed by the same reasons; one
+from before the marks of unreliable readings (`burn_report/marks.rs`) gets
+the screen without them. The current version applies the marks the shipped
+fire archive seeds carry (reason `marked`).
 
 The first version is the reference; table.md lists every fire's numbers per
 version, the drops by reason and their time ranges, and the fires whose
@@ -51,7 +54,7 @@ BEGIN, END = "// evidence-screen-begin", "// evidence-screen-end"
 # valid range, readings within 60 ms of one, readings more than 40 kg or 35 %
 # from their 7-reading median. `{valid}`, `{prepare}` and `{rating}` differ.
 OLD_SCREEN = """
-fn screen(_inputs: &Inputs, window: &[(f64, f64, Option<f64>)]) -> Vec<Drop> {
+fn screen(_inputs: &Inputs, _t0: i64, window: &[(f64, f64, Option<f64>)]) -> Vec<Drop> {
     let (lo, hi) = {valid};
     let raw: Vec<(f64, f64)> = window
         .iter()
@@ -94,6 +97,30 @@ fn rating(inputs: &Inputs, s: &Sample) -> Option<f64> {
 }
 """
 
+# The versions with `thrust::screen_kg1000` but from before the marks of
+# unreliable readings (`burn_report/marks.rs`): the screen without them.
+SCREEN_NO_MARKS = """
+fn screen(inputs: &Inputs, _t0: i64, window: &[(f64, f64, Option<f64>)]) -> Vec<Drop> {
+    let raw: Vec<(f64, f64)> = window
+        .iter()
+        .map(|&(t, v, above)| (t, if above.is_some() { f64::INFINITY } else { v }))
+        .collect();
+    thrust::screen_kg1000(&raw, &inputs.thrust_config())
+        .dropped
+        .into_iter()
+        .map(|(t_s, value, reason)| Drop { t_s, value, reason: reason.to_owned() })
+        .collect()
+}
+
+fn prepare(inputs: &mut Inputs) {
+    inputs.set_station_ratings();
+}
+
+fn rating(inputs: &Inputs, s: &Sample) -> Option<f64> {
+    inputs.kg1000_rating(s.source).filter(|r| s.value > *r)
+}
+"""
+
 VARIANTS = {
     # dev before the ratings: every reading from 600 kg up was a rail.
     "fixed_600": dict(valid="(-50.0, 600.0)", prepare="let _ = inputs;",
@@ -106,9 +133,10 @@ VARIANTS = {
 
 
 def variant(tree: Path) -> str | None:
-    """Which copied rule a version needs; None: it has the screen itself."""
+    """Which copied rule a version needs; None: it has the screen and the
+    marks itself."""
     if "fn screen_kg1000" in (tree / THRUST).read_text():
-        return None
+        return None if "fn thrust_config_at" in (tree / BURN_REPORT).read_text() else "no_marks"
     return "rated" if "kg1000_rated_kg" in (tree / BURN_REPORT).read_text() else "fixed_600"
 
 
@@ -119,8 +147,8 @@ def evidence_source(tree: Path) -> str:
     if kind is None:
         return text
     start, end = text.index(BEGIN), text.index(END)
-    body = OLD_SCREEN
-    for key, value in VARIANTS[kind].items():
+    body = SCREEN_NO_MARKS if kind == "no_marks" else OLD_SCREEN
+    for key, value in VARIANTS.get(kind, {}).items():
         body = body.replace("{" + key + "}", value)
     return text[: start + len(BEGIN)] + "\n" + body.strip("\n") + "\n" + text[end:]
 

@@ -4,7 +4,7 @@
 use super::tests::{Stand, burn};
 use super::*;
 
-const T0: i64 = 1_900_000_000_000;
+pub(crate) const T0: i64 = 1_900_000_000_000;
 
 pub(crate) fn meta() -> Meta {
     Meta {

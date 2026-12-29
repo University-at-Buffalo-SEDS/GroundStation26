@@ -66,8 +66,12 @@ mod htfp_only_tests;
 mod ignition;
 #[cfg(test)]
 mod kg1000_range_tests;
+pub(crate) mod marks;
+#[cfg(test)]
+mod marks_tests;
 pub(crate) mod merge;
 mod missing;
+mod over_range;
 pub(crate) mod phases;
 #[cfg(test)]
 pub(crate) mod phases_tests;
@@ -85,6 +89,9 @@ use capture_inputs::read_capture_telemetry;
 pub(crate) use capture_inputs::{daq_rows, external_kg50_note, external_rows};
 pub(crate) use ignition::ignition_reference;
 use ignition::{ignition, overloads};
+pub(crate) use over_range::{
+    OVER_RANGE_BRIDGE_MAX_MS, OVER_RANGE_BRIDGE_MAX_SAMPLES, OverRangeGap, over_range_gaps,
+};
 pub(crate) use routes::routes;
 #[cfg(test)]
 use store::RUNTIME;
@@ -289,6 +296,10 @@ pub struct BurnReport {
     /// covers (`channels.rs`). Empty for reports made before it existed.
     #[serde(default)]
     pub channels: Vec<channels::ChannelRecord>,
+    /// Load-cell readings marked unreliable for this fire in the fire archive
+    /// and left out (`marks.rs`, flag `readings_marked_unreliable`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreliable_readings: Vec<marks::UnreliableReadings>,
     /// The merged samples at full rate with provenance
     /// ([`channels::samples_csv`]); written beside the report, never served
     /// inside it.
@@ -364,59 +375,6 @@ pub(crate) fn detect_phases(
         },
         &phases::Params::default(),
     )
-}
-
-/// An over-range stretch this short is bridged by the curve (its samples are
-/// left out and the neighbours carry the curve): at most this many samples
-/// and this long. 2 samples / 5 ms at the DAQ's 1 kHz raw rate is a quarter
-/// of the 20 ms publish bin and far below the motor's ~100 ms thrust rise,
-/// so leaving it out changes the impulse by well under 0.1 %; anything
-/// longer can hide the thrust peak and is reported as a gap instead.
-pub(crate) const OVER_RANGE_BRIDGE_MAX_SAMPLES: usize = 2;
-pub(crate) const OVER_RANGE_BRIDGE_MAX_MS: i64 = 5;
-
-/// One over-range stretch of a channel: consecutive over-range samples.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct OverRangeGap {
-    pub start_ms: i64,
-    pub end_ms: i64,
-    pub samples: usize,
-    pub low: bool,
-}
-
-impl OverRangeGap {
-    pub(crate) fn bridged(&self) -> bool {
-        self.samples <= OVER_RANGE_BRIDGE_MAX_SAMPLES
-            && self.end_ms - self.start_ms <= OVER_RANGE_BRIDGE_MAX_MS
-    }
-}
-
-/// Over-range stretches of a time-sorted series whose over-range samples are
-/// ±Inf markers.
-pub(crate) fn over_range_gaps(series: &[Sample]) -> Vec<OverRangeGap> {
-    let mut gaps: Vec<OverRangeGap> = Vec::new();
-    let mut open = false;
-    for s in series {
-        if s.value.is_infinite() {
-            match gaps.last_mut() {
-                Some(gap) if open => {
-                    gap.end_ms = s.t_ms;
-                    gap.samples += 1;
-                    gap.low |= s.value < 0.0;
-                }
-                _ => gaps.push(OverRangeGap {
-                    start_ms: s.t_ms,
-                    end_ms: s.t_ms,
-                    samples: 1,
-                    low: s.value < 0.0,
-                }),
-            }
-            open = true;
-        } else {
-            open = false;
-        }
-    }
-    gaps
 }
 
 /// The motor provider's prediction of a burn (docs/motor-provider.md): FlightForge or the built-in hybrid motor
@@ -594,6 +552,9 @@ pub(crate) struct Inputs {
     /// [`thrust::Config`].
     pub kg1000_spike_ratio: Option<f64>,
     pub kg1000_spike_floor_kg: Option<f64>,
+    /// The fire archive's marks of unreliable readings (`marks.rs`): those of
+    /// the record whose ignition matches the burn's are applied.
+    pub marks: Vec<marks::FireMarks>,
 }
 
 impl Inputs {
@@ -622,6 +583,15 @@ impl Inputs {
             spike_ratio: self.kg1000_spike_ratio.unwrap_or(d.spike_ratio),
             spike_floor_kg: self.kg1000_spike_floor_kg.unwrap_or(d.spike_floor_kg),
             ..d
+        }
+    }
+    /// [`Inputs::thrust_config`] for the burn with ignition reference `t0`:
+    /// with the KG1000 spans marked unreliable for that fire.
+    pub(crate) fn thrust_config_at(&self, t0: i64) -> thrust::Config {
+        let marks = marks::for_burn(&self.marks, t0);
+        thrust::Config {
+            marked_kg1000: marks::spans(&marks, marks::KG1000),
+            ..self.thrust_config()
         }
     }
     /// The rated load of the 1000 kg cell a reading came from.
@@ -898,11 +868,15 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         .iter()
         .map(|&(t, v, above)| (t, if above.is_some() { f64::INFINITY } else { v }))
         .collect();
-    let kg50 = rel(Channel::Kg50);
+    // Readings marked unreliable for this fire (marks.rs) are left out.
+    let unreliable_readings = marks::for_burn(&inputs.marks, t0);
+    let kg50_marked = marks::spans(&unreliable_readings, marks::KG50);
+    let mut kg50 = rel(Channel::Kg50);
+    kg50.retain(|p| !marks::marked(&kg50_marked, p.0));
     if kg50.is_empty() && kg1000.is_empty() {
         return Err(missing::NO_LOAD_CELLS.into());
     }
-    let cfg = inputs.thrust_config();
+    let cfg = inputs.thrust_config_at(t0);
     let thrust = thrust::extract(&kg1000, &kg50, &cfg)?;
     let incomplete = (!thrust.incomplete.is_empty()).then(|| {
         format!(
@@ -915,6 +889,22 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         .iter()
         .map(|why| Flag::new(INCOMPLETE, "bad", why.clone()))
         .chain(thrust.flags.clone())
+        .chain(marks::flag(
+            &unreliable_readings,
+            marks::not_applied(&inputs.marks, t0),
+            |channel| {
+                let series = if channel == marks::KG50 {
+                    rel(Channel::Kg50)
+                } else {
+                    kg1000.clone()
+                };
+                series
+                    .iter()
+                    .map(|p| p.0)
+                    .filter(|t| *t >= -1.0 && *t <= cfg.end_s)
+                    .collect()
+            },
+        ))
         .collect();
     let kg50_absent = thrust.kg50_absent;
     if kg50_absent {
@@ -1362,6 +1352,7 @@ pub(crate) fn compute(inputs: &Inputs, mut meta: Meta) -> Result<BurnReport, Str
         measured_thrust_label: String::new(),
         comparison: Vec::new(),
         channels: channel_records,
+        unreliable_readings,
         samples_csv,
     }
     .with_motor_setup(crate::motor_provider::review_setup(stamp, purpose))

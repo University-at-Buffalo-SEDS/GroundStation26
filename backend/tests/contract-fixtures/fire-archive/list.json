@@ -377,6 +377,14 @@
       "tank_psi_at_ignition": 404.1,
       "tank_psi_max": 404.8,
       "tank_temp_c": null,
+      "unreliable_readings": [
+        {
+          "channel": "kg1000",
+          "from_s": 0.0,
+          "reason": "The first second of this fire is not trusted: the KG1000 open lead swung between floor and clamp and lifted the DAQ's +3V3A reference, so readings between the clamps (390 kg at T+0.78 s among them) cannot be told from real load (docs/loadcell-investigation-2026-11.md section 2; Rylan, 2026-12-28)",
+          "to_s": 1.0
+        }
+      ],
       "weather": null
     },
     {

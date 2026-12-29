@@ -6,7 +6,9 @@
 //! `BURN_EVIDENCE_PATHS`: recordings separated by `;` (a capture folder with
 //! its `manifest.json`, or a station recording `.db`). `BURN_EVIDENCE_OUT`:
 //! the folder the JSON goes to. `BURN_EVIDENCE_DUMP=1` also writes each
-//! fire's load-cell and pressure channels as CSV (s from ignition).
+//! fire's load-cell and pressure channels as CSV (s from ignition). The
+//! marks of unreliable readings are the shipped fire archive seeds' (a
+//! station applies its own archive's).
 use super::merge::{Channel, Sample};
 use super::*;
 
@@ -19,13 +21,14 @@ struct Drop {
 
 // evidence-screen-begin
 /// The KG1000 readings the report leaves out of `window` (s from ignition,
-/// kg; the readings the report hands to the thrust extraction).
-fn screen(inputs: &Inputs, window: &[(f64, f64, Option<f64>)]) -> Vec<Drop> {
+/// kg; the readings the report hands to the thrust extraction), with the
+/// fire's marks of unreliable readings (`t0`: the ignition reference).
+fn screen(inputs: &Inputs, t0: i64, window: &[(f64, f64, Option<f64>)]) -> Vec<Drop> {
     let raw: Vec<(f64, f64)> = window
         .iter()
         .map(|&(t, v, above)| (t, if above.is_some() { f64::INFINITY } else { v }))
         .collect();
-    thrust::screen_kg1000(&raw, &inputs.thrust_config())
+    thrust::screen_kg1000(&raw, &inputs.thrust_config_at(t0))
         .dropped
         .into_iter()
         .map(|(t_s, value, reason)| Drop {
@@ -38,6 +41,7 @@ fn screen(inputs: &Inputs, window: &[(f64, f64, Option<f64>)]) -> Vec<Drop> {
 
 fn prepare(inputs: &mut Inputs) {
     inputs.set_station_ratings();
+    inputs.marks = crate::fire_archive::shipped_marks();
 }
 
 fn rating(inputs: &Inputs, s: &Sample) -> Option<f64> {
@@ -134,7 +138,7 @@ async fn burn_outlier_evidence() {
                 window.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let end = thrust::Config::default().end_s;
                 window.retain(|p| p.0 >= -1.0 && p.0 <= end);
-                let drops = screen(&inputs, &window);
+                let drops = screen(&inputs, t0, &window);
                 if dump_channels {
                     dump(&out, &name, &inputs, t0).unwrap();
                 }

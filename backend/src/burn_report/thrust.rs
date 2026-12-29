@@ -126,6 +126,9 @@ pub(crate) struct Config {
     pub end_s: f64,
     /// Scale on the KG50 term (1 = the recorded KG50 calibration).
     pub kg50_scale: f64,
+    /// Spans of KG1000 readings marked unreliable for this fire (s; the fire
+    /// archive's marks, `marks.rs`): left out as `marked`.
+    pub marked_kg1000: Vec<(f64, f64)>,
 }
 
 impl Default for Config {
@@ -142,6 +145,7 @@ impl Default for Config {
             kg1000_baseline_window: (7.0, 11.0),
             end_s: 12.0,
             kg50_scale: 1.0,
+            marked_kg1000: Vec::new(),
         }
     }
 }
@@ -183,6 +187,14 @@ pub struct Thrust {
     /// reading and nothing derived from it holds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kg50_post_unmeasured: bool,
+    /// KG1000 readings the screen would have kept that were left out because
+    /// they lie in a span marked unreliable ([`Config::marked_kg1000`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kg1000_marked: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A load still on a cell at its last reading (kg over its zero), and the
@@ -301,7 +313,10 @@ pub(crate) struct Screen {
     /// (t s, kg, reason): `rail` (outside the valid range: below the cell's
     /// rest, or above its rating), `near_rail` (within [`RAIL_NEIGHBOURS`]
     /// readings of one), `spike` (a burst of fewer than [`PERSIST_SAMPLES`] readings off
-    /// its median by more than `spike_ratio`).
+    /// its median by more than `spike_ratio`), `marked` (in a span marked
+    /// unreliable for this fire, [`Config::marked_kg1000`]; a reading is
+    /// marked only when no other reason drops it, and it never makes its
+    /// neighbours suspect).
     pub dropped: Vec<(f64, f64, &'static str)>,
 }
 
@@ -339,6 +354,8 @@ pub(crate) fn screen_kg1000(raw: &[(f64, f64)], cfg: &Config) -> Screen {
             dropped.push((t, v, "near_rail"));
         } else if (v - m).abs() > cfg.spike_ratio * m.abs().max(cfg.spike_floor_kg) {
             dropped.push((t, v, "spike"));
+        } else if super::marks::marked(&cfg.marked_kg1000, t) {
+            dropped.push((t, v, "marked"));
         } else {
             good.push((t, v));
         }
@@ -423,6 +440,7 @@ pub(crate) fn extract(
         .collect();
     let screen = screen_kg1000(&k1k_window, cfg);
     let (railed, near) = (screen.count("rail"), screen.count("near_rail"));
+    let kg1000_marked = screen.count("marked");
     let spikes: Vec<(f64, f64)> = screen
         .dropped
         .iter()
@@ -704,10 +722,15 @@ pub(crate) fn extract(
         ));
     }
     if let Some(until) = fill_until {
+        let why = if cfg.marked_kg1000.iter().any(|(a, _)| *a < until) {
+            "unreadable or marked unreliable"
+        } else {
+            "unreadable"
+        };
         flags.push(Flag::new(
             "kg1000_startup_gap",
             "warn",
-            format!("KG1000 unreadable until {until:.2} s; bridged with an assumed ramp ({fill_imp:.0} N s, weighted 60 % in the uncertainty)"),
+            format!("KG1000 {why} until {until:.2} s; bridged with an assumed ramp ({fill_imp:.0} N s, weighted 60 % in the uncertainty)"),
         ));
     }
     let spikes = kg50
@@ -810,5 +833,6 @@ pub(crate) fn extract(
         flags,
         incomplete,
         kg50_post_unmeasured,
+        kg1000_marked,
     })
 }

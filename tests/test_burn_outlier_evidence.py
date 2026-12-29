@@ -26,8 +26,13 @@ def report(impulse, peak=3000.0, burn=5.0, bound=False, drops=()):
 
 class Evidence(unittest.TestCase):
     def test_each_version_gets_its_rule(self):
-        current = tree('pub(crate) fn screen_kg1000(', 'kg1000_rated_kg')
+        current = tree('pub(crate) fn screen_kg1000(', 'kg1000_rated_kg fn thrust_config_at(')
         self.assertEqual(ev.evidence_source(current), (ROOT / ev.EVIDENCE).read_text())
+        # The screen from before the marks of unreliable readings: no marks.
+        no_marks = ev.evidence_source(tree('pub(crate) fn screen_kg1000(', 'kg1000_rated_kg'))
+        self.assertIn('screen_kg1000(&raw, &inputs.thrust_config())', no_marks)
+        self.assertNotIn('thrust_config_at', no_marks)
+        self.assertNotIn('shipped_marks', no_marks)
         rated = ev.evidence_source(tree('fn kg1000_good(', 'pub kg1000_rated_kg'))
         fixed = ev.evidence_source(tree('fn kg1000_good(', '#[cfg(test)]\nmod htfp_only_tests;\n'))
         self.assertIn('(-50.0, f64::INFINITY)', rated)

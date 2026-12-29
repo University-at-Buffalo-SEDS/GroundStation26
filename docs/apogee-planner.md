@@ -756,6 +756,9 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
     is (a centred median follows a monotonic rise exactly); only bursts of 1 to 3
     readings that come back are dropped. Before, 40 kg or 35 %, which dropped the
     stand's real ringing. Spikes in the burn add the flag `kg1000_spikes` (`info`).
+  - `marked`: in a span the fire archive marks unreliable for this fire (section 8.2),
+    when no reason above drops the reading. A marked reading never makes its neighbours
+    suspect.
   - Rails in the burn add `kg1000_clamp`.
   - The evidence (`scripts/burn_outlier_evidence.py`, run on the recorded fires; no
     data in the repository). 12-13, DAQ SD at 1 kHz: the ignition rose 0 to 380 kg in
@@ -777,7 +780,7 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
     35 % rule took out (390 kg at 0.783 s, 278 kg at 1.971 s, 246 kg at 2.551 s), each
     within 0.26 of its median's load, inside the 12-13 ringing (up to 0.43); the peak
     rests on the 0.783 s reading, in the first second that the 2026-11 investigation
-    found unreliable. 10-31 unchanged (4 more taps of 27-37 kg on its zero baseline
+    found unreliable; the fire archive marks that second (section 8.2). 10-31 unchanged (4 more taps of 27-37 kg on its zero baseline
     are spikes).
 - If the first trusted sample If the first trusted sample
   comes after 0.15 s, the start is bridged with a ramp (0.10-0.30 s) to that level and
@@ -818,6 +821,62 @@ tank alone 0.65, chamber alone 0.45, thrust alone 0.35, all within 0.15 s.
   capture in every mode, polls the safe-state gate every second, and the lead-up fetch
   yields to it while it is scheduled or running.
 
+### 8.2 Readings marked unreliable for one fire
+
+Some fires have load-cell readings that are known to be wrong, though nothing in the
+readings alone gives them away (they lie between the clamps and fit their neighbours).
+A fire archive record can list them, so the burn report of every recording of that fire
+leaves them out (`backend/src/burn_report/marks.rs`):
+
+```json
+"unreliable_readings": [
+  {"channel": "kg1000", "from_s": 0.0, "to_s": 1.0, "reason": "The first second of this fire is not trusted: ..."}
+]
+```
+
+- `channel` is `kg1000` or `kg50`; `from_s` and `to_s` are seconds from the burn
+  report's ignition reference, both ends included; `reason` is shown in the report. A
+  mark with another channel or an empty span is not applied; the flag below counts it.
+- **Which reports.** A record's marks apply to a burn whose ignition reference lies
+  within 2 s of the record's `ignition_ms` (the 11-16 seed and the report of its
+  recording put the ignition 114 ms apart; fires are hours apart). So the capture, an
+  imported station recording and a replay of the same fire all get them, no recording
+  id is needed, and no fire is named in code. Every other burn is computed exactly as
+  before. A recompute (`recompute_folder`) reads the archive at that time; a report
+  saved before stays as it is until it is recomputed.
+- **What leaving out means.** KG1000: the readings leave the curve like a rail (reason
+  `marked` in the screen, section 7), so the peak thrust comes from the other readings.
+  The curve bridges the span: at the start with the usual assumed ramp to the first
+  trusted level (its impulse counts as `startup_fill_impulse_ns`, weighted 60 % in the
+  uncertainty; flag `kg1000_startup_gap` then says "unreadable or marked unreliable"),
+  later by joining the trusted readings on each side. The impulse is left out over the
+  span too, not only the peak: a reading that is not trusted for the peak is not
+  trusted for its area either, and the bridge is the report's existing answer to a
+  start it cannot read, with its larger uncertainty. KG50: the readings are taken out
+  before the KG50 level and its rolling median are formed; the unloading term joins the
+  readings on each side.
+- **In the report.** `unreliable_readings` lists the marks applied (each with the
+  `fire_id` of its record; absent when none), and the flag `readings_marked_unreliable`
+  (`warn`) names the record, each channel and span, the readings left out there and the
+  reason, e.g. "KG1000 readings T+0.00 to T+1.00 s (40 left out): The first second of
+  this fire is not trusted: ...". Clients show it as any flag.
+- **Where marks come from.** The seeds ship them in their `fire.json`
+  (`backend/config/fire_archive_seed/`); a station that archived the seed before gets
+  them at the next start (a record that has marks keeps its own). On any other record
+  an administrator adds the field to the record's `fire.json` on the station.
+- **Shipped: the 2026-11-16 fire** (`2026-11-16_static_fire`): KG1000 readings T+0.00 to
+  T+1.00 s, because the KG1000 open lead swung between floor and clamp and lifted the
+  DAQ's +3V3A reference in that second (docs/loadcell-investigation-2026-11.md
+  section 2; Rylan, 2026-12-28). The screen kept a 390 kg reading at T+0.783 s there,
+  which set the report's peak (3.21 kN). With the mark (`scripts/burn_outlier_evidence.py`
+  on the recording): peak 3.21 to 2.64 kN, impulse 9.24 to 8.69 kN·s (−5.9 %),
+  burn time 5.65 to 5.85 s. 40 readings lie in the span; 6 of them (0.783-0.891 s,
+  390, 309, 263, 260, 339 and 281 kg) were kept by the screen before and are now
+  `marked`; the rest were already rails or next to one. The start is bridged to
+  1.05 s (1.73 kN·s of assumed ramp, weighted 60 % in the uncertainty). KG50 is not marked: its supply-dip spikes are already
+  removed by the rolling median, and it carries the unloading the KG1000 does not see
+  in that second. Every other recorded fire is unchanged.
+
 ## 9. Fire archive
 
 `<data>/fire_archive/<YYYY-MM-DD>_<label>/` holds `fire.json` and `thrust.csv` per fire,
@@ -827,8 +886,9 @@ record holds the fill (KG50 before/after fill, at ignition), tank pressure and
 temperature at ignition, the supercharge target, ambient temperature and weather (from
 the plan's snapshot or manual entry), the thrust curve, burn time and impulse, chamber
 pressure if valid, the result, the applied plan and its predictions, the data-quality
-flags and the review state (`pending` / `accepted` / `rejected`, `exclude_from_fit`,
-`reason`, notes, `reviewed_by`, `reviewed_ms`). An administrator reviews each new
+flags, the review state (`pending` / `accepted` / `rejected`, `exclude_from_fit`,
+`reason`, notes, `reviewed_by`, `reviewed_ms`) and, when some of its load-cell readings
+are known to be wrong, `unreliable_readings` (section 8.2). An administrator reviews each new
 record before it enters the fit.
 
 **Which captures are fires.** A record is simulated only when its data came from a

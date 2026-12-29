@@ -117,7 +117,12 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
   so only a lower bound of the impulse is known."; show it as given),
   `review: {status: pending|accepted|rejected, reason, reviewed_by,
   reviewed_ms, exclude_from_fit, notes}` (`review.reason` is the stored
-  text), the measured values and `quality_flags`. A record without a burn
+  text), the measured values and `quality_flags`. Optional
+  `unreliable_readings: [{channel ("kg1000" | "kg50"), from_s, to_s,
+  reason}]`: load-cell readings of this fire known to be wrong (s from the
+  burn report's ignition reference); the burn report of any recording of
+  the fire leaves them out (apogee-planner.md section 8.2). Absent when
+  none. A record without a burn
   is rejected by the station (`reviewed_by: "station"`). Fires recorded in
   HITL mode on real hardware are test fires (`simulated: false`); only
   simulated firmware or the flight sim make a record simulated.
@@ -133,6 +138,12 @@ Full description: [apogee-planner.md](apogee-planner.md) sections 2 and 9.
   Actions unlock, no command, audited. Answers the updated record; 400
   when accepting a simulated record or one without a burn. `PATCH
   /api/fire_archive/{id}` needs the same permission.
+- Readings marked unreliable (apogee-planner.md section 8.2): a burn
+  report (`GET /api/burn_reports/{id}`) whose fire's archive record has
+  `unreliable_readings` carries the marks it applied as
+  `unreliable_readings` (each also with `fire_id`, the record) and the flag
+  `readings_marked_unreliable` (`warn`; channel, span, readings left out,
+  reason), shown as any flag. Absent on every other report.
 - Merged data and gaps (full description: apogee-planner.md section 9.1).
   Burn reports (`GET /api/burn_reports/{id}`) and fire records add
   `channels[]`, one per channel with data: `{channel ("kg1000" | "kg50" |

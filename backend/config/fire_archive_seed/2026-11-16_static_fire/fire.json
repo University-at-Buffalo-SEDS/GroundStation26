@@ -31,6 +31,9 @@
     {"code": "load_cells_unreliable", "severity": "bad", "message": "Load cells unreliable (broken calibration, drifting cells): this fire gets no weight in the motor fit (Rylan, 2026-12-09). Its recordings stay for reference."},
     {"code": "kg50_slope", "severity": "warn", "message": "KG50 slope 22 799 kg/V unverified (12 915 kg/V fit gives 8.27 kN s); the fill reading 5.65 kg is a GS reading, not a verified mass"}
   ],
+  "unreliable_readings": [
+    {"channel": "kg1000", "from_s": 0.0, "to_s": 1.0, "reason": "The first second of this fire is not trusted: the KG1000 open lead swung between floor and clamp and lifted the DAQ's +3V3A reference, so readings between the clamps (390 kg at T+0.78 s among them) cannot be told from real load (docs/loadcell-investigation-2026-11.md section 2; Rylan, 2026-12-28)"}
+  ],
   "simulated": false,
   "review": {
     "status": "rejected",

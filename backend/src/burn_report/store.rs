@@ -346,6 +346,7 @@ pub(crate) async fn recompute_folder_in(
         .ok_or_else(|| anyhow::anyhow!("no manifest"))?;
     let mut inputs = Inputs::default();
     inputs.set_station_ratings();
+    inputs.marks = crate::fire_archive::marks(data);
     let db = folder.join(CAPTURE_FILE);
     if db.exists() {
         read_capture_telemetry(&db, &mut inputs).await?;

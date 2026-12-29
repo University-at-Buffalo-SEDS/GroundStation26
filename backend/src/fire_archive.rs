@@ -111,6 +111,12 @@ pub struct FireRecord {
     pub channels: Vec<crate::burn_report::channels::ChannelRecord>,
     /// A gap with no data from any source overlaps the burn on some channel.
     pub gap_overlaps_burn: bool,
+    /// Load-cell readings of this fire known to be wrong, each span with its
+    /// reason (s from the burn report's ignition reference): the burn report
+    /// of any recording of this fire leaves them out (`burn_report/marks.rs`,
+    /// docs/apogee-planner.md section 8.2). Needs `ignition_ms`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreliable_readings: Vec<crate::burn_report::marks::UnreliableReadings>,
     /// Served only: whether the fit uses this record now.
     #[serde(skip_deserializing)]
     pub in_fit: bool,
@@ -629,6 +635,12 @@ pub(crate) fn ensure_seeded(data: &Path) -> std::io::Result<usize> {
                     stored.grain = shipped.grain.clone();
                     changed = true;
                 }
+                // ... or before its marks of unreliable readings were shipped.
+                if stored.unreliable_readings.is_empty() && !shipped.unreliable_readings.is_empty()
+                {
+                    stored.unreliable_readings = shipped.unreliable_readings.clone();
+                    changed = true;
+                }
                 // A seed archived before a flag was shipped gets it (labels such as "load cells
                 // unreliable"); its review is changed only by the review migrations (upgrade.rs).
                 // A seed an administrator accepted gets none: the flag would say it has no weight
@@ -666,6 +678,43 @@ pub(crate) fn seed_with_the_1116_fire_in_the_fit(data: &Path) -> std::io::Result
     r.review.exclude_from_fit = false;
     r.review.reason.clear();
     save_record(data, &r, None)
+}
+
+/// The archive's marks of unreliable readings (records with an ignition
+/// time), for the burn reports (`burn_report/marks.rs`).
+pub(crate) fn marks(data: &Path) -> Vec<crate::burn_report::marks::FireMarks> {
+    let records = std::fs::read_dir(archive_dir(data))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| read_record(&e.path()));
+    fire_marks(records)
+}
+
+/// The marks the shipped seeds carry (the burn evidence tool, which runs
+/// without a station's archive).
+#[cfg(test)]
+pub(crate) fn shipped_marks() -> Vec<crate::burn_report::marks::FireMarks> {
+    fire_marks(
+        SEEDS
+            .iter()
+            .filter_map(|s| serde_json::from_str(s.record).ok()),
+    )
+}
+
+fn fire_marks(
+    records: impl Iterator<Item = FireRecord>,
+) -> Vec<crate::burn_report::marks::FireMarks> {
+    records
+        .filter(|r| !r.unreliable_readings.is_empty())
+        .filter_map(|r| {
+            Some(crate::burn_report::marks::FireMarks {
+                ignition_ms: r.ignition_ms?,
+                fire_id: r.id,
+                readings: r.unreliable_readings,
+            })
+        })
+        .collect()
 }
 
 /// Called once at start, beside the other persisted settings.
