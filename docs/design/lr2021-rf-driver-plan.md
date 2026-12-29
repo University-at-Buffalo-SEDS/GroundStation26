@@ -1,7 +1,7 @@
 # LR2021 RF board: radio driver plan
 
-Status: **plan only, for Rylan's approval** (msg549). Revision 2 answers the
-independent review; the mapping table is at the end. There is no schematic
+Status: **plan only, for Rylan's approval** (msg549). Revisions 2 and 3
+answer the independent review and re-review; the mapping table is at the end. There is no schematic
 work and no code here, and nothing is flashed. The hardware is a work in
 progress, so every hardware statement below is an assumption to confirm
 (section 9).
@@ -593,13 +593,37 @@ any profile or power outside it.
      nodes rejoin.
    - **Worst convergence** = max(T_lost on the old profile, T_lost on the new
      profile) + one home cycle (400 ms).
-     - Between steps S0–S2: 300 + 400 = 0.7 s.
-     - With GFSK (250 ms cycles): 750 + 400 = 1.15 s.
-     - A node already on home simply stays.
-     - So **the bound is ≤ 1.2 s**.
-   - **Against the liveness timeouts.** The longest heartbeat gap across a
-     stranding is about 1.2 s + 0.5 s + S ≤ 2.1 s. That is under the FC's 3 s
-     and the AB/VB 5 s.
+     - Between S0, S1 and S2: 300 + 400 = 0.7 s.
+     - S2 → S3 (home): the stranded node on S2 goes home after 300 ms, and
+       the root is already home, so 0.7 s.
+     - S2b (GFSK, 250 ms cycles) → S3: 750 + 400 = 1.15 s.
+     - **S3 → S4 (failing-link step): T_lost on S4 is 3 s, so convergence is
+       about 3.4 s.** That is longer than the FC's 3 s (re-review M7).
+   - **Against the liveness timeouts, counting the whole outage.** The
+     heartbeat gap is not just the stranding. It is:
+     - the silence before the step-down is decided (up to 3 cycles);
+     - plus the commit lead (k cycles);
+     - plus the convergence;
+     - plus the heartbeat spacing (500 ms) and one cycle S.
+
+     Worst case, the link dead from the first lost frame:
+
+     | Step-down | k = 4 (as in step 1) | k = 2 (proposed for failing-link step-downs in critical phases) |
+     |---|---|---|
+     | S0/S1 → next (S = 50 ms) | 150 + 200 + 700 + 500 + 50 = 1.6 s | 1.5 s |
+     | S2 → S3 (S = 100 ms) | 300 + 400 + 700 + 500 + 100 = 2.0 s | 1.8 s |
+     | S2b → S3 (S = 250 ms) | 750 + 1000 + 1150 + 500 + 250 = 3.65 s | 3.15 s |
+     | S3 → S4 (S = 400 ms) | 1200 + 1600 + 3400 + 500 + 1000 ≈ 7.7 s | ≈ 6.9 s |
+
+     So:
+     - with k = 2, step-downs among S0, S1, S2 and into S3 stay under the
+       FC's 3 s and the AB/VB 5 s;
+     - **S2b is removed from the critical set** (it cannot meet 3 s either
+       way);
+     - **S3 → S4 exceeds both by construction.** It is the home profile
+       failing. The FC's ground timeout and the application's link-loss rules
+       then apply, and S4 is a last-ditch step that reports
+       `SAFETY_BOUND_EXCEEDED`.
    - **Switches only happen on a failing link in critical phases** (P1), so
      stranding is itself a failing-link event.
    - If home also fails, every node stays on home, and the application's
@@ -636,7 +660,8 @@ any profile or power outside it.
   `SAFETY_BOUND_EXCEEDED` upward.
 - **Rule P3.** In the PQ design's critical window (fill to reset), profile
   PROPOSEs are allowed only by P1's failing-link exception.
-- With the example numbers, the critical set is **S0–S3**. S3 is home, with
+- With the example numbers, the critical set is **S0, S1, S2 and S3** (S2b,
+  GFSK, is excluded by the stranding analysis in 5.3). S3 is home, with
   a W_abort bound of 497 ms and 5 losses for the 3 s liveness timeout.
   - S4 is allowed only on a failing link, with `SAFETY_BOUND_EXCEEDED`
     reported.
@@ -844,21 +869,45 @@ it was (msg552).
    - Without that record the PB refuses every sleep request. This is how the
      PB knows sleep was entered by an authenticated command (review M8).
    - "Stop sleeping" also goes to both, and clears the PB's record.
+   - **The PB clears its record on the same pre-launch or flight evidence as
+     the RF record**: an FC or VB state other than Landed or Recovery on CAN,
+     the umbilical connected, a fill, arm or Launch sequence, or a PB phase
+     that is not Landed or Recovery.
 1. `RECOVERY_SLEEP_REQUEST {duration_s, cycle, state_seq}`, RF → PB. This is
    an application-declared critical command type under the PQ critical-type
    MAC (PQ 14.3, 14.4).
 2. The PB checks, in order:
-   - its own application phase allows it (rule S1);
+   - **its live phase allows it** (rule S1), never a phase restored from
+     flash:
+     - the FC's current state on CAN when the FC is present;
+     - if the FC is silent, the PB's own in-RAM phase from this power
+       session;
+     - after a PB reset with no FC heard, the PB refuses, and the RF board
+       stays awake;
    - it holds the "recovery sleep authorised" record;
-   - **freshness**: `cycle` is exactly the PB's last accepted cycle + 1, and
-     `state_seq` is above the last one it saw. The PB keeps both counters
-     monotonic in its own flash, so a replayed request is refused;
+   - **freshness**: `cycle` and `state_seq` are each **strictly greater**
+     than the last values the PB accepted. They need not be exactly + 1, so a
+     torn RF record or a lost COMMIT cannot desynchronise them. The PB keeps
+     both monotonic in its own flash. A replayed request is refused, and every
+     refusal is reported (CAN/SEDSnet event + the PB log);
    - `duration_s` ≤ the PB-side maximum (provisioned on the PB, for example
      3600 s; open question 18);
    - `duration_s` ≥ a minimum (for example 5 s).
 
    It replies `RECOVERY_SLEEP_ACCEPT {duration_s, cycle}` or a
    `…_REFUSE {reason}`.
+   **What the RF board does after a REFUSE** (re-review residual 3). It logs
+   the refusal to SD, reports it in its next beacon, and then acts on the
+   reason:
+   - **phase, or not authorised**: it sets mode = awake in its record and
+     stays awake on the home profile;
+   - **duration out of range**: it clamps to the PB's limits (sent in the
+     REFUSE) and retries once at once;
+   - **stale `cycle` or `state_seq`**: it advances both above the PB's
+     reported values and retries once;
+   - **a second refusal, or any other reason**: it stays awake for this
+     period and tries again at the next one. After 3 consecutive refusals it
+     sets mode = awake.
 3. After the accept, the RF board flushes the SD log, writes the state record,
    and sends `RECOVERY_SLEEP_COMMIT {cycle}`.
 4. The PB cuts power within 100 ms and starts its timer for `duration_s`.
@@ -1165,8 +1214,15 @@ regional table, and refuses to transmit without one (2.3).
     and minimum sleep durations (example 3600 s / 5 s); the 10 s commit
     timeout; and the list of ground-changeable settings (period, window,
     power, stop sleeping, stay awake, extra beacons)?
-19. Option C: confirm on AB, VB and FC that no link-loss reaction runs in
-    Landed or Recovery (6. in the PB protocol).
+19. Option C: confirm that no link-loss reaction runs in Landed or Recovery
+    (6. in the PB protocol).
+    - VB already meets this: its heartbeat abort needs
+      `board_launch_latch_is_set() == 0` and a state above Idle
+      (`ValveBoard26 Core/Src/thread_comm.c:822-838`), so pre-launch only.
+    - FC and AB are still to be confirmed.
+20. Failing-link step-downs in critical phases use a 2-cycle commit lead, S2b
+    (GFSK) is out of the critical set, and S3 → S4 is accepted as beyond the
+    liveness bounds (5.3)? OK?
 
 ## Review mapping (revision 2)
 
@@ -1183,3 +1239,13 @@ regional table, and refuses to transmit without one (2.3).
 | LOW 4.3 regulatory | 4.2, 4.3 | LoRa 500 kHz DTS marked "measure"; the 25-channel case corrected to 0.4 s per 10 s at 0.25 W |
 | Data region and yields (follows from H1 in radio-link-classes) | 3.2 | Fixed safety reservations plus an adaptive data region |
 | VREFBUF note | – | Ignored per Rylan (msg551): the ban does not apply to this board |
+
+### Revision 3 (re-review)
+
+| Re-review item | Where it is addressed | Change |
+|---|---|---|
+| M7 convergence bound left out S4 and the whole outage | 5.3 item 5 (table), 5.4, OQ 20 | Full heartbeat-gap accounting (pre-switch silence + commit lead + convergence); k = 2 for failing-link step-downs; S2b removed from the critical set; S3 → S4 stated as beyond 3 s and 5 s |
+| H7/M8 residual 1, PB phase | Option C, protocol steps 0 and 2 | The PB phase check is live (FC on CAN, else in-RAM, else refuse); the PB record is cleared by the same pre-launch evidence |
+| H7/M8 residual 2, freshness | Option C, protocol step 2 | Strictly greater, not exactly + 1; refusals reported |
+| H7/M8 residual 3, after REFUSE | Option C, after step 2 | Actions per refusal reason; after 3 refusals, awake |
+| H7/M8 residual 4, link-loss | OQ 19 | VB confirmed pre-launch only (`thread_comm.c:822-838`); FC and AB to confirm |
