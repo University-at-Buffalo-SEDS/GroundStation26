@@ -1,4 +1,30 @@
 {
+  "command_flags": {
+    "Abort": {
+      "bypass_proxy": true,
+      "emergency": true
+    },
+    "AdvanceFlightState": {
+      "blocked_by_board_abort": true,
+      "phase_step": true
+    },
+    "GroundStationLaunch": {
+      "blocked_by_board_abort": true
+    },
+    "Launch": {
+      "blocked_by_board_abort": true
+    },
+    "NitrogenClose": {
+      "permission_alias": "Nitrogen"
+    },
+    "NitrousClose": {
+      "permission_alias": "Nitrous"
+    },
+    "RewindFlightState": {
+      "blocked_by_board_abort": true,
+      "phase_step": true
+    }
+  },
   "controls": [
     {
       "actuated": null,

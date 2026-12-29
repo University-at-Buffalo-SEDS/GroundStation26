@@ -488,6 +488,7 @@ pub fn default_action_policy() -> ActionPolicyMsg {
             })
             .collect();
         ActionPolicyMsg {
+            command_flags: Default::default(),
             local_phase_controls: false,
             local_phase_controls_reason: None,
             launch_zero: None,
@@ -535,6 +536,7 @@ pub(super) fn policy_with_overrides(
         .collect();
 
     ActionPolicyMsg {
+        command_flags: Default::default(),
         local_phase_controls: false,
         local_phase_controls_reason: None,
         launch_zero: None,

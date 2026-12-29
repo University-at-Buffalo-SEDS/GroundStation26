@@ -807,6 +807,7 @@ pub fn action_policy(state: &AppState) -> Option<ActionPolicyMsg> {
     with_received_at(state, |r, elapsed, received_at| {
         let fresh = elapsed <= POLICY_FRESH_MS;
         ActionPolicyMsg {
+            command_flags: Default::default(),
             local_phase_controls: false,
             local_phase_controls_reason: None,
             launch_zero: None,

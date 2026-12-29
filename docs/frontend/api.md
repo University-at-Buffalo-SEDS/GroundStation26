@@ -824,6 +824,24 @@ Frontend expectations:
   observation (same `message` and `commands`, the primary's `launch_seen_utc_ms`); it
   stays while that observation is cached, even stale, and is absent with no primary
   observation and during RRLS takeover (to-do 714).
+- `command_flags`: `{"<cmd>": {flags}}`, the station's per-command flags, in every
+  policy (HTTP, the `ActionPolicy` frame, an RRLS's own policy, takeover). They let the
+  clients' generic code decide without naming commands. Only set flags are written; a
+  command without an entry has none:
+  - `emergency`: the emergency stop (`Abort`). A client may send it even when `controls`
+    does not list it, and it keeps the legacy emergency authority on a station that does
+    not fence commands by policy epoch.
+  - `bypass_proxy`: an RRLS sends it without the primary command link (`Abort`).
+  - `blocked_by_board_abort`: disabled while the board-abort snapshot blocks Launch
+    (`Launch`, `GroundStationLaunch`, `AdvanceFlightState`, `RewindFlightState`).
+  - `phase_step`: that block does not apply while the policy sets `local_phase_controls`
+    (`AdvanceFlightState`, `RewindFlightState`).
+  - `permission_alias`: the `allowed_commands` entry that grants it (`NitrogenClose` →
+    `Nitrogen`, `NitrousClose` → `Nitrous`).
+
+  The same in every mode (`backend/src/sequences/control_flags.rs`). Presentation and
+  client routing only: the station checks every command when it arrives, and no flag
+  enables or admits anything.
 
 ### `GET /api/vehicle/geometry`
 

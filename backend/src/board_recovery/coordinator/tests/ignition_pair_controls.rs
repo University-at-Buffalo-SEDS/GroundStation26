@@ -277,6 +277,7 @@ async fn ignition_pair_policy_disables_sequence_without_disabling_manual_off_cat
         .state()
         .mark_board_seen("VB", crate::telemetry_task::get_current_timestamp_ms());
     let mut policy = crate::sequences::ActionPolicyMsg {
+        command_flags: Default::default(),
         local_phase_controls: false,
         local_phase_controls_reason: None,
         launch_zero: None,

@@ -743,6 +743,7 @@ pub(super) fn hitl_action_policy(valves: ValveSnapshot) -> ActionPolicyMsg {
         .collect();
 
     ActionPolicyMsg {
+        command_flags: Default::default(),
         local_phase_controls: false,
         local_phase_controls_reason: None,
         launch_zero: None,

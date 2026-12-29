@@ -24,7 +24,7 @@ catalog handler's blocking thread), so the
 Covered: station mode capability, review (in place and restart), confirmation
 receipt, snapshot after a switch and the `StationModeChanged` frame;
 `/api/station_mode`; `/api/board-recovery/status` (viewer and operator);
-`/api/action_policy` and the `ActionPolicy` frame (with `network_note`);
+`/api/action_policy` and the `ActionPolicy` frame (with `network_note` and `command_flags`);
 the `Notification` frame and `GET /api/notifications` entry of the "Igniter fired" information notice (`websocket/notification-igniter-fired`, `notifications/igniter-fired`, docs/igniter-sense.md); `/api/alerts`, `/api/alerts/ack`, the `AlertAckState` frame (with
 `history_cleared_through_ms`) and `/api/alerts/history/clear`;
 `/api/network_diagnostics` `radio_tx_budget`; `/api/radio/modem`; `/api/radio/link_stats`;

@@ -1007,6 +1007,7 @@ async fn controls_are_disabled_with_the_reason_and_safing_stays_enabled() {
             progress: None,
         };
     let mut policy = crate::sequences::ActionPolicyMsg {
+        command_flags: Default::default(),
         local_phase_controls: false,
         local_phase_controls_reason: None,
         launch_zero: None,

@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 mod commands;
+mod control_flags;
 mod control_helpers;
 mod policy_build;
 mod runtime_update;
 pub use commands::*;
+pub use control_flags::*;
 pub(crate) use control_helpers::*;
 pub use policy_build::*;
 use runtime_update::*;
@@ -145,6 +147,10 @@ pub struct ActionPolicyMsg {
     pub key_enabled: bool,
     pub software_buttons_enabled: bool,
     pub controls: Vec<ActionControl>,
+    /// The station's per-command flags (control_flags.rs), written with
+    /// every serialized policy.
+    #[serde(default)]
+    pub command_flags: DeclaredCommandFlags,
 }
 
 fn backend_blink_for(enabled: bool, recommended: Option<&BlinkMode>) -> BlinkMode {

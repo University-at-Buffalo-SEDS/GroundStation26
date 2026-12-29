@@ -157,6 +157,7 @@ impl AppState {
         }
         let mut mirrored =
             crate::primary_mirror::action_policy(self).unwrap_or_else(|| ActionPolicyMsg {
+                command_flags: Default::default(),
                 local_phase_controls: false,
                 local_phase_controls_reason: None,
                 launch_zero: None,

@@ -450,6 +450,7 @@ pub struct AppState {
 /// AV-bay commands it sends itself and says why everything else is unavailable.
 fn rrls_takeover_policy(local: ActionPolicyMsg) -> ActionPolicyMsg {
     let mut policy = ActionPolicyMsg {
+        command_flags: Default::default(),
         local_phase_controls: false,
         local_phase_controls_reason: Some(
             "Phase steps require the primary GroundStation connection.".into(),

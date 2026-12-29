@@ -484,6 +484,7 @@ async fn recovery_websocket_policy_uses_primary_projection_and_new_signed_observ
     crate::primary_mirror::invalidate_control_observation(&state);
     let mut published = state.action_policy_tx.subscribe();
     state.set_action_policy(crate::sequences::ActionPolicyMsg {
+        command_flags: Default::default(),
         local_phase_controls: false,
         local_phase_controls_reason: None,
         launch_zero: None,
