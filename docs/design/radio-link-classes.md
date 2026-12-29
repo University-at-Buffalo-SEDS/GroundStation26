@@ -1,6 +1,7 @@
 # Content-agnostic radio link (design note)
 
-Status: **design only, for Rylan's approval.** Nothing here is implemented,
+Status: **design only, for Rylan's approval.** Revision 2 answers the
+independent review; the mapping table is at the end. Nothing here is implemented,
 built or flashed. Every Launch-path change and every ABORT-timing change is
 listed in sections 9 and 10, each with before and after. Approved in scope by
 Rylan (msg540 C and B), then refined by msg541 (the driver only schedules
@@ -67,10 +68,17 @@ radio header (section 4.1).
   frame.
 - **RRLS slot.** 191 → 255 ms, with a 200 B budget, so it holds the RRLS's
   repeat of that ABORT.
-- **Inside that fixed envelope, turns adapt.** Each node marks its last frame
-  "end of turn". The next node starts as soon as it hears that, and an idle
-  node sends a 3-byte YIELD instead of holding its window. Time left at the end
-  of the cycle goes to RF as a tail burst.
+- **Inside that fixed envelope, hand-overs adapt where they cannot lengthen
+  a safety wait** (5.3).
+  - Nodes mark their last frame "end of turn", or send a 5-byte YIELD.
+  - A node that has yielded may still send Safety and Control frames in its
+    own fixed window.
+  - A successor starts early only once its predecessor's safety reservation
+    has ended.
+  - On the RFD this means only RF's early hand-back moves the station's
+    start, so the gain is station uplink when RF is idle. On LR2021 profiles,
+    where a reservation costs a few ms, an adaptive data region carries most
+    traffic.
 - **A lost yield costs only efficiency.** Every node keeps its fixed fallback
   start, so a lost yield can never deadlock the turn or cause a double
   transmission (section 5.4).
@@ -90,14 +98,16 @@ radio header (section 4.1).
   timeout needs 5 consecutive losses (today, with the 1 s heartbeat skip, it
   needs 2). The chance per event at 50 % loss drops from 0.25 to 0.031.
 - **Capacity.**
-  - RF downlink: −20 % in the fixed envelope (3455 → 2764 B/s). The adaptive
-    tail recovers about 250 B per turn when the ground is lightly loaded (about
-    +9 % over today). This must be measured (section 12).
+  - RF downlink: −20 % (3455 → 2764 B/s). The safety-preserving rules leave
+    no RF tail on the RFD (5.3). Revision 1's +9 % estimate is withdrawn.
   - Station uplink: +11 % with an RRLS (1070 → 1188 B/s) and +20 % without one
     (1570 → 1890 B/s).
 - **Launch.** Its worst-case wait for a station window grows by 50 ms. Its
   frames are ordered by declarations instead of the driver's content rules.
-  Every change is listed in section 9.
+  - SEDSnet 13.0 also changes how ABORT, FLIGHT_STATE and command types are
+    declared on every board, over CAN and the umbilical too. A missing
+    declaration fails the build.
+  - Every change is listed in sections 9 and 10.
 
 ---
 
@@ -223,6 +233,24 @@ string checks become a table lookup (section 3.1), which is no slower.
 | `src/router/routing_api.rs:298`: ABORT routing special case | the type property `route_to_all_known_sides_when_unrouted` (generic "deliver on every side that has ever carried this endpoint") |
 | `src/config/shared.rs:73-76` `batch_exempt_type`: `"ABORT"`, `"COMMAND"`, `*_COMMAND`, schema priority ≥ `COMMAND_SCHEMA_PRIORITY` | the type's batch level (12.0): `BATCH_MAX_WAIT_IMMEDIATE` for whatever the application wants unbatched; no name or priority rule |
 
+**A missing declaration must fail loudly** (review H4). SEDSnet cannot name
+ABORT, because the library stays network-generic. So the check lives in the
+application:
+
+- **The SEDS schema file** gets a `required_properties` block: for example
+  ABORT requires never_force_complete, exhaustion_reported,
+  route_to_all_known_sides_when_unrouted, class −2 and IMMEDIATE.
+- **Each repository's schema code generation** (the board build.rs and the
+  GS generator) **fails the build** when a listed type lacks a listed
+  property.
+- **SEDSnet's part is generic.** It offers
+  `validate_required_properties(&[(type, PropertySet)])` with no names in it.
+  Boards also call it at start-up, and on failure raise a fault that blocks
+  arming.
+- **A GS deployment lint test** compares the generated configuration of every
+  board repository against the schema file.
+- So an ABORT that is named in the schema but undeclared can never ship.
+
 Each property is a bit in the per-type metadata the schema already carries,
 like the 11.0 scheduling class and the 12.0 batch level. It is declared in
 JSON, at run time, or in the embedded build.rs sparse table, and it is not part
@@ -248,12 +276,23 @@ changes):
 | FLIGHT_STATE | −1 | Control (Safety when sent as an ABORT companion, section 3.4) | IMMEDIATE | |
 | FLIGHT_COMMAND, VALVE_COMMAND, ACTUATOR_COMMAND | −1 | Control | IMMEDIATE | |
 | receipts, time sync, discovery (SEDSnet's own) | 0 (SEDSnet network control) | Control | IMMEDIATE | time-sync types: timing_sensitive |
-| HEARTBEAT | 1 (data, schema priority 255) | Normal | level with max_wait ≤ 250 ms | latest_value (a newer one replaces an unsent older one) |
+| HEARTBEAT | 1 (data, schema priority 255) | Normal | IMMEDIATE (review M1: a 250 ms max wait would widen the latency spread to about 530 ms, and m = 4 losses would then reach 3030 ms) | latest_value (a newer one replaces an unsent older one) |
 | BOARD_RECOVERY_REQUEST | 1 | Normal (Control per send during the Abort readback, section 3.4) | IMMEDIATE | |
 | GPS_DATA, GPS_NAV | 1 | Normal | per app | |
 | bulk telemetry | 1 | Bulk | "long" level | |
 
 These are declarations in the SEDS schema and board code, not in the library.
+
+**Where the classes apply** (review H4). A scheduling class is set per
+router, so each board declares its own. To keep VB, AB, FC and PB unchanged:
+
+- **ABORT at −2 and FLIGHT_STATE at −1** are declared only on the GS, RRLS,
+  RF and gateway routers.
+- **VB, AB, FC and PB** keep today's classes.
+- **On every board**, the batch levels and ABORT protections that replace
+  today's name rules (3.1) are declared so that they reproduce today's
+  behaviour.
+- Rows L11–L12 and A17–A19 list these changes.
 
 ### 3.3 Link hints
 
@@ -283,7 +322,7 @@ pub struct SendOptions {
     /// Re-offer this packet's bytes at the first pull of every new link window
     /// on `sides` until cancelled or the deadline passes. Copies are byte-identical
     /// (same origin epoch/seq), so receivers' anti-replay drops all but the first.
-    pub repeat: Repeat,          // Repeat::None | EachWindow { until } | AtOffsets(&[u32])
+    pub repeat: Repeat,          // Repeat::None | EachWindow { until, reoriginate } | AtOffsets([u16; 4]) (fixed array: no_std queue)
     pub relay_repeat: bool,      // set the relay-repeat hint on every copy
     /// Pull this packet in the same write right after `leader` (if it fits).
     pub companion_of: Option<TxHandle>,
@@ -309,8 +348,24 @@ Rules inside SEDSnet:
 
 - **One copy per window.** A repeat copy is re-offered once per window id: the
   driver calls `link_begin_window` (3.5) at each window it owns. A SEDSnet
-  reliable retransmit of a packet that already went in this window is absorbed
-  as complete, as G13 does today, but generically for every packet.
+  reliable retransmit of a packet that already went in this window is absorbed:
+  it counts as this window's copy (the write), not as reliable delivery. This
+  is what G13 does today, but generically for every packet.
+- **Re-origination of long repeats** (review H3).
+  - RF's replay window (512 entries embedded, `tuning.rs:117`) counts the
+    station's newer originations. A copy whose origin sequence falls below
+    the window floor is dropped as stale, with no delivery and no receipt
+    (`rx_item.rs:401-405`).
+  - So byte-identical copies repeated for longer than about 512 station
+    originations would be dropped at an RF that never got an earlier copy.
+  - `EachWindow` therefore re-originates: it takes a new origin and reliable
+    sequence, and retires the old pending state. It does so when the
+    sender's origin sequence has advanced by `reoriginate_after` (default
+    256, half the smallest embedded window), or when the reliable send
+    reports Exhausted, whichever comes first.
+  - Each re-origination is a new delivery. A board that already shows Aborted
+    treats a further ABORT as a no-op, as it does with today's manual
+    re-sends. Test 2(e) checks this on every board.
 - **Companions.** A companion is pulled right after its leader in the same pull
   batch when it fits. Its link class is raised to the leader's class for that
   write only. This is the ABORT + FLIGHT_STATE=15 pair (G9, G14).
@@ -318,8 +373,11 @@ Rules inside SEDSnet:
   retransmit of a frame whose original copy has not been pulled yet. Today RF
   enforces this by byte compare (R7).
 - **Rate-limited re-receipts.** A duplicate dropped by anti-replay is
-  re-receipted at most once per (origin, seq) per `reliable_retransmit_ms`.
-  This is new. Without it, the per-window ABORT copies (4 per second) would
+  re-receipted at most once per (origin, seq) per R. R is configured per side
+  to **under half the shortest retransmit interval of any sender on that
+  side** (review M3): station 400 ms → R ≤ 200 ms; the boards' 200 ms default
+  → R ≤ 100 ms; default R = 90 ms. A retransmit that follows a lost receipt
+  then always gets a fresh receipt. This is new. Without it, the per-window ABORT copies (4 per second) would
   each draw a fresh receipt on RF's downlink.
 - **Delivery events.** These are new as callbacks and in C. Today the GS polls
   `export_reliable_pending_stats` (G12) and the leased side's `Retired` (Rust
@@ -381,7 +439,11 @@ pub fn link_report(&self, side, h: PullHandle, o: LinkOutcome);
    data);
 2. schema priority;
 3. queue age, with the existing bounded priority burst (`MAX_PRIORITY_BURST`
-   = 8) so lower bands are never starved.
+   = 8, `queue_items.rs:395-399`) so lower bands are never starved.
+   - **The urgent band is exempt** (review M4). An urgent frame is never held
+     back behind an old low-priority one.
+   - Urgent traffic is a handful of types, and their repeats are capped at one
+     per window, so lower bands cannot starve.
 
 Batch levels decide which frames are *due*; the pull mode decides whether
 not-yet-due frames may go early.
@@ -424,8 +486,9 @@ stronger: no type list, and a window of 512 packets instead of 8 entries and
 
 - **Pull side.** Replaces the push callback path for that side, so it adds no
   queue. The pull walks the existing deque, so the extra code is small.
-- **Repeat table.** 4 entries × (handle 4 B + window id 4 B + flags 4 B) =
-  48 B of RAM.
+- **Repeat table.** 4 entries × (handle 4 B + window id 4 B + flags 4 B +
+  offsets 8 B) = 80 B, plus the retained frame bytes, up to 4 × 192 B =
+  768 B. So about 850 B of RAM on a board that enables `link-repeat`.
 - **Delivery event ring.** 8 × 16 B = 128 B.
 - **FC.** Unchanged in size and speed: no link features enabled. Rule:
   SEDSnet FC speed first.
@@ -609,6 +672,25 @@ header is 33 B (bound 49 B). So the pair is about 183 B (bound 205 B).
 In v2 the station's direct frames lose the 1 B RR marker. The plan still uses
 the bounds above, which leave 1 B of slack.
 
+**Per-frame accounting for the 248 B pair budget** (review M5). Each SEDSnet
+frame in a write carries its own 4 B v2 header.
+
+| Item | Bytes |
+|---|---|
+| ABORT: largest single radio-side SEDSnet frame | 192 |
+| its v2 header | 4 |
+| FLIGHT_STATE=15 SEDSnet frame (bound) | 45 |
+| its v2 header | 4 |
+| **pair** | **245** (3 B under the 248 B budget) |
+
+- The inventory's 33 B / 49 B FLIGHT_STATE figures include the UART header
+  and the RR marker. That makes the frame itself about 44 B, under the 45 B
+  bound.
+- If fail-first test 2(a) measures a larger frame (bound 49 B without the
+  header), the pair is 249 B and the budget becomes 252 B. span(252) =
+  74,876 µs, and the latest open stays ⌊(200000 − 74876)/1000⌋ = 125. So
+  nothing else in the plan changes.
+
 **Sizing for "no reason-text cap."**
 
 - The radio sizes its safety budgets for **any ABORT that fits one SEDSnet
@@ -738,157 +820,192 @@ once up to ⌊(200000 − 60261)/1000⌋ = 139 ms (33 ms).
 ### 5.3 Adaptive turn-taking inside the envelope
 
 The fixed plan above is the **fallback and the bound**. On top of it, nodes
-hand the channel over as soon as they are done (msg543).
+hand the channel over early where that cannot lengthen a safety wait
+(msg543).
 
-**The cycle.** RF (node 0, the root) always starts at the grid boundary with
-its beacon. The order is root, then the ground phases in node-id order (GS,
-RRLS, further mesh nodes), then the tail.
+Revision 2 (review H1) adds that last condition. Revision 1 let a node that
+had yielded stay silent until its next phase. A frame queued just after the
+yield then waited for the next fixed opening: about 331 ms, against 250 ms,
+with the first ABORT copy at 391–405 ms instead of 310 ms, and a mean wait of
+about P/2 = 125 ms instead of 94 ms. Revision 2 adds a safety re-entry rule
+that keeps every bound in sections 9–11 equal to the fixed plan's.
 
-**End of turn.** A node sets E = 1 on its last frame of the turn and sends
-nothing more until its next phase.
+**Terms**, per node X in a turn:
 
-**YIELD.** A node with nothing due at its phase start, when a later phase or
-the tail could use the time, sends a link-own YIELD instead:
-`59 01 seq next backlog`, 5 B payload, 9 B on the UART. Its fields:
+- `open_X` and `deadline_X`: X's fixed window (5.2).
+- `L_X = ⌊deadline_X − span(P_X)⌋`: X's fixed latest safety open, where P_X
+  is X's safety budget. For the station, L = 125 (139 for a real 183 B pair,
+  by actual size). For the RRLS, L = 191.
+- **Safety reservation of X**: [start_X, deadline_X], always kept for X.
 
-- `seq`: the turn sequence;
-- `next`: the next present phase owner from the root's table, or 0 for the
-  tail;
-- `backlog`: 0–255, log₂ bytes due, so the root can plan.
+**The cycle.**
 
-On the RFD a YIELD's air is (9 + 20)·0.125 = 3.6 ms.
+- RF (node 0, the root) always starts at the grid boundary with its beacon.
+- The ground phases follow in node-id order (GS, RRLS, further mesh nodes).
+- On LR2021 profiles an **adaptive data region** follows. It does not exist
+  on the RFD (see below).
 
-**Early start.** Node X may start its phase at
-`heard_end(pred) + 1 ms` when all of the following hold:
+**End of turn and YIELD.**
 
-- it heard, in this turn (same `seq`), E = 1 or a YIELD from the phase owner
-  just before it;
-- that frame names X as `next`, or X is that owner's successor in the root's
-  current table;
-- X still ends by its **fixed deadline**.
+- A node sets E = 1 on its last frame of the turn.
+- A node with nothing due at its phase start sends a link-own YIELD instead:
+  `59 01 seq next backlog`, 5 B payload, 9 B on the UART, 3.6 ms of air on the
+  RFD (9 + 20 B at 0.125 ms/B). Its fields:
+  - `seq`: the turn sequence;
+  - `next`: the next owner, per the sender's table;
+  - `backlog`: log₂ of the bytes it has due.
 
-Otherwise X starts at its fixed opening. On the RFD the event-based start
-needs no clock-error term: X's air cannot begin until 14 ms (S6 + setup) after
-its first UART byte, which is ≥ 15 ms after the predecessor's last air byte was
-heard.
+**Rule Y1, safety re-entry.**
 
-**Tail.** If the last ground phase ends with E or a YIELD naming 0, and RF
-heard it, RF may send a tail burst that ends on air by `rf_next − 5 ms` (that
-is, 255 ms) and carries E on its last frame. Ground nodes never use the tail on
-the RFD (each ground write costs ≥ 14 ms before its air, so a grant round trip
-does not pay). On LR2021 profiles the root may grant the tail round-robin to a
-node that announced backlog (LR2021 plan).
+- After its E or YIELD, X sends no Bulk or Normal frames this turn.
+- X **may still send Safety- and Control-class frames** that start by `L_X`
+  and end by `deadline_X`, exactly as in the fixed plan. An ABORT or Launch
+  queued just after the station yielded therefore still goes at once, up to
+  125 ms (139 ms by actual size).
+- The root has no re-entry. Its frames queued after its E wait for its next
+  burst, at most one period. Today they also wait up to one period after its
+  60 ms write window closes.
 
-**The root's own turn.** RF ends its turn early with E on its last frame, or
-on the beacon itself when it has nothing else. The GS may then start before
-106 ms, but only after hearing E from RF for this turn.
+**Rule Y2, early start.** Y, the successor of X, may start before `open_Y`
+only when all of these hold:
 
-**The safety bound with yields.** A frame cannot be pre-empted once it is on
-air. The bound comes from phase order:
+- (a) Y heard, in this turn (same `seq`), an E or a YIELD from X that
+  names Y, and Y's own current table also lists X as Y's predecessor;
+- (b) X has no safety reservation still open: X is the root, or the time is
+  past `deadline_X`;
+- (c) Y still ends by `deadline_Y`.
 
-- a safety frame queued at the station waits at most until the station's next
-  phase start, and that start is never later than the fixed opening;
-- yields move phases earlier, never later;
-- so every worst case in section 11 is the fixed-plan worst case.
+Condition (b) is what keeps the bound. A ground node's reservation runs to
+its deadline, so only **the root's early E** lets a successor start early.
 
-**What yields gain** (estimate, to be measured in section 12). Take a lightly
-loaded turn: GS 100 B, RRLS HEALTH 21 B.
+**What adapts on the RFD.**
 
-- The GS writes at 106 ms; its air ends at 106 + span(100) = 148.7 ms.
-- The RRLS hears E at about 149 ms and writes HEALTH at about 150 ms; its air
-  ends by about 150 + span(21) = 150 + 25.9 = 175.9 ms.
-- RF hears E at about 177 ms. Its tail runs 177 → 255 ms: 78 ms, or
-  `bytes_within` ≈ 252 B (one packet).
-- RF then carries 691 + 252 = 943 B per turn, or 3772 B/s: +9 % over today
-  and +36 % over the fixed 250 ms envelope.
+- **RF's early hand-back** (E on its beacon or last frame) lets the station
+  start as soon as it hears it, instead of at 106 ms. This lengthens the
+  station's window, for example from about 24 ms → 200 ms instead of
+  106 → 200 ms when RF is idle.
+- **Ground phases do not move.** The station's reservation runs to its
+  deadline, which is where the RRLS's opening already sits.
+- **There is no tail on the RFD.** The RRLS's reservation runs to 255 ms,
+  which is RF's next air minus its guard.
+- **So adaptivity on the RFD gains station uplink only, when RF is idle.** RF
+  downlink stays at 2764 B/s in every case. Revision 1's "+9 % with a tail"
+  estimate is withdrawn: that tail sat inside the RRLS's reservation.
 
-The tail is free only when the ground is light. Under full ground load, RF
-stays at 2764 B/s.
+**What adapts on LR2021 profiles.** A safety reservation costs only the air
+of one safety budget plus guards: 2–11 ms on FLRC (LR2021 plan 3.3). So the
+cycle is short fixed reservations followed by a data region. Inside the data
+region, owners hand over by E or YIELD, and leftover time goes round-robin
+to nodes that reported backlog. Safety frames never use the data region:
+they wait for their node's next reservation, within one cycle S. The LR2021
+plan, section 3.2, has the numbers.
+
+**Rejected option (open question 2).** Free yields on the RFD without Y1/Y2:
+roughly +36 % RF downlink when the ground is light, at the cost of the
+331 ms worst wait and the 125 ms mean described above.
 
 ### 5.4 Lost yields: no deadlock, no double transmission
 
-Invariants, for every node X in turn `seq`:
+Invariants for every node X in turn `seq`:
 
-- **I1.** X transmits only in [start_X, deadline_X]. Here start_X is the
-  earlier of X's fixed opening and the heard predecessor end + 1 ms (if
-  heard), and deadline_X is X's **fixed** deadline (the tail's is
-  `rf_next − 5`).
-- **I2.** After setting E or sending a YIELD in turn `seq`, X sends nothing
-  else until its phase in turn `seq + 1`. An ABORT arriving after X yielded
-  waits for X's next phase, within the bound.
+- **I1.** X transmits only in [start_X, deadline_X]. Here start_X is either
+  `open_X`, or an early start allowed by Y2.
+- **I2.** After its E or YIELD, X sends only Y1 frames (Safety or Control,
+  starting by `L_X`, ending by `deadline_X`).
 - **I3.** The fixed plan is collision-free (the guard asserts in 5.2).
-- **I4.** An early start needs a positively heard, parity-checked,
-  CRC-checked E or YIELD frame from the predecessor, carrying this turn's
-  `seq`.
+- **I4.** An early start needs an E or YIELD from the predecessor for this
+  turn's `seq` that was positively heard and passed both the parity and CRC
+  checks, plus Y2(b).
 
 **Proof sketch.**
 
-- *Consecutive owners P then X.*
-  - If X starts early, it heard P's end for this turn (I4), and P sends
-    nothing more (I2), so they cannot overlap.
-  - If X starts at its fixed opening, P is past its fixed deadline (I1), and
-    the fixed plan separates the two (I3).
-- *Non-consecutive owners* follow by induction along the phase order.
-- *Deadlock.* Every phase has a time-based fixed start, so none can occur.
-- *Lost E or YIELD.* The successor falls back to its fixed opening. Only the
-  efficiency gain is lost.
-- *A duplicated or late yield* carries an old `seq` and is ignored.
-- *A stale view of who is present.* See 5.5. A node uses its phase only while
-  it is listed in a beacon heard within the last 2 s. The root keeps listing a
-  node until 10 s after it last heard it. So a node the root dropped has
-  stopped using its window at least 8 s earlier, and no successor can start
-  early "over" a node that still believes it holds a phase.
-- *A missed RF beacon.* Ground nodes free-run on the grid with their last
-  table, as today, for up to 30 s (`GRID_LOCK_HOLD_MS`).
-
-**Heard-gap mode** (grid not locked) is unchanged in structure: write after
-hearing RF's air end, free-run after 1 s of silence. It now uses the node id
-instead of decoding the source address, and the `retransmission` hint for the
-0–20 ms jitter (3.3).
+- **Consecutive owners X then Y.**
+  - If Y starts early, Y2(b) says X is the root or past `deadline_X`. The
+    root has stopped (it has no re-entry), and a ground X is past its window
+    (I1). So there is no overlap.
+  - If Y starts at `open_Y`, I3 applies.
+- **Non-consecutive owners** follow by induction.
+- **Deadlock.** Every phase has a time-based fixed start, so none can occur.
+- **A lost E or YIELD** costs only the early start.
+- **A late or duplicated yield** carries an old `seq` and is ignored.
+- **Safety bound.**
+  - A Safety frame queued at X at time t goes at once if t ≤ `L_X` in X's
+    window (Y1). Otherwise it goes in X's next window, whose start is never
+    later than its fixed opening.
+  - This is exactly the fixed-plan behaviour, so every worst case and mean in
+    section 11 is the fixed plan's.
 
 ### 5.5 N nodes (meshing)
 
 **The phase table.**
 
-- The root (the lowest-id air node holding the time lock) lists present nodes
-  in its beacon (`table` bitmap).
-- A node joins by sending a link-own JOIN in the **join phase**, the last
-  ground phase of every 4th turn, which the tail never takes (today's join
-  turn, generalised).
-- The root lists a node from the first frame it hears from it until 10 s after
-  the last one (`RRLS_ABSENT_HOLD_MS`, generalised).
-- A node uses its phase only while listed in a beacon heard within 2 s.
-- No master assigns slots. Each node's phase position is fixed by its node id
-  (TSCH-Orchestra style, as the MAC report recommends for few nodes). The
-  table only tells everyone who is present, so yields can skip absent nodes.
+- The root (the lowest-id air node holding the time lock) lists the nodes it
+  hears in its beacon (the `table` bitmap).
+- A node joins by sending a link-own JOIN in the join phase: every 4th turn
+  on the RFD (today's join turn), or a join reservation every K cycles on
+  LR2021.
+- The root lists a node from the first frame it hears until 10 s after the
+  last one (`RRLS_ABSENT_HOLD_MS`, generalised).
 
-**Hidden nodes.** Ground nodes may not hear each other; everyone hears the
-root. The beacon table echoes who the root heard. A node never starts early on
-a yield it did not hear; it falls back to its fixed opening.
+**What the table is used for** (review H2, M2). Only for **skipping**: an
+early start or a data-region grant that passes over another node's phase.
 
-**Collision avoidance.** TDMA phases only; no carrier sense. On the RFD,
-listen-before-talk does not help: the bench showed 97–99 % loss with both ends
-at 20 frames per second (`reports/Radio MAC scheduling options.md`).
+- **A node's own fixed phase never depends on being listed.**
+- The station and the RRLS keep using their fixed phases while they
+  free-run on the grid, for up to 30 s without a beacon
+  (`GRID_LOCK_HOLD_MS`, `slot_grid.rs:378`).
+- After that they drop to heard-gap mode, and after 1 s of silence they
+  free-run (`TURN_FREE_RUN_SILENCE_MS`), as today.
+- So a downlink fade with a working uplink can never silence the station's
+  manual ABORT.
+
+**Skipping node Z** (starting early past Z's phase, or granting Z's time to
+someone else) is allowed only when all of these hold:
+
+- the beacon of **this turn** (same `seq`) omits Z;
+- the skipper itself has not heard Z for 10 s;
+- the YIELD's `next` agrees with the skipper's own table.
+
+The skipper's own view is authoritative. A stale `next = 0` from a node that
+missed the table update therefore cannot hand over Z's reservation. A newly
+listed node is skipped by nobody, because the skipper must hold this turn's
+beacon.
+
+**Members beyond the station and the RRLS** (node ids 3–7, LR2021 only):
+
+- They use their reservation only while the latest beacon they heard lists
+  them.
+- They stop on the first beacon that omits them, and fall back to the join
+  phase.
+- With no beacon at all, they stay silent except in the join phase.
+
+**Hidden nodes.** Ground nodes may not hear each other, but everyone hears
+the root. The 10 s "not heard by me" condition stops a skipper from passing
+over a node it cannot hear but the root lists. A node whose uplink to the
+root fades stays listed for 10 s, so nobody skips it.
+
+**Collision avoidance.** TDMA phases only, with no carrier sense. On the RFD,
+listen-before-talk does not help: the bench showed 97–99 % loss with both
+ends at 20 frames per second (`reports/Radio MAC scheduling options.md`).
 
 **Fairness.**
 
 - Each phase is capped at its fixed length.
-- The tail goes to the root on the RFD.
-- On LR2021 profiles the tail is granted round-robin by `seq` among nodes with
-  backlog > 0.
+- On LR2021, data-region leftovers are granted round-robin by `seq` among
+  nodes with backlog > 0.
 
-**Several air nodes** (for example a second RF board). Each air node is a
-phase. The root is the lowest air node id with the time lock. A ground-only
-mesh after landing is rooted by the lowest ground id.
+**Several air nodes** (for example a second RF board).
+
+- Each air node is a phase.
+- The root is the lowest air node id with the time lock.
+- A ground-only mesh after landing is rooted by the lowest ground id.
 
 **Bounds with N nodes on the RFD.**
 
-- Each extra ground phase that must hold a safety repeat needs span(200) +
-  9 ms ≈ 72.9 ms. The period becomes 250 + 73·(N_ground − 2) ms.
+- Each extra ground phase that must hold a safety repeat needs about
+  span(200) + 9 ms ≈ 72.9 ms. The period becomes 250 + 73·(N_ground − 2) ms.
 - **Assumption for the RFD: N ≤ 3** (RF, GS, RRLS) at 250 ms, as today.
-- A fourth RFD node would need a 323 ms period.
-- Larger meshes are for the LR2021 boards, where a phase is a few ms (LR2021
-  plan, section 3).
+- Larger meshes are for the LR2021 boards (LR2021 plan, section 3).
 
 **Routing.** Routing and forwarding stay in SEDSnet (relay sides, discovery
 routes, multipath). The driver only gets frames on and off the air.
@@ -916,14 +1033,14 @@ moves.
 | Behaviour (station-command-repeats row) | Today (driver) | New (application, through SEDSnet 3.4) |
 |---|---|---|
 | ABORT copy in every station window until confirmed (sticky, row 6) | `AbortGapCopies` + `ABORT_STICKY_OWED`, `uart_device.rs` | `manual_abort_resend` sends the ABORT with `Repeat::EachWindow{until: Cancel}` + `relay_repeat` and cancels when every owed AV-bay board reads Aborted, on Reset, on a recovery, or on a newer Abort (the existing `set_abort_sticky_owed(false)` sites) |
-| Automatic ABORT copies for 4.8 s (row 6, not sticky) | `ABORT_GAP_COPY_WINDOW_MS`, retired when SEDSnet no longer pending | `Repeat::EachWindow{until: DeadlineMs(4800)}`, cancelled on `AllOwnersAcked` |
+| Automatic ABORT copies for 4.8 s (row 6, not sticky) | `ABORT_GAP_COPY_WINDOW_MS`, retired when SEDSnet no longer pending; the standby RRLS repeats these too | `Repeat::EachWindow{until: DeadlineMs(4800)}` **+ `relay_repeat`** (kept, review M6), cancelled on `AllOwnersAcked` |
 | owed FLIGHT_STATE=15 rides every copy | `ABORT_GAP_FLIGHT_STATE` | the station's own Aborted FLIGHT_STATE write sent as `companion_of` the ABORT handle with the same repeat, cancelled when every AV-bay board reads Aborted |
-| +110/+220 ms FLIGHT_STATE copies (row 7) | `AbortStateBurst` | `Repeat::AtOffsets(&[110, 220])` on the FLIGHT_STATE=15 write; cancelled when RF, FC and PB show the Abort |
+| +110/+220 ms FLIGHT_STATE copies (row 7) | `AbortStateBurst` | `Repeat::AtOffsets([110, 220, 0, 0])` on the FLIGHT_STATE=15 write; cancelled when RF, FC and PB show the Abort |
 | Pilot open drops every copy (rows 6–8) | `drop_abort_repeats` | `abort_after_pilot::watch` cancels every repeat handle and tells the RRLS app (and its link) to cancel |
 | RRLS repeat (row 8) | `RrlsAbortRepeat` decodes the heard ABORT | the RRLS link repeats the relay-repeat frame (4.3); the RRLS app cancels on AV-bay-shown and Pilot |
 | raw radio injection when unrouted (row 4) | `inject_abort_on_radio` through a radio injector | `SendOptions{force_side: radio}`; same triggers and stops |
 | Abort readback queries take critical air | `ABORT_READBACK_ACTIVE` + type check (G17) | `abort_confirm.rs` sends its BOARD_RECOVERY_REQUESTs with `link_class: Control` while active |
-| HEARTBEAT liveness lane and 1 s skip (G22) | driver priority 251 + skip | HEARTBEAT declared `latest_value` with a ≤ 250 ms max wait; the skip is removed so every 500 ms heartbeat goes (section 11.1) |
+| HEARTBEAT liveness lane and 1 s skip (G22) | driver priority 251 + skip | HEARTBEAT declared IMMEDIATE + `latest_value`; the skip is removed so every 500 ms heartbeat goes (section 11.1) |
 | GPS thinning on RF (R10) | `radio.c` 1 frame/s per flow, by type | RF application publishes GPS to the radio side at the rate it wants (or declares the type's batch level/`latest_value`); `radio.c` thins nothing |
 | RF abort status push on FLIGHT_STATE=15 | `flight_state_cache.c` (application) | unchanged |
 
@@ -959,8 +1076,7 @@ question 5.
   the radio.
 - **Receipt and command contracts.** These shaped the RF turn to wait for an
   ACK. They are replaced by nothing at the link: SEDSnet orders receipts
-  (class 0, IMMEDIATE) ahead of data, and the downlink tail and RF's own
-  phase carry them.
+  (class 0, IMMEDIATE) ahead of data, and RF's own burst carries them.
 
 **RF (`Core/Src/radio.c`, `telemetry.c`).**
 
@@ -977,7 +1093,7 @@ question 5.
     simply never pulled;
   - GPS thinning and the RX type de-dup.
 - **The turn logic** (`radio.c:394-497`, `radio_turn_grid.h`) keeps its grid
-  and gains E, YIELD and the tail.
+  and gains E and YIELD (5.3; no tail on the RFD).
 - **FEC** eligibility comes from hints.
 - **The time-sync watch** keys on the `timing_sensitive` hint, not on
   priority 254 (`telemetry.c:520-524`).
@@ -997,13 +1113,13 @@ question 5.
 - **RRLS slot:** 200 B (HEALTH 21 B every 250 ms uses about 10 %).
 - **Air framing:** 20 B per modem packet. Setup: 4–7 ms per packet.
 
-| Per second | Today (200 ms) | New, fixed (250 ms) | New, light ground load with tail (estimate) |
+| Per second | Today (200 ms) | New (250 ms) | New, RF idle and handing back early |
 |---|---|---|---|
-| RF downlink | 691 × 5 = 3455 B/s | 691 × 4 = 2764 B/s (−20 %) | 943 × 4 = 3772 B/s (+9 %) |
-| Station uplink, RRLS heard | 214 × 5 = 1070 B/s | 297 × 4 = 1188 B/s (+11 %) | same |
-| Station uplink, no RRLS | (339·4 + 214)/5 × 5 = 1570 B/s | (531·3 + 297)/4 × 4 = 1890 B/s (+20 %) | same |
-| RRLS reserved | 88–92 × 5 ≈ 450 B/s | 200 × 4 = 800 B/s | given to the tail when idle |
-| Turn waits (worst, one turn) | 200 ms | 250 ms | ≤ 250 ms |
+| RF downlink | 691 × 5 = 3455 B/s | 691 × 4 = 2764 B/s (−20 %) | same |
+| Station uplink, RRLS heard | 214 × 5 = 1070 B/s | 297 × 4 = 1188 B/s (+11 %) | more: the window starts at RF's heard end instead of 106 ms (to be measured) |
+| Station uplink, no RRLS | (339·4 + 214)/5 × 5 = 1570 B/s | (531·3 + 297)/4 × 4 = 1890 B/s (+20 %) | more (same reason) |
+| RRLS reserved | 88–92 × 5 ≈ 450 B/s | 200 × 4 = 800 B/s | same |
+| Turn waits (worst, one turn) | 200 ms | 250 ms | 250 ms |
 
 **Link estimate.** The rate SEDSnet's side link estimate declares
 (`slot_grid::window_link_estimate`) is recomputed from these figures. It is
@@ -1015,23 +1131,32 @@ usable window.
 ## 9. Launch-path changes (explicit, before → after)
 
 Launch over the radio means the FC's part of Launch: the station's Launch
-FLIGHT_STATE write and the Launch FLIGHT_COMMAND, with their receipts. The VB
-sequence and the AB igniter sequence go over the umbilical and CAN, and are not
-touched. Nothing below changes *what* is sent or *when* the application sends
-it. "Launch FLIGHT_STATE is never resent" stays true.
+FLIGHT_STATE write and the Launch FLIGHT_COMMAND, with their receipts.
+
+- **The VB and AB sequences** go over the umbilical and CAN. Their transport
+  is touched only by the SEDSnet 13.0 declaration changes, L11–L12, which are
+  declared to reproduce today's behaviour.
+- **At the application level**, nothing below changes *what* is sent or
+  *when* the application sends it. "Launch FLIGHT_STATE is never resent"
+  stays true.
+- **At the transport level**, some responses do change, for example RF's
+  receipts for duplicates (L4; review M3). Each one is listed.
 
 | # | Change | Before | After |
 |---|---|---|---|
-| L1 | Radio period | a Launch frame waits ≤ 200 ms for a station window | ≤ 250 ms (+50 ms worst); with yields the window often opens earlier |
+| L1 | Radio period | a Launch frame waits ≤ 200 ms for a station window | ≤ 250 ms (+50 ms worst). Safety re-entry (Y1) keeps this bound after the station yields; RF's early hand-back can only open the window earlier |
 | L2 | Who orders Launch frames on the radio | GS driver content rules: `radio_lane_priority` → 255 for `RECOVERY_CONTROL_TYPES`, `urgent_control` first in the control lane, `is_radio_batch_command` batching, control-capacity loans (`radio_io.rs:66-200`, `comms.rs:229-340`) | SEDSnet order from declarations: FLIGHT_STATE and FLIGHT_COMMAND scheduling class −1, link class Control, IMMEDIATE; ABORT −2 goes first (keeps "ABORT beats old Launch") |
 | L3 | Station window placement | control frames go after an owed Abort until 126 ms, then in window order | the same rule, by class: an owed Safety frame goes first (it is pulled first); Launch frames follow in the same write if they fit (see the note below) |
-| L4 | RF RX de-dup of Launch frames | type-list filter on FLIGHT_COMMAND/FLIGHT_STATE: key (type, len, CRC32), 8 entries, 1 s (`telemetry.c:596-619`) | SEDSnet anti-replay by origin epoch and sequence (512 entries); a duplicate is re-receipted (rate-limited, 3.4) and not delivered twice |
-| L5 | RF TX of the FC's Launch receipts downlink | RF ACK contracts, borrowed ACK, 7:1 control streak (R6, R8, R9) | SEDSnet order (receipts class 0, IMMEDIATE) pulled into RF's burst or tail |
+| L4 | RF RX de-dup of Launch frames | type-list filter on FLIGHT_COMMAND/FLIGHT_STATE: key (type, len, CRC32), 8 entries, 1 s, silently dropped (`telemetry.c:596-619`) | SEDSnet anti-replay by origin epoch and sequence (512 entries); a duplicate is **re-receipted** at most once per R ≤ 200 ms (3.4) and not delivered twice. This changes RF's responses |
+| L5 | RF TX of the FC's Launch receipts downlink | RF ACK contracts, borrowed ACK, 7:1 control streak (R6, R8, R9). A receipt that misses RF's 60 ms write window waits ≤ 200 ms | SEDSnet order (receipts class 0, IMMEDIATE) pulled into RF's burst. A receipt that misses the burst, or arrives after RF's early E (RF has no re-entry), waits ≤ 250 ms + span |
 | L6 | RF retry suppression of Launch retransmits | byte compare against queued copies (R7) | SEDSnet does not queue a retransmit whose original has not been pulled (3.4) |
 | L7 | Bytes on the wire | `A5 5A len` + RR marker (1 B) + frame | `B5 5x len/flags` + frame (−1 B) |
 | L8 | Time sync used by the clock-step fix | RF watches priority-254 frames for the TX-complete stamp | RF watches the `timing_sensitive` hint; same stamp path (`seds_router_note_frame_sent`) |
 | L9 | RF's step inhibit by flight state (states 6..16, `timesync_step_policy.h`) | RF application reads FLIGHT_STATE | unchanged (application) |
 | L10 | Beacon | carries RF's FLIGHT_STATE | does not; nothing on the Launch path read it |
+| L11 | Batch exemption on **every board** (CAN, umbilical, radio) | by name and priority: ABORT, COMMAND, `*_COMMAND`, schema priority ≥ 128 are never batched (`config/shared.rs:73-76`, `batch_tx.rs:119`) | by declaration: each such type is declared IMMEDIATE in the SEDS schema; a type the application lists without its declaration fails the build (3.1). Intended: no behavioural change on VB/AB/FC/PB |
+| L12 | FLIGHT_STATE scheduling class | data, ordered by schema priority | −1 (urgent) on GS, RRLS, RF and gateway only; VB, AB, FC and PB unchanged. On those four routers, Launch FLIGHT_STATE goes ahead of network control and data |
+| L13 | Urgent band and the priority-burst cap (M4) | `MAX_PRIORITY_BURST` can serve an old low-priority item after 8 high-priority ones | the urgent band is exempt, on routers that declare urgent classes (GS, RRLS, RF, gateway) |
 
 Note to L3: a Launch frame is a reliable command, about 60–90 B (synthetic
 estimate). A full station write holds 297 B. A Launch queued with no Abort
@@ -1054,7 +1179,7 @@ class.
 
 | # | Change | Before | After |
 |---|---|---|---|
-| A1 | Wait for the first copy | ≤ 200 ms to the next window | ≤ 250 ms |
+| A1 | Wait for the first copy | ≤ 200 ms to the next window | ≤ 250 ms (kept after a yield by Y1, 5.3) |
 | A2 | Station safety budget, window | pair 120 B; window 106 → 173 ms; latest open 126 | pair 248 B; window 106 → 200 ms; latest open 125 (139 for a real 183 B pair) |
 | A3 | RRLS slot | 88 B, 164 → 205 ms | 200 B, 191 → 255 ms |
 | A4 | Overrun | a real pair admitted after 112 ms runs past 173 ms into the RRLS slot; a real RRLS repeat runs 8.5 ms into RF's next burst | impossible: admission by actual size against the deadline; refused and logged if it would not fit |
@@ -1063,13 +1188,16 @@ class.
 | A7 | +110/+220 ms FLIGHT_STATE copies | land in the next one or two 200 ms windows | same offsets; land in the next one or two 250 ms windows (one copy per window) |
 | A8 | Heard-gap jitter (grid unlocked) | ABORT re-sends start 0–20 ms into the gap, or 0–40 ms free-running | every retransmitted frame (the `retransmission` hint), not only ABORT |
 | A9 | Beacon Aborted flag and flight state | sent every turn, informational on GS | removed |
-| A10 | RF de-dup of copies | type filter, 1 s window, before the router | anti-replay in the router; a duplicate is re-receipted at most once per 400 ms |
-| A11 | RRLS repeat trigger | RRLS decodes a heard station ABORT | RRLS repeats any heard station frame with the relay-repeat bit (only the station's ABORT copies carry it) |
+| A10 | RF de-dup of copies | type filter, 1 s window, before the router | anti-replay in the router; a duplicate is re-receipted at most once per R (≤ 200 ms for the station's frames); long repeats re-originate every 256 station originations or on Exhausted (3.4) |
+| A11 | RRLS repeat trigger | RRLS decodes a heard station ABORT (manual or automatic copies) | RRLS repeats any heard station frame with the relay-repeat bit; the station's manual **and** automatic ABORT copies carry it |
 | A12 | RRLS repeat stop | no station copy for 1 s, AV bay shows Abort, or Pilot | same three, the first by the link, the other two by the RRLS app |
 | A13 | Unrouted Abort injection | raw radio injector | `force_side`; same triggers and stops |
 | A14 | Abort readback queries | type check while active | per-send Control class while active |
 | A15 | Pair write | `send_abort_pair_tracked` checks types | companion pulled with its leader in one write |
 | A16 | First write never out of turn | yes | yes (unchanged) |
+| A17 | ABORT protections on **every board** | by name: never force-completed, exhaustion reported, routed to all known sides when unrouted (`forwarded_receipts.rs:355,376`, `reliable_timeouts.rs:292`, `routing_api.rs:298`) | declared properties in the SEDS schema; missing → build failure and a start-up fault that blocks arming (3.1). Intended: identical behaviour |
+| A18 | ABORT scheduling class | −1 on RF and gateway; default elsewhere | −2 on GS, RRLS, RF and gateway (ABORT before Launch); VB, AB, FC and PB unchanged |
+| A19 | Urgent band and the burst cap | as L13 | as L13 |
 
 ---
 
@@ -1090,7 +1218,8 @@ arithmetic.
 
 ### 11.1 HEARTBEAT vs the FC's 3 s GND_TIMEOUT
 
-- The station sends HEARTBEAT every 500 ms (`heartbeat.rs:151`). The FC
+- The station sends HEARTBEAT every 500 ms (`GS_HEARTBEAT_INTERVAL_MS`,
+  `main_loop.rs:25-29`), declared IMMEDIATE (3.2). The FC
   latches Lost_GroundStation after 3000 ms without one
   (`radio_io/transport.rs:39-46`).
 - A heartbeat's latency L lies in [L_min, L_max], with L_max − L_min ≤ one
@@ -1144,7 +1273,10 @@ aborts), and it is unchanged.
 - Today: u = 112 − 106 = 6 ms → 194²/400 = 94 ms.
 - New: u = 139 − 106 = 33 ms → 217²/500 = 94 ms.
 
-The mean is unchanged.
+The mean is unchanged. This holds because of the safety re-entry rule Y1
+(5.3): a station that has yielded still sends an ABORT at once while inside
+its window. Without Y1 the mean would be about P/2 = 125 ms, and the worst
+wait about 331 ms (review H1).
 
 **Under loss, at 99 %.**
 
@@ -1206,8 +1338,7 @@ ABORT.
 
 From section 8:
 
-- **RF downlink:** −20 % in the worst case (the ground fully loaded every
-  turn); +9 % over today when the ground is light (tail).
+- **RF downlink:** −20 % (no tail on the RFD; 5.3).
 - **Station uplink:** +11 % with an RRLS, +20 % without one.
 
 ---
@@ -1235,7 +1366,7 @@ dev before the change and on the branch after it.
 - **Air use.**
   - idle air time per turn (ms), split into fixed-plan idle and
     yield-recovered;
-  - tail bytes per turn;
+  - early starts after RF's E, and the station bytes gained by them;
   - yields sent and heard;
   - early starts;
   - fallbacks to the fixed opening.
@@ -1249,6 +1380,10 @@ dev before the change and on the branch after it.
   Lost_GroundStation latches.
 - **Collisions** in the modem model (must be 0 on the locked grid); refusals
   for size (must be 0 with the shipped schema; any is logged).
+- **Anti-replay under long blackouts.** 50 % loss with 60–120 s blackouts,
+  plus normal station traffic (2 heartbeats/s, commands), during a sticky
+  ABORT repeat. Pass: RF delivers the ABORT after the blackout through
+  re-origination, and no copy is lost to a stale drop.
 - **Join.** RRLS join and leave time (heard within 1 s; slot freed 10 s after
   leaving).
 
@@ -1276,12 +1411,21 @@ boards use SEDSnet main).
      - (d) a repeat goes once per window and stops on cancel, deadline or
        delivery;
      - (e) a companion follows its leader in one batch;
-     - (f) a duplicate is re-receipted at most once per interval;
+     - (f) a duplicate is re-receipted at most once per R, and R is checked
+       against the side's shortest sender retransmit interval;
+     - (f2) an `EachWindow` repeat re-originates after 256 originations and
+       on Exhausted;
+     - (f3) `validate_required_properties` reports a missing property;
+     - (f4) an urgent frame is never held by the priority-burst cap;
      - (g) the FC feature set builds with no link code (size check);
      - (h) C and Python parity.
    - Released by tag; check crates.io and PyPI.
 2. **GS + RRLS** (one branch).
    - **Fail-first first**, against today's code:
+     - (e) on every board, a second ABORT delivered after Aborted is a no-op
+       (needed by re-origination, 3.4);
+     - (f) a schema that names ABORT without its required properties fails
+       code generation (3.1);
      - (a) `abort_pair_fits…` with a 96 B reason must fail against the
        120/88 budgets;
      - (b) a real ABORT admitted at 126 ms must be shown to end past 173 ms;
@@ -1303,7 +1447,7 @@ boards use SEDSnet main).
        clock-sync combo).
    - **Python tests:** `python3 -m unittest discover -s tests`.
 3. **RFBoard26.**
-   - Pull client; framing v2; beacon v2; E/YIELD/tail; period 250 with the
+   - Pull client; framing v2; beacon v2; E/YIELD (no tail); period 250 with the
      absolute 60 ms burst; removal of R2–R12; GPS rate in the application.
    - RF suites to update and re-run:
      - `test_radio_turn_grid`, `test_radio_turn_cadence`;
@@ -1319,7 +1463,12 @@ boards use SEDSnet main).
 4. **Launch gate** (`telemetry_task/tests/launch_gate.rs`, `launch_core.rs`,
    held-launch, launch admission latency, flight command order, the FC
    command launch diagnostic). Expected differences, each justified:
-   - admission-to-air latency bounds widen by 50 ms (L1);
+   - admission-to-air latency bounds widen by 50 ms (L1), and RF receipt
+     waits by 50 ms (L5);
+   - no change at all on VB, AB, FC and PB from L11 and A17 (declarations
+     reproduce today); any difference there blocks landing;
+   - FLIGHT_STATE ahead of network control on GS, RRLS, RF and gateway
+     (L12);
    - any test asserting radio lane priorities by type (`radio_lane_priority`,
      `urgent_control`) is replaced by a declaration-order test (L2);
    - RF duplicate handling changes from silent drop to rate-limited
@@ -1343,16 +1492,23 @@ boards use SEDSnet main).
 ### Risks
 
 - **RF downlink −20 % under full ground load.** If measured utilisation today
-  is above 80 % of 3455 B/s, telemetry will queue longer. Mitigation: the tail
-  and batch levels; the measurement comes first (section 12).
+  is above 80 % of 3455 B/s, telemetry will queue longer. Mitigation: batch
+  levels; the measurement comes first (section 12). The RFD has no tail to
+  fall back on (5.3).
 - **SEDSnet 13.0 breadth.** Pull API, repeats and events in three bindings.
   Mitigation: feature gates; the FC builds none of it.
-- **Anti-replay window sizing on RF** (512 embedded). A long outage with many
-  copies could exceed it. The copies are of a few packets, so the risk is low;
-  tested by (2) with 50 % loss for 60 s.
+- **Anti-replay stale drop on RF** (512 embedded). The window counts all of
+  the station's originations (about 2 heartbeats per second plus commands).
+  A byte-identical repeat older than the window floor is dropped with no
+  delivery and no receipt. Mitigation: re-origination (3.4). Tested with long
+  blackouts plus normal traffic (section 12). The residual risk is a repeated
+  ABORT delivery, which boards treat as a no-op (test 2(e)).
+- **Declaration completeness.** A type left out of the IMMEDIATE list would
+  start batching on that board (L11). Mitigation: the build check and the
+  deployment lint (3.1).
 - **Parity, not a CRC, on the header** (4.1).
-- **Bench timing of yields on the real RFD900x** (modem RX output delay):
-  measured in HITL before relying on early starts. The fallback (fixed
+- **Bench timing of RF's early hand-back on the real RFD900x** (modem RX
+  output delay): measured in HITL before relying on early starts. The fallback (fixed
   openings) is always safe.
 - **Re-receipt rate limit** changes the ACK traffic that the GS's tests count.
 
@@ -1363,7 +1519,10 @@ boards use SEDSnet main).
 1. Approve the 250 ms period with budgets 248 B (pair) and 200 B (RRLS), and
    RF's burst pinned at 60 ms absolute? The alternative is 240 ms with
    212/164, tied to the 96 B text rule.
-2. Approve adaptive yields with the tail going to RF only on the RFD (5.3)?
+2. Approve the safety-preserving hand-over rules Y1/Y2 (5.3)? On the RFD
+   they give only RF's early hand-back. The alternative is free yields on
+   the RFD: roughly +36 % RF downlink when the ground is light, but a worst
+   ABORT wait of about 331 ms (first copy 391–405 ms) and a mean of 125 ms.
 3. Keep the application's 96 B ABORT reason limit (single-frame rule), or
    drop it? The radio plan holds any single-frame ABORT either way; dropping
    it means a longer reason is chunked unless the side frame grows.
@@ -1387,6 +1546,13 @@ boards use SEDSnet main).
     envelope shrinks to mesh control? (Out of scope here.)
 12. Mixed RFD900x and LR2021 fleets: which bridge option (LR2021 plan,
     section 6)?
+13. Re-origination of long repeats every 256 station originations or on
+    Exhausted (3.4): this accepts repeated ABORT deliveries as no-ops. OK?
+14. The loud-failure check for missing declarations: schema code generation
+    plus a start-up fault plus the GS lint (3.1). Is that enough, or should
+    the start-up check also block the board's SEDSnet traffic?
+15. Classes −2/−1 for ABORT/FLIGHT_STATE only on GS, RRLS, RF and gateway,
+    leaving VB, AB, FC and PB unchanged (L12, A18)?
 
 ---
 
@@ -1418,7 +1584,7 @@ ABORT path (G1–G21), pacing and classification (G22–G28). Files are under
 | G19 | radio lanes by type: transport priority 255 for ABORT, protected types, operator-control lane, urgent first, own-retransmit, must-not-starve, station-answered requests | `telemetry_task/radio_io.rs:66-223` | type, reliable flags, payload | SEDSnet order from declarations; ingress target filter |
 | G20 | raw radio injection of an unrouted Abort | `manual_abort_resend.rs:80-100` | none (bypasses routing) | `force_side` |
 | G21 | FEC excludes Abort-critical, receipts, commands, time sync | `uart_send.rs:470-490`; `comms/radio_fec.rs:137` | type | hints: Safety and Control never FEC-trailed; `timing_sensitive` |
-| G22 | HEARTBEAT liveness priority 251 and the 1 s radio skip | `comms.rs:153`; `radio_io.rs:43-65`; `radio_io/transport.rs:39-75` | type | declaration (latest_value, max wait); skip removed |
+| G22 | HEARTBEAT liveness priority 251 and the 1 s radio skip | `comms.rs:153`; `radio_io.rs:43-65`; `radio_io/transport.rs:39-75` | type | declaration (IMMEDIATE + latest_value); skip removed |
 | G23 | time-sync priority 250 | `comms.rs:155`; `radio_io/backlog.rs:512` | type | SEDSnet class 0 + `timing_sensitive` |
 | G24 | receipt/command contracts and batching | `comms.rs:175-340`; `uart_send.rs:255-280` | type, ACK payload, reliable header | removed; SEDSnet orders receipts |
 | G25 | heard air classified by SEDSnet source address | `air_turn.rs:31-55` | source address, RR kind | node id in sync1 |
@@ -1475,3 +1641,22 @@ plan:       rf_next = P + 14 − 4;  st_open = 115 + 4 + 1 − 14;  rrls_dead = 
 | 200 | 17,362 | 27,500 | 63,862 |
 | 205 | 17,796 | 28,125 | 64,921 |
 | 248 | 21,528 | 33,500 | 74,028 |
+
+## Appendix D. Review mapping (revision 2)
+
+| Review item | Where it is addressed | Change |
+|---|---|---|
+| H1 yields broke the fixed-plan bound | 5.3 (Y1, Y2), 5.4 (I2, proof), summary, L1, L5, A1, 11.2, 8, 11.5, OQ 2 | Safety and Control re-entry after a yield; early start only after the predecessor's reservation ends; on the RFD only RF hands back early; no RF tail; the +9 % estimate is withdrawn; free yields are offered as an alternative with their real bound (331 ms worst wait, 125 ms mean) |
+| H2 beacon membership could silence the station | 5.5 "What the table is used for" | A node's own fixed phase never depends on being listed; 30 s free-run and the 1 s heard-gap fallback as today; the table is used only for skipping |
+| H3 anti-replay stale drop | 3.4 re-origination, A10, section 12, 13 (f2, e), Risks, OQ 13 | `EachWindow` re-originates after 256 originations or on Exhausted; a long-blackout test; the Risks text corrected |
+| H4 SEDSnet 13 changes on every board | 3.1 loud failure, 3.2 scope, L11–L13, A17–A19, 13 (f, f3), launch gate, Risks, OQ 14–15 | Declared properties reproduce today's behaviour; missing declarations fail schema code generation, plus a start-up fault and a GS lint; classes −2/−1 only on GS, RRLS, RF and gateway |
+| M1 HEARTBEAT max wait | 3.2, 6, 11.1, G22 | HEARTBEAT is IMMEDIATE + latest_value; the source is `main_loop.rs:25-29` |
+| M2 early start with a stale `next` or table | 5.3 Y2(a), 5.5 skipping rules | `next` and the starter's own table must agree; skipping needs this turn's beacon and 10 s unheard; extra members stop on the first beacon that omits them |
+| M3 re-receipt interval, Launch responses | 3.4, L4, section 9 intro | R under half the shortest sender retransmit interval; L4 is a transport-level change |
+| M4 priority burst | 3.5, L13, A19 | The urgent band is exempt |
+| M5 pair accounting | 5.1 table | 192 + 4 + 45 + 4 = 245 B; if the frame is larger, a 252 B budget changes nothing else |
+| M6 automatic ABORT RRLS repeat | 6, A11 | Kept: automatic copies also carry `relay_repeat` |
+| LOW YIELD size | summary, 5.3 | 5 B payload, 9 B on the UART, 3.6 ms of air |
+| LOW AtOffsets in no_std | 3.4, 6 | A fixed `[u16; 4]` |
+| LOW repeat RAM | 3.7 | About 850 B including the retained frames |
+| LOW "absorbed as complete" | 3.4 | Counts as the window's write, not as reliable delivery |
