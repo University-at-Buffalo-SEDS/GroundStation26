@@ -109,7 +109,10 @@ python3 build.py --remote HOST --frontend-dev
 ```
 
 The builder image on HOST installs the pinned Dioxus CLI (`DX_VERSION` in
-`scripts/remote_build.py`, 0.7.12), not the local `dx` version.
+`scripts/remote_build.py`, 0.7.12), not the local `dx` version. The station never
+runs `dx` itself: the frontend's `build.py` does, locally and in the image, and turns
+dx's "versions are incompatible" notice for this CLI-only skew (dx 0.7.12, dioxus
+0.7.10) into one Info line.
 
 HOST keeps one copy of each checkout under `~/.cache/gs-remote-build/ws`. Before
 a build, that copy is made equal to the checkout: new and changed files are sent,

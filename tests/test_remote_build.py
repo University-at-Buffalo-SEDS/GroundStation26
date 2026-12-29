@@ -206,6 +206,24 @@ class SimBundleTests(unittest.TestCase):
         self.assertIn("--build-arg DX_VERSION=0.7.12", command)
         self.assertNotIn("DX_VERSION=9.9.9", command)
 
+    def test_station_never_runs_dx_itself(self) -> None:
+        # dx runs only inside the frontend's build.py (locally or in the builder
+        # image), whose line filter turns dx 0.7.12's "dx and dioxus versions are
+        # incompatible!" notice for the 0.7.10 crates into one Info line. A dx
+        # call from this repository would bypass that filter; the image only
+        # installs the pinned CLI.
+        import re
+        root = Path(__file__).resolve().parents[1]
+        call = re.compile(r"[\"']dx[\"']\s*[,\]]|(?<!`)\bdx (?:bundle|build|serve|run|--version)\b")
+        files = [p for pattern in ("*.py", "*.sh", "*.yml", "*.yaml", "Dockerfile*")
+                 for p in root.rglob(pattern)
+                 if not ({"tests", "target", "node_modules", ".git", "__pycache__"} & set(p.relative_to(root).parts))]
+        offenders = [f"{p.relative_to(root)}:{n}" for p in files
+                     for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1) if call.search(line)]
+        self.assertEqual(offenders, [])
+        self.assertEqual(call.findall(remote_build.DOCKERFILE), [])
+        self.assertIn('cargo install --locked dioxus-cli --version "$DX_VERSION"', remote_build.DOCKERFILE)
+
 
 class ConnectTimeoutTests(unittest.TestCase):
     def test_ssh_options_bound_the_connect(self) -> None:
