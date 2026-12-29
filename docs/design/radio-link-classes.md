@@ -1,7 +1,8 @@
 # Content-agnostic radio link: design and implementation plan
 
-Status: **implementation plan, revision 5** (review of revision 4 + msg558
-FEC analysis; mapping in Appendix E).
+Status: **implementation plan, revision 6**: reviews of revisions 4 and 5,
+plus the msg558 FEC analysis. The mapping is in Appendix E, and the questions
+for Rylan are in section 14.
 
 - Rylan answered the design questions in msg555 and msg556 (mapping in
   Appendix D).
@@ -265,8 +266,10 @@ VB/AB/FC/PB):
 - **Order.** Inside the urgent band, the lower class goes first.
 - **Declarations.** ABORT −2, and FLIGHT_STATE, FLIGHT_COMMAND,
   VALVE_COMMAND and ACTUATOR_COMMAND −1.
-  - Declared by the owner, discovered everywhere, on all seven routers
-    (GS, RRLS, RF, gateway, VB, AB, FC, PB).
+  - **Declared locally on all seven routers** (GS, RRLS, RF, gateway, VB,
+    AB, FC, PB). Classes are privileged properties (3.2): never taken from
+    the network, only from local declarations or, once PQ lands, the
+    authenticated owner.
   - Today ABORT and FLIGHT_COMMAND are −1 on RF, gateway, VB
     (`telemetry.c:610-611`), AB (`567-568`), PB (`224-225`) and FC
     (`410-411`).
@@ -324,6 +327,10 @@ re-receipted at most once per R. R is under half the shortest sender
 retransmit interval on that side: station 500 ms → R ≤ 250 ms; boards 200 ms
 → R ≤ 100 ms; default 90 ms. **With the A6 per-window option, R ≤ 125 ms on
 the radio side** (half of about 250 ms).
+- With free yields, two station windows can be as close as about 76 ms, so
+  "R under half the interval" cannot always hold for per-window retransmits.
+- The cost is an occasional extra retransmit, which is absorbed by
+  anti-replay.
 
 **One copy per window.** A retransmit of a packet already written in this
 link window is absorbed: it counts as this window's write, not as delivery.
@@ -562,6 +569,10 @@ over today), plus early-start gains.
 
 **The stop decision is the GS application's** (rule 5; review M-C).
 
+- **The owner set** is the boards that register the ABORT endpoint and
+  handle it (VB, AB, FC). PB only declares the class
+  (`PowerBoard26 telemetry.c:224`) and has no ABORT handler. Counting PB
+  would mean re-origination never ended before Pilot.
 - **Inputs: both are required, per owner board.**
   - the SEDSnet ack (`Delivered`) for that board, **and**
   - that board's status showing the Abort latched.
@@ -642,6 +653,7 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 | L14 | Station `reliable_retransmit_ms` | 400 ms × 12 | 500 ms × 10: span 5 s nominal, up to about 8.3 s at the worst attempt spacing of 830 ms | needs Rylan's yes |
 | L16 | Runtime property merging (H-A) | n/a | learned properties never change classes, the Safety link class or safety bits; only max waits merge | needs Rylan's yes |
 | L17 | Launch frames through a hop that has not learned the schema (M-B) | n/a | cannot happen on the relays and consumers that compile the essentials in; elsewhere forwarded as unknown at priority 0 with no reliable handling at that hop | needs Rylan's yes |
+| L18 | FEC on Launch frames (M3) | not covered (command exclusion) | covered as ordinary symbols; a repair may be carried to the next window in its own modem packet; a lone write's partial-block repair is a delayed copy about 400 ms later | needs Rylan's yes |
 | L15 | Launch round trip vs retransmit | about 400 ms retransmit | the worst round trip (369 + FC + 280 ms) can exceed 500 ms; more absorbed and re-receipted FLIGHT_COMMAND retransmits | needs Rylan's yes |
 
 **Unchanged:**
@@ -685,6 +697,7 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 | A24 | Automatic ABORT after Launch acceptance (H-B) | n/a | never re-originated after Launch acceptance; pending send cancelled at the auto-aborts-off point | needs Rylan's yes |
 | A25 | FC handling of a re-delivered untimed ABORT (M-A) | the FC's untimed path calls `fc_recovery_manual_stop(0)` (`fc_recovery_owner.c:520`), and its same-source check excludes 0 (`:134`), so `advance_epoch()` runs on every delivery | the header stamp is passed on the untimed path; the same stamp is acknowledged only (as A20) | **needs Rylan's yes (new ABORT-path item)** |
 | A26 | Runtime property merging (H-A) | n/a | as L16 | needs Rylan's yes |
+| A27 | FEC on ABORT and its FLIGHT_STATE (M3) | not covered (ABORT-critical exclusion) | covered (content-agnostic). A repair may be carried to the next window in its own modem packet. A lone pair write's partial-block repair is a byte-identical delayed copy (about 263 B, about 400 ms later), made by the link | needs Rylan's yes (explicit, under no-needless-repeats) |
 
 ---
 
@@ -698,7 +711,7 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 | **Station uplink** (GS → RF) | Protects ordinary writes on the locked grid only. **Not** ABORT-critical writes, **not** receipt or command-contract writes (Launch FLIGHT_COMMAND and FLIGHT_STATE are commands), **not** time sync. Repairs are held to the end of the station window and written only if they still end by its deadline; the rest are dropped, never carried into a later turn (`radio_fec.rs:10-31`) |
 | **RF downlink** (RF → GS) | Ordinary batches only. Not ACK batches, commands or control items, and not items with time sync. The repair goes in the same DMA item if it fits; otherwise it is dropped (`radio.c:1489-1497`, `radio_fec.h`) |
 | **RRLS** | Off the grid, relaying or heard-gap: nothing is protected and no repair is sent. Received repairs are always decoded |
-| **RFD900x modem** | The ASYNC firmware has **no ECC setting** (`docs/backend/radio-link-stats.md`: "ASYNC has no ECC register"). The profile sets `broadcast_retries: 0` (`config/rfd-profile.json`), so there are no modem retries either |
+| **RFD900x modem** | The ASYNC firmware has **no ECC setting** (`docs/backend/radio-link-stats.md`: "ASYNC has no ECC register"). The shipped profile (`GroundStation26 backend/comms/rfd-profile.json`) sets `broadcast_retries: 0`, so there are no modem retries either. The optional `config/radio/rfd-async-64k-low-latency.json` has `broadcast_retries: 1`. The no-retries statement applies to the shipped profile |
 | Airtime cost | One repair per two protected frames, about the larger frame's size + about 16 B: up to +50 % of the protected bytes while loss is ≥ 3 % |
 
 **So today FEC never covers ABORT, its FLIGHT_STATE, Launch frames or
@@ -726,10 +739,32 @@ design would give for those frames. FEC helps only telemetry.
 - **Attempt spacing.** The worst attempt spacing is the retransmit interval
   plus a 330 ms wait (free yields): 830 ms with a 500 ms retransmit. With
   `retransmit_each_window` it is 330 ms.
-- **FEC.** The frame, its block partner and the repair are in different air
-  packets, and the repair arrives one window (250 ms) after the frame.
+- **FEC model assumptions** (review M1). Each is a design requirement in the
+  new design, or the table does not hold.
+  1. **One FEC symbol per air write**, not per SEDSnet frame. The driver
+     protects each UART write as one symbol, so the block partner is always
+     a different air packet.
+     - If each pulled frame were its own symbol, the ABORT and its
+       FLIGHT_STATE companion would be each other's partner, and would be
+       lost together.
+  2. **A carried repair goes in its own modem packet** (a separate UART
+     write), never in the same packet as a retransmit. Otherwise the
+     per-window column does not hold.
+  3. **Adaptive FEC is already on.** It is off below 2 % measured loss, so at
+     the start of a fade repairs may be missing.
+  4. **The repair arrives one window (250 ms) after the frame.**
   - A lost frame is recovered when its partner and its repair both arrive.
   - **The per-attempt residual loss is p·(1 − (1 − p)²).**
+- **A partial block is a delayed copy.** With no partner write, the block
+  flushes after 400 ms. The repair of a one-symbol block is then a
+  byte-identical copy of the ABORT pair write: about 263 B, two modem
+  packets. In effect it is a delayed second copy made by the link.
+  - This needs **Rylan's explicit yes under no-needless-repeats** (L18,
+    A27).
+- **A repair carried after its frames were acked** wastes up to about 263 B
+  of the next window. SEDSnet drops a carried repair whose protected packets
+  have all been reported acked. This is generic: it is decided by delivery
+  state, not content.
 - The 99 % figure is the first time at which the probability of no delivery
   is ≤ 1 %, counting direct copies and repairs.
 
@@ -780,7 +815,12 @@ The worst case is the fade, plus the next attempt, plus the air time.
   time.**
 - **Without the FEC change, FEC changes nothing for ABORT and Launch.** The
   RAW columns apply.
-- **Launch stays inside its retry span in every case.**
+- **Launch stays inside its retry span at 99 % for independent loss.** 7
+  attempts are needed and 11 are available (the first send plus 10 retries).
+  - 11 straight losses at 50 % is about 0.05 %.
+  - A 3 s fade takes about 4 attempts.
+  - **If it does exhaust, the Launch fails.** The Launch FLIGHT_STATE is not
+    resent, by rule, so the operator re-issues Launch.
 - Recommendation: adopt FEC coverage for all non-timing-sensitive frames
   (open question 4). Keep A6 as Rylan's explicit choice for heavy loss and
   fades. Measure both in the Stage 5 simulations (fades included).
@@ -794,7 +834,7 @@ gates.
 
 ### Stage 0: approvals
 
-Rylan says yes or no to each of L1–L17 and A1–A19 and A21–A26 (A20 is
+Rylan says yes or no to each of L1–L18 and A1–A19 and A21–A27 (A20 is
 approved), chooses the A6 cadence, and decides on FEC coverage (11.1). No code before that.
 
 ### Stage 1: SEDSnet 12.0 additions
@@ -822,7 +862,10 @@ Released as 12.0 by tag; check crates.io and PyPI.
    snapshot and applies them to the next packet.
 3. An unknown type is forwarded and never held longer than the default max
    wait.
-4. Merge: the smaller max wait, the lower class and the union of bits win.
+4. Merge: only the max wait merges (smaller wins). A learned urgent class,
+   Safety link class or safety bit is ignored unless the type is on the local
+   allow-list or the entry is owner-authenticated. Learned values expire when
+   the owner's entry is withdrawn or not refreshed.
 5. `require_properties` fails on a missing property at the owner.
 6. In the urgent band, −2 goes before −1, and an urgent frame is never held
    by the burst cap.
@@ -1011,13 +1054,62 @@ approved row:
 
 1. **A6:** the ABORT retransmit cadence. The station-wide 500 ms, or
    per-window for ABORT (Rylan's explicit choice; partly reverses answer 6; see 11.5)?
-2. **Rows L1–L17 and A1–A19, A21–A26:** individual yes or no. A25 is a new
+2. **Rows L1–L18 and A1–A19, A21–A27:** individual yes or no. A25 is a new
    ABORT-path firmware item on the FC.
 3. **The RRLS's application kinds as SEDSnet types:** a follow-up (answer
    11).
 4. **FEC on Safety and Control frames** (11.1): approve covering them
    (content-agnostic; only `timing_sensitive` is excluded) and carrying a
    repair into the node's next window?
+
+---
+
+## 14. Questions for Rylan (plain language)
+
+One line each, with my recommendation.
+
+**Choices:**
+
+1. **ABORT retry speed (A6).** Should SEDSnet retry an ABORT at every radio
+   window (about 250 ms) instead of every 500 ms? It still stops at the ack.
+   **Recommend yes.** It roughly halves the worst ABORT time in heavy loss
+   and fades (2.4 s vs 5.4 s at 50 % raw), and FEC does not help in fades.
+2. **FEC on ABORT and Launch (L18, A27).** Should the parity layer protect
+   every frame except time sync, ABORT and Launch included? **Recommend
+   yes.** At 5–20 % loss it brings the 500 ms ABORT/Launch times down to
+   about 0.6–1.5 s.
+3. **Carried repairs.** May a parity packet that misses its window go in the
+   node's next window, as its own radio packet? **Recommend yes.** Without
+   it, the parity for an ABORT write almost never fits.
+4. **Partial-block copy.** When a write has no partner, the parity packet is
+   an exact delayed copy, about 400 ms later. Accept this link-made copy
+   under no-needless-repeats? **Recommend yes.** It is one copy per lone
+   write, it stops by itself, and it is dropped once acked.
+5. **FC untimed ABORT (A25).** Change the FC so a re-delivered untimed ABORT
+   with the same stamp does not bump its recovery epoch, as A20 does on
+   VB/AB? **Recommend yes.** Re-origination needs it.
+
+**Rows needing a yes or no, grouped** (A20 is already approved):
+
+- **Turn timing and waits:** L1, L5, L15, A1, A2, A3, A4, A5, A16 (free
+  yields: worst first ABORT copy 391 ms, Launch 369 ms, RF receipt
+  280 ms). **Recommend yes.**
+- **Retry interval:** L14 (500 ms × 10). **Recommend yes.**
+- **Ordering and classes:** L2, L3, L12, L13, A18, A19 (ABORT −2, commands
+  and FLIGHT_STATE −1, urgent band exempt from the burst cap, all boards).
+  **Recommend yes.**
+- **Safety of schema learning:** L16, A26 (classes and safety bits never
+  learned from the network), and L11, L17, A17, A23 (relays and consumers
+  compile in the essentials; others forward unknown types). **Recommend
+  yes.**
+- **Repeats and the stop rule:** A6, A7, A11, A12, A21, A22, A24 (stop at
+  ack **and** latched status; re-origination only after SEDSnet gives up;
+  never an automatic ABORT after Launch acceptance). **Recommend yes.**
+- **Duplicates and receipts:** L4, L6, A10. **Recommend yes.**
+- **Wire, beacon and small items:** L7, L8, L9, L10, A8, A9, A13, A14, A15.
+  **Recommend yes.**
+- **FEC:** L18, A27 (questions 2–4 above).
+- **FC firmware:** A25 (question 5).
 
 ---
 
@@ -1152,3 +1244,17 @@ Earlier review mappings (revisions 2 and 3) are in commit 0e267d08.
 | M-D A6 details | 3.4, A6 | R ≤ 125 ms, 20 retries, Rylan's explicit choice |
 | LOW | summary, 5.3, L5, L14, 3.7, Stage 4, 5.3 | 391 ms; L5 today about 170 ms (+110); net RAM measured; collision trade-off stated; worst span 8.3 s |
 | msg558 FEC | 11.1–11.4, OQ 4 | what exists, what the new design keeps, RAW vs FEC tables, burst caveat |
+
+### Revision 6 (review of revision 5)
+
+| Item | Where | Change |
+|---|---|---|
+| M1 FEC model assumptions | 11.2 | one symbol per air write; carried repair in its own modem packet; adaptive FEC assumed on; the partial-block delayed copy flagged; acked repairs dropped |
+| M2 old merge-rule leftovers | 3.3, Stage 1 test 4 | rewritten to the H-A rule |
+| M3 FEC rows | L18, A27 | own Launch and ABORT rows |
+| M4 Launch span wording | 11.5 | "at 99 % for independent loss"; the exhaustion outcome stated (the Launch fails) |
+| LOW owner set | 6 | VB, AB, FC (PB has no ABORT handler) |
+| LOW per-window R | 3.4 | windows can be about 76 ms apart; occasional extra retransmit |
+| LOW profile path | 11.1 | shipped `backend/comms/rfd-profile.json`; the optional low-latency profile has 1 retry |
+| LOW carried repair after ack | 11.2 | wastes up to about 263 B; SEDSnet drops it |
+| Rylan question list | 14 | added |
