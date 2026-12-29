@@ -1,14 +1,15 @@
 # Content-agnostic radio link: design and implementation plan
 
-Status: **implementation plan, revision 6**: reviews of revisions 4 and 5,
-plus the msg558 FEC analysis. The mapping is in Appendix E, and the questions
-for Rylan are in section 14.
+Status: **implementation plan, revision 7** (msg560). Radio FEC is now
+SEDSnet side FEC (3.8, 11), and Stage 1 is broken down item by item (12).
+The mapping is in Appendix E. One question for Rylan is left (section 14).
 
 - Rylan answered the design questions in msg555 and msg556 (mapping in
   Appendix D).
-- **Every Launch-path item (L1–L15) and ABORT-timing item (A1–A23) still
-  needs Rylan's individual yes before code**, except A20, which is approved.
-  Each row is marked.
+- **All Launch-path rows (L1–L18) and ABORT-timing rows (A1–A27) are
+  approved** (msg560; A20 earlier), including the A6 per-window retransmit
+  and FEC on every frame except time sync. Implementation may start by the
+  stages in section 12.
 - Nothing is implemented, built or flashed.
 
 Companion documents:
@@ -84,12 +85,14 @@ formulas. None comes from a build.
 - The 99 % ABORT delivery time depends on the retransmit cadence. Rylan's
   station-wide 500 ms (answer 6) gives 5.4 s at 50 % loss, against 1.46 s
   today.
-- A per-type "retransmit once per link window" for ABORT, which is still
-  SEDSnet delivery and stops at the ack, gives 2.4 s. It partly reverses
-  answer 6 for ABORT, so it is **Rylan's explicit choice** (A6).
-- **FEC (11.1–11.5).** Today FEC never covers ABORT, Launch or receipts. With
-  content-agnostic FEC covering them, the 500 ms figures at 5–20 % raw loss
-  become 0.6–1.5 s, and 3.7 s at 50 %. Burst fades get no help from FEC.
+- ABORT retransmits at every link window instead (A6, **approved**). That
+  is still SEDSnet delivery, stops at the ack, and gives 2.4 s.
+- **FEC (3.8, 11).** Today FEC never covers ABORT, Launch or receipts. In the
+  new design it is SEDSnet's own side FEC on the radio pull side, set per side
+  by the application. It covers every frame except time sync, and its repairs
+  are ordinary SEDSnet frames that the driver pulls. With it, the 500 ms
+  ABORT figures at 5–20 % raw loss become 0.64–1.22 s, and 4.5 s at 50 %.
+  Burst fades get no help from FEC.
 
 ---
 
@@ -174,7 +177,7 @@ which are table reads with no extra per-packet cost (gate in Stage 1).
 | `reliable_timeouts.rs:292`: ABORT exhaustion reported | `exhaustion_reported` |
 | `routing_api.rs:298`: ABORT routed to every known side when unrouted | `route_to_all_known_sides_when_unrouted` |
 | `config/shared.rs:73-76`, `batch_tx.rs:119`: ABORT, COMMAND, `*_COMMAND` and priority ≥ 128 never batched | max wait 0 (`BATCH_MAX_WAIT_IMMEDIATE`) by declaration |
-| (new) | `critical` (the PQ critical-type flag), scheduling class, link class, `relay_repeat_allowed`, `timing_sensitive`, `retransmit_each_window` (A6 option) |
+| (new) | `critical` (the PQ critical-type flag), scheduling class, link class, `relay_repeat_allowed`, `timing_sensitive`, `retransmit_each_window` (A6) |
 
 ### 3.2 Discovered schema: an optional configuration file (answer 14)
 
@@ -282,7 +285,7 @@ VB/AB/FC/PB):
 
 | Type | class | link class | max wait | other |
 |---|---|---|---|---|
-| ABORT | −2 | Safety | 0 | never_force_complete, exhaustion_reported, route_to_all…, critical, relay_repeat_allowed, (A6 option) retransmit_each_window |
+| ABORT | −2 | Safety | 0 | never_force_complete, exhaustion_reported, route_to_all…, critical, relay_repeat_allowed, retransmit_each_window (A6) |
 | FLIGHT_STATE, FLIGHT/VALVE/ACTUATOR_COMMAND | −1 | Control | 0 | critical where the PQ plan says so |
 | receipts, time sync, discovery | 0 | Control | 0 | time sync: timing_sensitive |
 | HEARTBEAT | data | Normal | 0 | latest_value |
@@ -306,7 +309,8 @@ options, never from the payload:
 - `force_side`, which replaces the GS raw injector;
 - `relay_repeat`.
 
-**There is no "repeat every window" option any more** (answer 5).
+**There is no "repeat every window" option any more** (answer 5). A6's
+`retransmit_each_window` is SEDSnet retransmission, which stops at the ack.
 
 **Re-origination, on Exhausted only (answer 13).**
 
@@ -325,8 +329,8 @@ options, never from the payload:
 **Rate-limited re-receipts.** A duplicate dropped by anti-replay is
 re-receipted at most once per R. R is under half the shortest sender
 retransmit interval on that side: station 500 ms → R ≤ 250 ms; boards 200 ms
-→ R ≤ 100 ms; default 90 ms. **With the A6 per-window option, R ≤ 125 ms on
-the radio side** (half of about 250 ms).
+→ R ≤ 100 ms; default 90 ms. **With A6 (approved), R ≤ 125 ms on the radio
+side** (half of about 250 ms).
 - With free yields, two station windows can be as close as about 76 ms, so
   "R under half the interval" cannot always hold for per-window retransmits.
 - The cost is an occasional extra retransmit, which is absorbed by
@@ -343,11 +347,17 @@ link window is absorbed: it counts as this window's write, not as delivery.
 let side = router.add_side_pull("radio", RouterSideOptions { max_frame_bytes: 192, .. });
 router.link_begin_window(side, LinkWindow { id: turn_seq, budget_bytes, deadline_ms });
 router.link_pull(side, max_bytes, now_ms, PullMode::Due | PullMode::Opportunistic) -> Option<PulledFrame>;
-router.link_pull_batch(side, max_bytes, max_frames, now_ms, mode, &mut out) -> usize;
+router.link_pull_batch(side, max_bytes, max_frames, now_ms, mode, &mut out) -> Option<WriteHandle>;
 router.link_ready(side, now_ms) -> LinkReady;           // due bytes, next due, highest class
-router.link_report(side, handle, LinkOutcome::OnAir{tx_complete_us} | Refused | Lost);
+router.link_report(side, write, LinkOutcome::OnAir{tx_complete_us} | Refused | Lost);
+router.link_receive_write(side, &[&[u8]], now_ms);      // the SEDSnet frames of one received air packet
 async fn link_pull_wait(&self, side, max_bytes) -> PulledFrame;   // std
 ```
+
+A `link_pull_batch` result is one write: one UART write and one air packet.
+A single `link_pull` is a write of one frame. The driver reports each write,
+and hands each received air packet's SEDSnet frames to SEDSnet as one unit.
+Both matter for FEC (3.8).
 
 C: `seds_router_link_pull(r, side, buf, cap, max_bytes, now_ms, mode, &hints, &handle)`
 returns the length; 0 means nothing fits.
@@ -379,6 +389,7 @@ by re-origination on Exhausted (3.4).
 | `link-pull`, `link-hints` | GS, RRLS, RF board, LR2021 boards |
 | `link-pull-async` | GS, RRLS |
 | `delivery-events`, `reoriginate` | GS, RRLS, boards that need stop-at-the-ack |
+| `link-fec` (side FEC on pull sides, 3.8; needs `fec` or `fec-xor`) | GS, RRLS, RF board, LR2021 boards |
 | `schema-properties` (property bits, discovery merge, unknown-type defaults) | all nodes (core) |
 
 **RAM estimates:**
@@ -386,8 +397,147 @@ by re-origination on Exhausted (3.4).
 - property table about 4 B per type;
 - delivery ring 8 × 16 B = 128 B;
 - RF's staging shrinks from 12 slots / 2056 B to 2 staged writes, about
-  520 B. That figure is staging only: **net RAM, including SEDSnet's queue on
-  the radio side, is to be measured** (Stage 4 gate).
+  520 B. That figure is staging only: **net RAM, including SEDSnet's queue and
+  side FEC state on the radio side, is to be measured** (Stage 4 gate).
+
+### 3.8 Radio FEC is SEDSnet side FEC (msg560)
+
+Parity is already built into SEDSnet: hop-by-hop side FEC (`src/fec.rs`,
+`src/router/fec_side.rs`). It is a systematic erasure code. The protected
+frames go out unchanged, and `0x68` REPAIR / `0x69` PIECE frames follow
+(k ≤ 32, r ≤ 4, row 0 is plain XOR). It is adaptive: no repairs below 2 %
+measured loss apart from probes, and back on at 3 %.
+
+**The radio uses that, configured per side by the application.** Repairs are
+ordinary SEDSnet frames, and the driver pulls them like any other frame.
+There is no parity layer in the driver, and the driver makes no copies.
+
+**Why today's radio FEC reads content** (details in 11.1):
+
+- On a compact-bundle side, SEDSnet does not protect what the writer sends.
+  The air unit there is the application's bundle (`fec_side.rs:12-16`). So
+  the GS radio writer and RF's `radio.c` run the codec themselves, calling
+  `fec_protect_frame` and `fec_flush_side` (GS `uart_send.rs:466-488`,
+  `radio_fec.rs`; RF `radio.c:1489-1497`, `radio_fec.h`).
+- The writer decides what is protected, and it can only decide by content.
+  That is where the ABORT, Launch and receipt exclusions come from.
+- The new design removes the cause:
+  - SEDSnet protects on pull sides itself;
+  - repairs go in writes of their own, ordered by class;
+  - the windows are sized for them (5.2).
+
+**What 12.0 adds.** This applies to pull sides only; other sides are
+unchanged.
+
+1. **The symbol is the pulled write.**
+   - One write (3.5) is one FEC symbol: its SEDSnet frames in order, each
+     with its ULEB128 length in front. The usual `len_le16` and zero padding
+     apply.
+   - The write joins the block when the driver reports it `OnAir`. A
+     `Refused` write is not protected; it is protected when it is written.
+   - Its tag is the last two bytes of its last frame, as today.
+   - So **a block's symbols are always different air packets.** The ABORT
+     and its FLIGHT_STATE share one write, so they are one symbol and never
+     each other's partner.
+   - **Receive.** `link_receive_write` keeps the write in the side's FEC
+     window. A recovered write splits back into frames. Each frame is used
+     only if its own CRC32 checks, and then goes through anti-replay (3.6)
+     like any other frame.
+2. **Not symbols:**
+   - **a write holding a retransmission** (hint `retransmission`). This is
+     SEDSnet's existing policy (`fec_side.rs:502-509`). In its loss
+     simulation, protecting retransmissions raised p95 at 5 % loss from 98
+     to 141 ms with no fewer retransmissions, and at 50 % the extra air
+     saturated the link;
+   - **a write holding a `timing_sensitive` frame** (time sync: Rylan's one
+     exception; a recovered stamp is stale);
+   - **repair writes.**
+3. **Block close.**
+   - A block closes when it holds k symbols.
+   - **A write holding a Safety- or Control-class frame is a block of its
+     own (k = 1).** Its repair falls due at the next `link_begin_window`.
+     **For k = 1, the XOR repair is the write's symbol bytes behind a repair
+     header: a copy.** It is made by SEDSnet's FEC, not by the driver.
+   - Other blocks use `flush_windows = 1` (new in 12.0). A block opened in
+     window n may take one write from window n + 1. It closes once window
+     n + 1's due data has been pulled, partial if no partner came.
+   - On pull sides, window counts replace the 400 ms `flush_ms`. Free yields
+     put windows 76–330 ms apart, so a millisecond timeout would hold or
+     split blocks unevenly.
+4. **Repairs follow the normal pull order.**
+   - A repair is queued as an ordinary frame. It takes the highest link
+     class and schema priority among its block's frames, and its age counts
+     from the block's close.
+   - `link_pull` returns it in the usual order: class, then priority, then
+     age.
+   - If the window ends first, the repair is pulled in the next window.
+     **Carrying a repair over is just the pull order**; there is no carry
+     rule.
+5. **Pull rules for repairs.**
+   - A repair is pulled only into a write that holds nothing but repairs.
+     Its block's frames are in earlier writes, so a repair is never in the
+     same air packet as its block's symbols, or as a retransmit.
+   - A repair larger than `max_frame_bytes` goes as `0x69` pieces in
+     consecutive writes (the existing split).
+   - Repairs never carry the relay-repeat bit, so the RRLS does not repeat
+     them.
+6. **Stop at the ack, and expiry.** A queued repair is dropped:
+   - when every frame of its block has been acknowledged on that side
+     (delivery state, not content); or
+   - two windows after its block closed.
+
+   Both are counted in `fec_side_stats`. A block holding unreliable frames
+   is dropped by expiry only.
+7. **No mixing of urgent and ordinary frames while repairs are on.**
+   - While a side's adaptive FEC is sending repairs, `link_pull_batch` does
+     not put Safety or Control frames in the same write as Normal or Bulk
+     frames.
+   - Without this rule, a receipt in a full RF batch (about 690 B) would make
+     the whole batch a k = 1 block, with a full-size copy.
+   - The cost is one extra modem packet in a burst that has an urgent frame:
+     20 B + 7 ms of air (Appendix C). It applies only while loss is ≥ 3 %.
+
+**Parameters, set by the application on each end:**
+
+```rust
+let radio = router.add_side_pull("radio", RouterSideOptions { max_frame_bytes: 192, .. });
+router.set_side_fec(radio, FecParams::new(2, 1, 0)   // k = 2, r = 1, no millisecond flush
+    .with_flush_windows(1)                           // 12.0: the partner comes from the next window at most
+    .with_adaptive(true))?;                          // off below 2 % loss, on at 3 %, probes
+```
+
+C: `seds_router_set_side_fec(r, side, &(SedsFecParams){ .k = 2, .r = 1, .flush_windows = 1, .adaptive = 1 })`.
+
+- On a pull side the unit is always the write. Nothing else needs setting.
+- Explicit parameters send on a side with several peers (station, RRLS and
+  RF). Only `AUTO` waits for a single decoding peer (`fec_side.rs:186-199`).
+- Receivers find a repair's frames by their tags. So the station's blocks
+  and the RRLS's blocks on one radio side decode independently (a Stage 1
+  test).
+
+**Sizes.** These use the 0x68 layout: marker, three header bytes, body,
+CRC32.
+
+| | Symbol | Repair | On air |
+|---|---|---|---|
+| Real pair (ABORT about 150 B + FLIGHT_STATE about 25 B) | 2 + (2 + 150) + (1 + 25) = 180 B | 1 + 3 + (2 + 180) + 4 = 190 B: one frame | 195 B: one packet |
+| Budget pair (192 + 45 B) | 2 + (2 + 192) + (1 + 45) = 242 B | body 244 B, so whole it would be 252 B > 192. Two pieces: 1 + 3 + 1 + 2 + 181 + 4 = 192 B, and 1 + 3 + 2 + 63 + 4 = 73 B; total 265 B | 275 B |
+
+**Does it fit?** The station's write capacity is 297 B with an RRLS and 531 B
+without (5.2).
+
+- **At a 500 ms retransmit**, window n + 1 holds no ABORT retransmit:
+  windows are at most 330 ms apart. So the repair fits: 195 B, or 275 B at
+  the budget, against 297 B.
+- **With A6**, window n + 1 also holds the retransmit, which is older and so
+  goes first. A real pair plus its repair is 185 + 195 = 380 B:
+  - **without an RRLS (531 B)** both fit;
+  - **with an RRLS (297 B)** the repair waits. It expires after two windows,
+    or is dropped at the ack. The RRLS repeat is then the extra copy.
+
+**Bound.** There is at most one repair per protected write. For ABORT that is
+one copy per origination, on the first transmission only, never one per
+window. It is dropped at the ack.
 
 ---
 
@@ -422,6 +572,10 @@ payload the SEDSnet frame (B5) or link-own message (B6), with its own CRC32
   - **no write ever ends after its deadline**;
   - an impossible frame is refused and logged loudly.
 - The oversize exception is removed.
+- **FEC is not the driver's.** The driver writes whatever writes it pulls,
+  repair writes included. It reports each write (`OnAir`, `Refused` or
+  `Lost`), and hands each received air packet's SEDSnet frames to
+  `link_receive_write`. Everything else is SEDSnet side FEC (3.8).
 
 ### 4.3 RRLS relay and repeat without decoding
 
@@ -561,7 +715,7 @@ over today), plus early-start gains.
 
 | Row | Today | New |
 |---|---|---|
-| 6: ABORT copy in every station window (sticky until the AV bay shows Aborted, or 4.8 s) | driver `AbortGapCopies` | **removed.** The ABORT goes by SEDSnet reliable delivery (station retransmit 500 ms, answer 6; or the per-window ABORT cadence of option A6). It stops at each owner's ack (`Delivered` / `AllOwnersAcked`). On Exhausted, the GS re-originates, keeping the header stamp, if any owner is still un-acked and Pilot is not due |
+| 6: ABORT copy in every station window (sticky until the AV bay shows Aborted, or 4.8 s) | driver `AbortGapCopies` | **removed.** The ABORT goes by SEDSnet reliable delivery (retransmit due at each link window, A6 approved; other station types 500 ms, answer 6). It stops at each owner's ack (`Delivered` / `AllOwnersAcked`). On Exhausted, the GS re-originates, keeping the header stamp, if any owner is still un-acked and Pilot is not due |
 | 7: FLIGHT_STATE=15 +110/+220 ms copies | driver `AbortStateBurst` | **removed.** FLIGHT_STATE=15 goes as the ABORT's companion with its own reliable delivery, and stops at the ack |
 | 8: RRLS repeat | RRLS decodes the ABORT, then repeats every turn until it hears no copy for 1 s | the RRLS repeats each flagged copy once (a relay, 4.3). The station sets the flag only until the ack |
 | 4: raw injection when unrouted | radio injector | `force_side`; same triggers, stop at the ack |
@@ -612,6 +766,9 @@ over today), plus early-start gains.
 - **Delete** the ABORT recognisers, the copies, bursts and absorption, the
   backlog's type lanes, the receipt and command contracts, the heartbeat
   skip, classification by source address, and the beacon flight state.
+- **Delete the standalone radio FEC**: `radio_fec.rs`, the eligibility block
+  (`uart_send.rs:466-488`), `fec_hold` and the end-of-window flush. The
+  application sets the radio side's FEC with `set_side_fec` (3.8).
 - **The writer becomes** the pull loop + window placement + yields + framing
   v2.
 
@@ -622,7 +779,9 @@ over today), plus early-start gains.
   the control reserve, retry suppression, the 7:1 dequeue, ACK contracts,
   GPS thinning and the RX type de-dup.
 - **Turn logic** gains E, YIELD and the tail.
-- **FEC and the time-sync watch** key on the hints.
+- **The time-sync watch** keys on the `timing_sensitive` hint.
+- **FEC leaves the driver** (3.8). `radio_fec_item_eligible`,
+  `g_tx_fec_limit` and the in-item repair append go.
 
 ---
 
@@ -633,28 +792,28 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 
 ---
 
-## 9. Launch-path changes (each needs Rylan's yes)
+## 9. Launch-path changes (all approved, msg560)
 
 | # | Change | Before | After | Status |
 |---|---|---|---|---|
-| L1 | Wait for a station window | ≤ 200 ms | ≤ 330 ms with free yields; first copy ≤ 369 ms | needs Rylan's yes |
-| L2 | Who orders Launch frames on the radio | GS driver content rules | SEDSnet order from declared or discovered classes (FLIGHT_STATE/FLIGHT_COMMAND −1, ABORT −2) | needs Rylan's yes |
-| L3 | Placement in the station window | after an owed Abort, then in order | by class: Safety first, Launch next in the same write | needs Rylan's yes |
-| L4 | RF RX de-dup of Launch frames | type/CRC filter, silent drop | anti-replay; a duplicate is re-receipted at most once per R ≤ 250 ms (RF's responses change) | needs Rylan's yes |
-| L5 | RF TX of the FC's Launch receipts | ACK contracts, 7:1 streak; about 170 ms when the write window is missed | SEDSnet order; ≤ 280 ms after RF's early E (+110 ms) | needs Rylan's yes |
-| L6 | Retry suppression | RF byte compare | SEDSnet: no retransmit while the original is unpulled | needs Rylan's yes |
-| L7 | Bytes on the wire | `A5 5A len` + RR marker | 5 B v2 header with CRC-8 (same size) | needs Rylan's yes |
-| L8 | Time-sync stamp for the clock-step fix | RF watches priority 254 | RF watches `timing_sensitive` | needs Rylan's yes |
-| L9 | RF step inhibit by flight state | application | unchanged | needs Rylan's yes (no change) |
-| L10 | Beacon | carries RF's FLIGHT_STATE | does not | needs Rylan's yes |
-| L11 | Batch exemption on **every board** | by name and priority (`shared.rs:73-76`, `batch_tx.rs:119`) | max wait 0 by declaration or discovery; unknown types never held longer than the default max wait (0 on boards) | needs Rylan's yes |
-| L12 | FLIGHT_STATE class | data | −1 on **all boards** | needs Rylan's yes |
-| L13 | Urgent band vs `MAX_PRIORITY_BURST` | burst can serve an old low-priority item first | urgent band exempt on **all boards** | needs Rylan's yes |
-| L14 | Station `reliable_retransmit_ms` | 400 ms × 12 | 500 ms × 10: span 5 s nominal, up to about 8.3 s at the worst attempt spacing of 830 ms | needs Rylan's yes |
-| L16 | Runtime property merging (H-A) | n/a | learned properties never change classes, the Safety link class or safety bits; only max waits merge | needs Rylan's yes |
-| L17 | Launch frames through a hop that has not learned the schema (M-B) | n/a | cannot happen on the relays and consumers that compile the essentials in; elsewhere forwarded as unknown at priority 0 with no reliable handling at that hop | needs Rylan's yes |
-| L18 | FEC on Launch frames (M3) | not covered (command exclusion) | covered as ordinary symbols; a repair may be carried to the next window in its own modem packet; a lone write's partial-block repair is a delayed copy about 400 ms later | needs Rylan's yes |
-| L15 | Launch round trip vs retransmit | about 400 ms retransmit | the worst round trip (369 + FC + 280 ms) can exceed 500 ms; more absorbed and re-receipted FLIGHT_COMMAND retransmits | needs Rylan's yes |
+| L1 | Wait for a station window | ≤ 200 ms | ≤ 330 ms with free yields; first copy ≤ 369 ms | approved (msg560) |
+| L2 | Who orders Launch frames on the radio | GS driver content rules | SEDSnet order from declared or discovered classes (FLIGHT_STATE/FLIGHT_COMMAND −1, ABORT −2) | approved (msg560) |
+| L3 | Placement in the station window | after an owed Abort, then in order | by class: Safety first, Launch next in the same write | approved (msg560) |
+| L4 | RF RX de-dup of Launch frames | type/CRC filter, silent drop | anti-replay; a duplicate is re-receipted at most once per R ≤ 250 ms (RF's responses change) | approved (msg560) |
+| L5 | RF TX of the FC's Launch receipts | ACK contracts, 7:1 streak; about 170 ms when the write window is missed | SEDSnet order; ≤ 280 ms after RF's early E (+110 ms) | approved (msg560) |
+| L6 | Retry suppression | RF byte compare | SEDSnet: no retransmit while the original is unpulled | approved (msg560) |
+| L7 | Bytes on the wire | `A5 5A len` + RR marker | 5 B v2 header with CRC-8 (same size) | approved (msg560) |
+| L8 | Time-sync stamp for the clock-step fix | RF watches priority 254 | RF watches `timing_sensitive` | approved (msg560) |
+| L9 | RF step inhibit by flight state | application | unchanged | approved (no change) |
+| L10 | Beacon | carries RF's FLIGHT_STATE | does not | approved (msg560) |
+| L11 | Batch exemption on **every board** | by name and priority (`shared.rs:73-76`, `batch_tx.rs:119`) | max wait 0 by declaration or discovery; unknown types never held longer than the default max wait (0 on boards) | approved (msg560) |
+| L12 | FLIGHT_STATE class | data | −1 on **all boards** | approved (msg560) |
+| L13 | Urgent band vs `MAX_PRIORITY_BURST` | burst can serve an old low-priority item first | urgent band exempt on **all boards** | approved (msg560) |
+| L14 | Station `reliable_retransmit_ms` | 400 ms × 12 | 500 ms × 10: span 5 s nominal, up to about 8.3 s at the worst attempt spacing of 830 ms | approved (msg560) |
+| L16 | Runtime property merging (H-A) | n/a | learned properties never change classes, the Safety link class or safety bits; only max waits merge | approved (msg560) |
+| L17 | Launch frames through a hop that has not learned the schema (M-B) | n/a | cannot happen on the relays and consumers that compile the essentials in; elsewhere forwarded as unknown at priority 0 with no reliable handling at that hop | approved (msg560) |
+| L18 | FEC on Launch frames (M3) | not covered (the writer's command exclusion) | SEDSnet side FEC on the radio pull side (3.8). The first transmission of a Launch write is a k = 1 block (Control class), so its repair is a copy of the write, made by SEDSnet. It goes in a write of its own, normally in the next window. Retransmissions are not protected. A queued repair is dropped at the ack, or two windows after its block closed | approved (msg560) |
+| L15 | Launch round trip vs retransmit | about 400 ms retransmit | the worst round trip (369 + FC + 280 ms) can exceed 500 ms; more absorbed and re-receipted FLIGHT_COMMAND retransmits | approved (msg560) |
 
 **Unchanged:**
 
@@ -667,69 +826,94 @@ The capacity figures are in 5.3. The link estimate SEDSnet declares
 
 ---
 
-## 10. ABORT-timing changes (each needs Rylan's yes, except A20)
+## 10. ABORT-timing changes (all approved, msg560; A20 earlier)
 
 | # | Change | Before | After | Status |
 |---|---|---|---|---|
-| A1 | Wait for the first copy | ≤ 200 ms | ≤ 330 ms (free yields); mean first copy about 185 ms (idle ground) | needs Rylan's yes |
-| A2 | Station safety budget and window | 120 B, 106 → 173 ms | 248 B, 106 → 200 ms, latest open 125 (139 by actual size) | needs Rylan's yes |
-| A3 | RRLS slot | 88 B, 164 → 205 ms | 200 B, 191 → 255 ms | needs Rylan's yes |
-| A4 | Overruns | possible (5.1) | impossible; refused and logged | needs Rylan's yes |
-| A5 | Same-turn RRLS repeat | fails for a real pair | works when the station's copy ends before the RRLS starts | needs Rylan's yes |
-| A6 | Copy cadence | a copy every window, sticky until the AV bay shows Aborted | **stop at the ack**: SEDSnet retransmit at 500 ms (answer 6). **Option:** ABORT declares `retransmit_each_window`, so retransmits fall due at each link window (≈ 250 ms), with R ≤ 125 ms on the radio side and **20 retries** (keeping the 5 s span). The option partly reverses answer 6 for ABORT, so it is **Rylan's explicit choice**. Section 11.2 shows what FEC changes | needs Rylan's yes (and a choice) |
-| A7 | FLIGHT_STATE=15 +110/+220 copies | yes | removed; companion with reliable delivery | needs Rylan's yes |
-| A8 | Heard-gap jitter | ABORT re-sends only | every retransmission (hint) | needs Rylan's yes |
-| A9 | Beacon Aborted flag and flight state | sent | removed | needs Rylan's yes |
-| A10 | RF de-dup | type filter | anti-replay, rate-limited re-receipt | needs Rylan's yes |
-| A11 | RRLS repeat trigger | decodes the ABORT | relay-repeat bit, once per heard copy | needs Rylan's yes |
-| A12 | RRLS repeat stop | no copy for 1 s, AV bay shown, or Pilot | the station clears the flag at the ack; Pilot | needs Rylan's yes |
-| A13 | Unrouted injection | raw injector | `force_side` | needs Rylan's yes |
-| A14 | Abort readback queries | type check | per-send Control class | needs Rylan's yes |
-| A15 | Pair write | type check | companion | needs Rylan's yes |
-| A16 | First write never out of turn | yes | yes | needs Rylan's yes (no change) |
-| A17 | ABORT protections on every board | by name | declared by the owner, discovered by others; checked by the owner | needs Rylan's yes |
-| A18 | ABORT class | −1 on all boards except GS/RRLS | −2 on **all boards** | needs Rylan's yes |
-| A19 | Urgent band and the burst cap | as L13 | as L13 | needs Rylan's yes |
-| A20 | VB/AB re-delivered manual ABORT | every delivery bumps the recovery epoch (`ValveBoard26 thread_comm.c:842-853, 175-183`; `ActuatorBoard26 thread_comm.c:702-715`). The untimed and text paths call `thread_comm_request_manual_abort()` with source 0 (`ValveBoard26 thread_comm.c:1616`) | a delivery with the same header stamp is acknowledged only; a new stamp behaves as today. **The untimed paths also pass the header stamp** (being implemented on VB and AB now) | **approved** |
-| A21 | Re-origination | none | on Exhausted only, keeping the header stamp; stops at the ack or when Pilot is due | needs Rylan's yes |
-| A22 | ABORT stop decision | GS driver, on board status | GS application; both inputs required per owner: the ack **and** the board's latched status (authenticated once PQ lands; forgeable until then, accepted) | needs Rylan's yes |
-| A23 | ABORT through a hop that has not learned the schema yet | n/a | cannot happen on relays and consumers (essentials compiled in, M-B); other hops forward it as unknown | needs Rylan's yes |
-| A24 | Automatic ABORT after Launch acceptance (H-B) | n/a | never re-originated after Launch acceptance; pending send cancelled at the auto-aborts-off point | needs Rylan's yes |
-| A25 | FC handling of a re-delivered untimed ABORT (M-A) | the FC's untimed path calls `fc_recovery_manual_stop(0)` (`fc_recovery_owner.c:520`), and its same-source check excludes 0 (`:134`), so `advance_epoch()` runs on every delivery | the header stamp is passed on the untimed path; the same stamp is acknowledged only (as A20) | **needs Rylan's yes (new ABORT-path item)** |
-| A26 | Runtime property merging (H-A) | n/a | as L16 | needs Rylan's yes |
-| A27 | FEC on ABORT and its FLIGHT_STATE (M3) | not covered (ABORT-critical exclusion) | covered (content-agnostic). A repair may be carried to the next window in its own modem packet. A lone pair write's partial-block repair is a byte-identical delayed copy (about 263 B, about 400 ms later), made by the link | needs Rylan's yes (explicit, under no-needless-repeats) |
+| A1 | Wait for the first copy | ≤ 200 ms | ≤ 330 ms (free yields); mean first copy about 185 ms (idle ground) | approved (msg560) |
+| A2 | Station safety budget and window | 120 B, 106 → 173 ms | 248 B, 106 → 200 ms, latest open 125 (139 by actual size) | approved (msg560) |
+| A3 | RRLS slot | 88 B, 164 → 205 ms | 200 B, 191 → 255 ms | approved (msg560) |
+| A4 | Overruns | possible (5.1) | impossible; refused and logged | approved (msg560) |
+| A5 | Same-turn RRLS repeat | fails for a real pair | works when the station's copy ends before the RRLS starts | approved (msg560) |
+| A6 | Copy cadence | a copy every window, sticky until the AV bay shows Aborted | **stop at the ack**. ABORT declares `retransmit_each_window`, so SEDSnet retransmits fall due at each link window (≈ 250 ms), with R ≤ 125 ms on the radio side and **20 retries** (the 5 s span). Other types keep the station's 500 ms (answer 6) | approved (msg560) |
+| A7 | FLIGHT_STATE=15 +110/+220 copies | yes | removed; companion with reliable delivery | approved (msg560) |
+| A8 | Heard-gap jitter | ABORT re-sends only | every retransmission (hint) | approved (msg560) |
+| A9 | Beacon Aborted flag and flight state | sent | removed | approved (msg560) |
+| A10 | RF de-dup | type filter | anti-replay, rate-limited re-receipt | approved (msg560) |
+| A11 | RRLS repeat trigger | decodes the ABORT | relay-repeat bit, once per heard copy | approved (msg560) |
+| A12 | RRLS repeat stop | no copy for 1 s, AV bay shown, or Pilot | the station clears the flag at the ack; Pilot | approved (msg560) |
+| A13 | Unrouted injection | raw injector | `force_side` | approved (msg560) |
+| A14 | Abort readback queries | type check | per-send Control class | approved (msg560) |
+| A15 | Pair write | type check | companion | approved (msg560) |
+| A16 | First write never out of turn | yes | yes | approved (no change) |
+| A17 | ABORT protections on every board | by name | declared by the owner, discovered by others; checked by the owner | approved (msg560) |
+| A18 | ABORT class | −1 on all boards except GS/RRLS | −2 on **all boards** | approved (msg560) |
+| A19 | Urgent band and the burst cap | as L13 | as L13 | approved (msg560) |
+| A20 | VB/AB re-delivered manual ABORT | every delivery bumps the recovery epoch (`ValveBoard26 thread_comm.c:842-853, 175-183`; `ActuatorBoard26 thread_comm.c:702-715`). The untimed and text paths call `thread_comm_request_manual_abort()` with source 0 (`ValveBoard26 thread_comm.c:1616`) | a delivery with the same header stamp is acknowledged only; a new stamp behaves as today. **The untimed paths also pass the header stamp** (being implemented on VB and AB now) | approved (earlier) |
+| A21 | Re-origination | none | on Exhausted only, keeping the header stamp; stops at the ack or when Pilot is due | approved (msg560) |
+| A22 | ABORT stop decision | GS driver, on board status | GS application; both inputs required per owner: the ack **and** the board's latched status (authenticated once PQ lands; forgeable until then, accepted) | approved (msg560) |
+| A23 | ABORT through a hop that has not learned the schema yet | n/a | cannot happen on relays and consumers (essentials compiled in, M-B); other hops forward it as unknown | approved (msg560) |
+| A24 | Automatic ABORT after Launch acceptance (H-B) | n/a | never re-originated after Launch acceptance; pending send cancelled at the auto-aborts-off point | approved (msg560) |
+| A25 | FC handling of a re-delivered untimed ABORT (M-A) | the FC's untimed path calls `fc_recovery_manual_stop(0)` (`fc_recovery_owner.c:520`), and its same-source check excludes 0 (`:134`), so `advance_epoch()` runs on every delivery | the header stamp is passed on the untimed path; the same stamp is acknowledged only (as A20) | approved (msg560) |
+| A26 | Runtime property merging (H-A) | n/a | as L16 | approved (msg560) |
+| A27 | FEC on ABORT and its FLIGHT_STATE (M3) | not covered (the writer's ABORT-critical exclusion) | SEDSnet side FEC (3.8). The first ABORT pair write is a k = 1 block (Safety class), so its XOR repair is a copy of the write: 190 B for a real pair (one frame), 265 B at the budget (two pieces). SEDSnet's FEC makes it, in a write of its own, normally in the next window. **One per origination, never one per window.** Retransmissions are not protected. Dropped at the ack or two windows after its block closed. With A6 and an RRLS it usually does not fit beside the retransmit, and is dropped | approved (msg560) |
 
 ---
 
-## 11. Timing under loss, with and without FEC (msg558)
+## 11. Timing under loss, with and without FEC (msg558, msg560)
 
 ### 11.1 What FEC exists today (read-only check)
 
 | Item | Finding |
 |---|---|
 | Scheme | SEDSnet packet FEC `FecParams::RADIO`: k = 2, r = 1 (one XOR repair per two frames), a partial block flushed after 400 ms. **Adaptive**: no repairs below 2 % measured loss (with probes), back on at 3 % (SEDSnet `src/fec.rs:178-186`; GS `comms/radio_fec.rs:1-31`; RFBoard26 `docs/rfd900-air-budget.md` "Packet FEC in the turn") |
-| **Station uplink** (GS → RF) | Protects ordinary writes on the locked grid only. **Not** ABORT-critical writes, **not** receipt or command-contract writes (Launch FLIGHT_COMMAND and FLIGHT_STATE are commands), **not** time sync. Repairs are held to the end of the station window and written only if they still end by its deadline; the rest are dropped, never carried into a later turn (`radio_fec.rs:10-31`) |
-| **RF downlink** (RF → GS) | Ordinary batches only. Not ACK batches, commands or control items, and not items with time sync. The repair goes in the same DMA item if it fits; otherwise it is dropped (`radio.c:1489-1497`, `radio_fec.h`) |
+| **Who runs it** | The radio sides are compact-bundle sides, and SEDSnet does not protect what a compact-bundle writer sends (`fec_side.rs:12-16`). So the GS writer and RF's `radio.c` run the codec themselves, through `fec_protect_frame` and `fec_flush_side`: a standalone codec in the writer |
+| **Station uplink** (GS → RF) | Protects ordinary writes on the locked grid only. The eligibility test (`uart_send.rs:466-488`) excludes a new ABORT, the abort state, the ABORT gap and state copies, the RRLS ABORT repeat, readbacks, command-contract writes (Launch FLIGHT_COMMAND and FLIGHT_STATE are commands), canonical receipts, bypass writes, the RRLS, relay link state and time sync. Repairs are held to the end of the station window and written only if they still end by its deadline. The rest are dropped, never carried into a later turn (`radio_fec.rs:9-31`) |
+| **RF downlink** (RF → GS) | Ordinary batches only. Not ACK batches, commands or control items, and not items with a time sync frame: types 4–6, or the watched frame (`radio_fec_item_eligible`). The repair goes in the same DMA item if it fits; otherwise it is dropped (`radio.c:1489-1497`) |
 | **RRLS** | Off the grid, relaying or heard-gap: nothing is protected and no repair is sent. Received repairs are always decoded |
 | **RFD900x modem** | The ASYNC firmware has **no ECC setting** (`docs/backend/radio-link-stats.md`: "ASYNC has no ECC register"). The shipped profile (`GroundStation26 backend/comms/rfd-profile.json`) sets `broadcast_retries: 0`, so there are no modem retries either. The optional `config/radio/rfd-async-64k-low-latency.json` has `broadcast_retries: 1`. The no-retries statement applies to the shipped profile |
 | Airtime cost | One repair per two protected frames, about the larger frame's size + about 16 B: up to +50 % of the protected bytes while loss is ≥ 3 % |
 
 **So today FEC never covers ABORT, its FLIGHT_STATE, Launch frames or
-receipts, in either direction.** The RAW columns below are what today's
-design would give for those frames. FEC helps only telemetry.
+receipts, in either direction.** FEC helps only telemetry, and the RAW
+columns below are what today's design gives for those frames.
 
-**In the new design** FEC stays link-level and content-agnostic:
+**Why those exclusions exist.** The code states these reasons:
 
-- The type-based exclusions (G21 on the GS, R11 on RF) are removed.
-- The **only** exclusion is the `timing_sensitive` hint (time sync).
-- Every other pulled frame is protected, Safety and Control included. There
-  is no ABORT-specific inclusion or exclusion.
-- Repairs never go ahead of data, and never into a write that would then
-  miss its deadline.
-- **To help ABORT and Launch, a repair must be allowed to be carried to the
-  node's next window.** A block's partner and repair usually cannot fit in
-  the same station window after a 247 B pair. This is new, and part of open
-  question 4.
+- **GS** (`radio_fec.rs:24-31`):
+  - "A repair never delays the Abort": it is never written while an Abort
+    is owed, never added to an Abort-critical write, and never closes the
+    safety slot. Under the 120 B safety budget there was no room for one.
+  - "Data always takes the window first". In the rf-mesh model, repairs
+    written right behind their frames cost the station's managed-variable
+    writes p50 +22 ms in flight and +124 ms in the harsh profile.
+  - The code gives no separate reason for commands and receipts. They are
+    writes that the writer's own contracts resend, and they were kept out
+    together with the Abort-critical writes.
+- **RF** (`radio_fec.h:54-58`, `radio.c:1489-1491`):
+  - time sync is excluded because trailing repair bytes in the same modem
+    packet would move the frame's end of air, which the station stamps;
+  - for ACK batches and control items the code states the rule
+    ("Ordinary batches only") but no reason. My reading: repairs ride in the
+    same DMA item, so leaving them out keeps those items short inside RF's
+    burst share.
+
+All of these follow from three things:
+
+1. the writer, not SEDSnet, does FEC, so it can only choose by content;
+2. repairs share the packet or the window with their data;
+3. the old fixed budgets.
+
+**The plan removes all three** (3.8):
+
+- **SEDSnet protects on the radio pull side itself**, and the content-based
+  eligibility code goes from both writers (Stage 3, Stage 4).
+- **The symbol is the pulled write**, and a repair goes in a write of its
+  own, so no time-sync end of air moves. A write holding a `timing_sensitive`
+  frame is still not a symbol (Rylan's exception).
+- **Repairs are ordered by their block's class.** An ABORT write's repair is
+  Safety class, so it is never queued behind telemetry. The new windows
+  (5.2) have room for it.
 - The CRC-8 header and the unwrapped station writes do not affect FEC:
   repairs are ordinary SEDSnet frames (`0x68`/`0x69`) in B5 frames.
 
@@ -737,67 +921,75 @@ design would give for those frames. FEC helps only telemetry.
 
 - Independent loss *p* per modem packet. The pair is lost together.
 - **Attempt spacing.** The worst attempt spacing is the retransmit interval
-  plus a 330 ms wait (free yields): 830 ms with a 500 ms retransmit. With
-  `retransmit_each_window` it is 330 ms.
-- **FEC model assumptions** (review M1). Each is a design requirement in the
-  new design, or the table does not hold.
-  1. **One FEC symbol per air write**, not per SEDSnet frame. The driver
-     protects each UART write as one symbol, so the block partner is always
-     a different air packet.
-     - If each pulled frame were its own symbol, the ABORT and its
-       FLIGHT_STATE companion would be each other's partner, and would be
-       lost together.
-  2. **A carried repair goes in its own modem packet** (a separate UART
-     write), never in the same packet as a retransmit. Otherwise the
-     per-window column does not hold.
-  3. **Adaptive FEC is already on.** It is off below 2 % measured loss, so at
-     the start of a fade repairs may be missing.
-  4. **The repair arrives one window (250 ms) after the frame.**
-  - A lost frame is recovered when its partner and its repair both arrive.
-  - **The per-attempt residual loss is p·(1 − (1 − p)²).**
-- **A partial block is a delayed copy.** With no partner write, the block
-  flushes after 400 ms. The repair of a one-symbol block is then a
-  byte-identical copy of the ABORT pair write: about 263 B, two modem
-  packets. In effect it is a delayed second copy made by the link.
-  - This needs **Rylan's explicit yes under no-needless-repeats** (L18,
-    A27).
-- **A repair carried after its frames were acked** wastes up to about 263 B
-  of the next window. SEDSnet drops a carried repair whose protected packets
-  have all been reported acked. This is generic: it is decided by delivery
-  state, not content.
+  plus a 330 ms wait (free yields): 830 ms with a 500 ms retransmit, and
+  330 ms with A6.
+- **FEC model, from the 3.8 rules:**
+  1. **Only the first transmission is a symbol.** Retransmissions are not
+     protected (SEDSnet's policy).
+  2. **ABORT and Launch writes are k = 1 blocks** (Safety and Control
+     class). So the repair is a copy of the write, in a modem packet of its
+     own. The first attempt fails only if both the write and its repair are
+     lost: **p²**. Later attempts fail with **p**.
+  3. **The repair arrives one window (250 ms) after the write**, as in
+     revision 6. It falls due at the next window start, and goes first
+     unless an older Safety frame is due.
+  4. **Adaptive FEC is already on.** It is off below 2 % measured loss, so
+     at the start of a fade repairs may be missing.
+  5. **With A6, the per-window FEC column assumes no RRLS.** With an RRLS
+     (297 B), the repair does not fit beside the next window's retransmit
+     and expires (3.8). The RRLS repeat then gives the "with RRLS" row
+     below, which is better anyway.
+- **What changed from revision 6.** Revision 6 protected every attempt and
+  used a k = 2 partner (residual p·(1 − (1 − p)²)). SEDSnet's own rules give
+  one copy-repair on the first attempt only. The numbers improve at 10–30 %
+  and get worse at 40–50 % (at 500 ms: 4540 ms against 3710 ms at 50 %).
 - The 99 % figure is the first time at which the probability of no delivery
-  is ≤ 1 %, counting direct copies and repairs.
+  is ≤ 1 %, counting direct copies and the repair.
 
 | raw loss *p* | 5 % | 10 % | 20 % | 30 % | 40 % | 50 % |
 |---|---|---|---|---|---|---|
-| residual after FEC | 0.5 % | 1.9 % | 7.2 % | 15.3 % | 25.6 % | 37.5 % |
+| first attempt after FEC (p²) | 0.25 % | 1 % | 4 % | 9 % | 16 % | 25 % |
 
 ### 11.3 ABORT and Launch at 99 %, worst case (ms; real pair, direct path)
 
-| raw *p* | ABORT, 500 ms, RAW | ABORT, 500 ms, FEC | ABORT, per-window (A6), RAW | ABORT, per-window, FEC | Launch, 500 ms, RAW | Launch, 500 ms, FEC | today ABORT / Launch |
+| raw *p* | ABORT, 500 ms, RAW | ABORT, 500 ms, FEC | ABORT, per-window (A6), RAW | ABORT, per-window, FEC (no RRLS) | Launch, 500 ms, RAW | Launch, 500 ms, FEC | today ABORT / Launch |
 |---|---|---|---|---|---|---|---|
 | 5 % | 1220 | 640 | 720 | 640 | 1199 | 619 | 460 / 638 |
-| 10 % | 1220 | 1220 | 720 | 720 | 1199 | 1199 | 460 / 638 |
-| 20 % | 2050 | 1470 | 1050 | 970 | 2029 | 1449 | 660 / 1038 |
+| 10 % | 1220 | 640 | 720 | 640 | 1199 | 619 | 460 / 638 |
+| 20 % | 2050 | 1220 | 1050 | 720 | 2029 | 1199 | 660 / 1038 |
 | 30 % | 2880 | 2050 | 1380 | 1050 | 2859 | 2029 | 860 / 1438 |
-| 40 % | 4540 | 2880 | 2040 | 1380 | 4519 | 2859 | 1260 / 2238 |
-| 50 % | 5370 | 3710 | 2370 | 1710 | 5349 | 3689 | 1460 / 2638 |
+| 40 % | 4540 | 3710 | 2040 | 1710 | 4519 | 3689 | 1260 / 2238 |
+| 50 % | 5370 | 4540 | 2370 | 2040 | 5349 | 4519 | 1460 / 2638 |
+
+How each row is worked out. The first copy is at 390 ms (369 ms for
+Launch), attempt *i* is at 390 + *i*·s, and the repair is at 390 + 250. The
+answer is the first event after which the miss probability is ≤ 1 %. Two
+examples:
+
+- **20 %, 500 ms, FEC.** 390: 0.2; 640: 0.04; 1220: 0.008 ≤ 0.01 → 1220.
+- **50 %, per-window, FEC.** 390: 0.5; 640: 0.25; 720: 0.125; 1050: 0.0625;
+  1380: 0.031; 1710: 0.016; 2040: 0.0078 → 2040.
+
+Other rows:
 
 - **With RRLS (RAW):** ABORT at 500 ms is 559, 1389, 1389, 2219, 3049 and
-  3879 ms for 0–50 % loss; per-window it is 559, 889, 889, 1219, 1549 and
+  3879 ms for 5–50 % loss; per-window it is 559, 889, 889, 1219, 1549 and
   1879 ms. Repairs are not relay-repeated.
+- **If retransmissions of Safety and Control writes were protected too**
+  (section 14), the FEC columns would be:
+  - ABORT at 500 ms: 640, 640, 1220, 1470, 2300 and 2880;
+  - per-window: 640, 640, 720, 970, 1300 and 1380;
+  - Launch: 619, 619, 1199, 1449, 2279 and 2859.
 - **Reliable span.** The ABORT and Launch columns at 500 ms need ≤ 7
   attempts, which is within the 10 retries (5 s nominal span, up to 8.3 s at
-  the worst 830 ms spacing). So **neither exhausts**, even at 50 % RAW, and
-  revision 4's "past the 5 s span" was wrong.
+  the worst 830 ms spacing). So **neither exhausts**, even at 50 % RAW.
 - **First copy, any loss:** 391 ms. **HEARTBEAT:** a 3 s timeout needs 5
   consecutive losses.
 
 ### 11.4 Burst loss
 
-FEC with k = 2 over about 250–400 ms blocks does **not** help against fades
-longer than a window. The frame, its partner and its repair are all lost
-together.
+FEC does **not** help against fades longer than a window. The write and its
+repair are both lost.
 
 | Fade | 500 ms retransmit | per-window (A6) |
 |---|---|---|
@@ -806,24 +998,21 @@ together.
 
 The worst case is the fade, plus the next attempt, plus the air time.
 
-### 11.5 What it means for A6
+### 11.5 What it means
 
-- **With content-agnostic FEC (11.1) at realistic losses (5–20 %), the
-  500 ms cadence reaches 0.6–1.5 s.** That is close to per-window RAW
-  (0.7–1.1 s).
-- **At 30–50 % loss, or in fades, per-window still roughly halves the
-  time.**
-- **Without the FEC change, FEC changes nothing for ABORT and Launch.** The
-  RAW columns apply.
+- **A6 is approved**, so ABORT runs per window. Direct, with FEC and no
+  RRLS, that gives 0.64–0.72 s at 5–20 % loss, and 2.0 s at 50 %. With an
+  RRLS it is 0.56–0.89 s and 1.9 s.
+- **Launch** stays on the 500 ms cadence. With FEC it gets 0.62–1.20 s at
+  5–20 % and 4.5 s at 50 %.
 - **Launch stays inside its retry span at 99 % for independent loss.** 7
-  attempts are needed and 11 are available (the first send plus 10 retries).
+  attempts are needed and 11 are available (the first send plus 10
+  retries).
   - 11 straight losses at 50 % is about 0.05 %.
   - A 3 s fade takes about 4 attempts.
   - **If it does exhaust, the Launch fails.** The Launch FLIGHT_STATE is not
     resent, by rule, so the operator re-issues Launch.
-- Recommendation: adopt FEC coverage for all non-timing-sensitive frames
-  (open question 4). Keep A6 as Rylan's explicit choice for heavy loss and
-  fades. Measure both in the Stage 5 simulations (fades included).
+- Stage 5 measures all of this in the simulations, fades included.
 
 ---
 
@@ -832,60 +1021,220 @@ The worst case is the fade, plus the next attempt, plus the air time.
 The stages run in order. Each lists its repositories, fail-first tests and
 gates.
 
-### Stage 0: approvals
+### Stage 0: approvals (done)
 
-Rylan says yes or no to each of L1–L18 and A1–A19 and A21–A27 (A20 is
-approved), chooses the A6 cadence, and decides on FEC coverage (11.1). No code before that.
+Rylan approved every row, L1–L18 and A1–A27, in msg560 (A20 earlier). That
+includes the A6 per-window retransmit and FEC on every frame except time
+sync. The FEC rework (3.8) folds into Stage 1.
 
-### Stage 1: SEDSnet 12.0 additions
+### Stage 1: SEDSnet 12.0
 
-**Repository:** SEDSnet, on the batch-levels branch (`wt-sedsnet-latency`).
-Released as 12.0 by tag; check crates.io and PyPI.
+**12.0 is one release made of three workstreams** (answer 4, msg560).
 
-**Contents:**
+| Stream | Branch / worktree | State | Its plan |
+|---|---|---|---|
+| **Batch levels** | `sedsnet-latency-allowance`, `wt-sedsnet-latency` | design revision 4, approved; no code yet | `docs/design/batch-levels.md`, test plan section 13. Its section 15: implementation branches off dev and rebases onto the 11.1.0 reliability fixes |
+| **PQ crypto** | `sedsnet-pq-crypto` (plan), `sedsnet-pq-stage1` (empty so far) | decisions final (Q1–Q11) | `docs/design/pq-crypto-implementation-plan.md`, stages 0–11; its stage 11 is "release 12.0.0" |
+| **Radio link** (this note) | new branch off SEDSnet dev | approved | items 1.0–1.9 below |
 
-- declared properties (3.1);
-- snapshot v4 type-entry extension and merge rules;
-- unknown-type defaults (3.2);
-- `require_properties`;
-- urgent-band class order and the burst exemption (3.3);
-- link hints, send options, delivery events, re-origination on Exhausted,
-  re-receipt rate limit, one copy per window, the optional
-  `retransmit_each_window` (3.4);
-- the pull API in Rust, C and Python (3.5).
+**What the radio stream builds on, and how the streams combine:**
 
-**Fail-first tests (written first, failing on 11.0):**
+- **The radio stream needs batch levels first.** Four things come from that stream:
+  - max wait 0 by declaration (L11);
+  - unknown types at the default level (3.2);
+  - `require_batch_max_wait_zero`;
+  - the snapshot v4 type entry, which the radio stream extends.
 
-1. An ABORT-named type with no declaration gets no special handling (the
-   library holds no names).
-2. A node with no configuration file learns ABORT's properties from a peer's
-   snapshot and applies them to the next packet.
-3. An unknown type is forwarded and never held longer than the default max
-   wait.
-4. Merge: only the max wait merges (smaller wins). A learned urgent class,
-   Safety link class or safety bit is ignored unless the type is on the local
-   allow-list or the entry is owner-authenticated. Learned values expire when
-   the owner's entry is withdrawn or not refreshed.
-5. `require_properties` fails on a missing property at the owner.
-6. In the urgent band, −2 goes before −1, and an urgent frame is never held
-   by the burst cap.
-7. A pull below the head frame's size returns a smaller frame and pins the
-   head.
-8. A companion follows its leader.
-9. Exhausted → re-originate keeps the header stamp and takes a new sequence.
-10. A duplicate is re-receipted at most once per R.
-11. A retransmit within the same window is absorbed as a write.
-12. C and Python parity.
+  It starts once the batch-levels snapshot v4 and level scheduler are on dev.
+- **The radio and PQ streams share one item: the snapshot v4 type entry (1.0).**
+  - PQ stage 2 adds `crypto_class`, `on_auth_failure`, `critical_scope` and
+    `critical_senders`.
+  - The radio stream adds the property bits, the scheduling class and the link class.
+  - One extension layout, done once, avoids two incompatible v4 layouts. Item 1.0
+    and PQ stage 2 land as one change.
+- **The radio stream needs nothing else from PQ to work.**
+  - Until PQ stage 4 (the critical-type MAC), privileged properties come only
+    from local declarations and the local allow-list (3.2 (a)).
+  - When PQ stage 4 lands, owner-authenticated learned properties (3.2 (b))
+    switch on.
+  - When PQ stage 10 lands, the authenticated acks and status that the ABORT
+    stop uses switch on (rule 5, PQ S-STOP).
+- **Where the radio and PQ streams touch the same code:**
+  - **Receive path.** Item 1.6 (anti-replay window) and PQ stage 0's H4b fix
+    (dedupe before authentication) touch the same path. Whichever lands
+    second rebases, and both test sets run. Anti-replay sits where H4b puts
+    dedupe.
+  - **Nonces.** PQ stage 0's C3 fix changes packet nonces. The radio stream's re-origination
+    keys on the header stamp, not the nonce, so the two do not conflict. PQ's
+    Launch identity test runs again after the radio items land.
+- **Order on SEDSnet dev:**
+  1. batch levels;
+  2. item 1.0 together with PQ stage 2;
+  3. items 1.1–1.9;
+  4. the remaining PQ stages, in the PQ plan's order;
+  5. the 12.0.0 release by tag (crates.io and PyPI checked), once every
+     stream's gates pass.
 
-**Gates:**
+  PQ stage 0 is a separate branch and may land at any point before PQ stage 2.
+- **Boards stay on 11.x (main) until the release.** Work that needs no
+  library change can start earlier: framing v2, the 250 ms plan, free yields
+  and beacon v2 in GS and RF.
 
-- **FC speed:** per-packet dispatch and receive time on the FC benchmark
-  within ±2 % of 11.0.
-- **FC size:** flash +1 KB or less, with no link feature compiled (checked
-  from the map file).
+**Items, in order.** Each item's tests are written first and fail on 11.0.
+
+**1.0. Snapshot v4 type entry (shared with PQ stage 2).**
+
+- **Contents:**
+  - one extension layout per type entry: batch wait kind, level and ms (batch levels);
+    the crypto fields (PQ); the property bits, scheduling class and link
+    class (radio);
+  - codecs in Rust, C and Python.
+- **Tests:**
+  1. round trip across the three languages;
+  2. a reader skips an extension field it does not know;
+  3. a truncated entry is refused with an error naming the type.
+- **Gates:** the radio fields add ≤ 4 B per type; a fuzz target for the decoder.
+
+**1.1. Declared properties and discovery merge** (3.1, 3.2).
+
+- **Contents:**
+  - the property table;
+  - `require_properties`;
+  - the merge rule: only max waits merge, and privileged properties come
+    from local declarations plus the allow-list;
+  - expiry of learned values;
+  - unknown-type defaults;
+  - removal of the hard-coded names (`forwarded_receipts.rs:355,376`,
+    `reliable_timeouts.rs:292`, `routing_api.rs:298`, `shared.rs:73-76`,
+    `batch_tx.rs:119`).
+- **Tests:**
+  1. An ABORT-named type with no declaration gets no special handling.
+  2. A node with no configuration file learns ABORT's non-privileged
+     properties from a peer's snapshot, and applies them to the next packet.
+  3. An unknown type is forwarded, and never held longer than the default
+     max wait.
+  4. A learned urgent class, Safety link class or safety bit is ignored
+     unless the type is on the local allow-list.
+  5. Learned values expire when the owner's entry is withdrawn or not
+     refreshed.
+  6. `require_properties` fails on a missing property at the owner.
+- **Gate:** FC per-packet dispatch and receive within ±2 % of 11.0.
+
+**1.2. Scheduling classes and the burst exemption** (3.3).
+
+- **Contents:** class order inside the urgent band; the urgent band exempt
+  from `MAX_PRIORITY_BURST`.
+- **Tests:**
+  1. −2 goes before −1.
+  2. An urgent frame is never held by the burst cap.
+  3. The lower bands still drain while urgent frames are acked.
+- **Gate:** FC speed ±2 %.
+
+**1.3. Pull API core** (3.5).
+
+- **Contents:**
+  - `add_side_pull`, `link_begin_window`, `link_pull`, `link_pull_batch`
+    with write handles, `link_ready`, `link_report`, `link_receive_write`;
+  - one copy per window;
+  - no retransmit while the original is unpulled.
+- **Tests:**
+  1. A pull below the head frame's size returns a smaller frame and pins the
+     head.
+  2. A `Refused` write keeps its frames' places.
+  3. A retransmit inside the same window is absorbed as a write.
+  4. No retransmit falls due while the original is unpulled.
+  5. Order is class, then priority, then age.
+- **Gate:** board RAM for `link-pull` + `delivery-events` ≤ 1 KB extra
+  (checked again in 1.5).
+
+**1.4. Link hints and send options** (3.4).
+
+- **Contents:** the 1 B hints; `companion_of`, `force_side`, the per-send
+  class override, `relay_repeat`.
+- **Tests:**
+  1. A companion follows its leader in the same write.
+  2. Hints come only from declarations and send options: changing a
+     payload's bytes never changes its hints.
+  3. `force_side` reaches a side without a route.
+
+**1.5. Delivery events, re-origination, re-receipt R and A6** (3.4).
+
+- **Contents:**
+  - `Delivered`, `AllOwnersAcked` and `Exhausted`;
+  - re-origination on Exhausted, keeping the header stamp;
+  - the re-receipt limit R;
+  - `retransmit_each_window` with 20 retries.
+- **Tests:**
+  1. Exhausted → re-originate keeps the header stamp and takes a new
+     sequence.
+  2. A duplicate is re-receipted at most once per R.
+  3. With `retransmit_each_window`, a retransmit falls due at each link
+     window, stops at the ack, and gives up after 20 retries.
+  4. `AllOwnersAcked` fires once per handle.
+
+**1.6. Anti-replay window** (3.6).
+
+- **Contents:** the origin epoch and sequence, in a window of 512 embedded.
+- **Tests:**
+  1. A duplicate inside the window is dropped and re-receipted (1.5 limit).
+  2. More than 50 originations a second is logged.
+  3. A re-originated ABORT (new sequence, same stamp) passes.
+- **Coordinate with PQ stage 0 H4b**, as above.
+
+**1.7. Side FEC on pull sides** (3.8). This needs 1.3's writes, 1.4's hints
+(`retransmission`, `timing_sensitive`) and 1.5's acks.
+
+- **Contents:**
+  - the write symbol and `link_receive_write` recovery;
+  - `FecParams.flush_windows`, in Rust, C (`SedsFecParams`) and Python;
+  - k = 1 blocks for Safety- and Control-class writes;
+  - repair class, priority and age;
+  - repair-only writes;
+  - drop at the ack, and expiry after two windows;
+  - no urgent and ordinary frames in one write while repairs are on;
+  - explicit parameters on a side with several peers;
+  - the compact-bundle exception does not apply to pull sides.
+- **Tests:**
+  1. On a pull side, the first write holding a Safety frame gets a repair
+     that falls due at the next window. This fails on 11.0: there are no
+     pull sides, and compact-bundle sides are not protected.
+  2. That repair, for k = 1, carries the write's symbol bytes. **It is a
+     copy, and the test says so.** It is pulled into a write of its own.
+  3. The ABORT pair write is lost and its repair arrives: both frames are
+     recovered, each with its CRC32 checked, and go through anti-replay.
+  4. A write holding a retransmission, or a `timing_sensitive` frame, is not
+     a symbol.
+  5. A repair that does not fit is pulled in the next window, from the same
+     queue (no carry code).
+  6. A queued repair is dropped once all its block's frames are acked, and
+     expires two windows after its block closed. Both are counted.
+  7. A `Refused` write is not protected, and is protected when written.
+  8. While repairs are on, a Control frame is not packed with Normal frames.
+     While repairs are off, it is.
+  9. Two producers on one side (station and RRLS) decode independently.
+  10. Ordinary blocks: k = 2 over windows n and n + 1, closed partial when
+      no partner comes.
+- **Gates:**
+  - **The FC builds without `link-fec`:** no size change.
+  - **RF RAM is measured** (encoder parity ≤ one write + 2 B, and the
+    receive window of writes). It is part of the Stage 4 net RAM gate.
+
+**1.8. Bindings and docs.**
+
+- C header and Python parity for 1.1–1.7.
+- Usage and API docs in the same commits as each item.
+- CHANGELOG: Breaking (snapshot v4, pull sides, hard-coded names removed),
+  Added and Measured.
+
+**1.9. Release gates** (with the batch-levels and PQ gates):
+
+- **FC speed:** per-packet dispatch and receive within ±2 % of 11.0.
+- **FC size:** flash +1 KB or less with no link feature compiled (map file).
 - **Board RAM:** `link-pull` + `delivery-events` ≤ 1 KB extra.
-- **Snapshot v4:** the extension adds ≤ 4 B per type.
-- **Fuzzing:** the snapshot decoder and the pull API.
+- **Snapshot v4:** the radio fields ≤ 4 B per type.
+- **Fuzzing:** the snapshot decoder, the pull API, and write receive and
+  recovery.
+- The release by tag; crates.io and PyPI checked.
 
 ### Stage 2: board firmware
 
@@ -898,7 +1247,7 @@ PowerBoard26, gateway-board26, RFBoard26 (declarations only here).
 - consumers keep minimal declarations; owner properties come by discovery;
 - classes per 3.3 on all boards;
 - **A20 on VB and AB**, including the untimed paths (header stamp);
-- **A25 on the FC**, if approved.
+- **A25 on the FC** (approved).
 
 **Fail-first tests:**
 
@@ -935,7 +1284,9 @@ PowerBoard26, gateway-board26, RFBoard26 (declarations only here).
 - a forged snapshot declaring a type at −2, `critical` or
   `relay_repeat_allowed` changes nothing (it fails today's merge, which has
   no such rule);
-- no ABORT stop from beacon content.
+- no ABORT stop from beacon content;
+- a grep test: no `fec_protect_frame` or `fec_flush_side` call under
+  `comms/` (the standalone radio FEC is gone).
 
 **Contents:**
 
@@ -944,6 +1295,8 @@ PowerBoard26, gateway-board26, RFBoard26 (declarations only here).
 - application repeats stop at the ack, with re-origination on Exhausted;
 - `reliable_retransmit_ms` 500;
 - heartbeat skip removed; beacon v2;
+- the standalone radio FEC removed, and `set_side_fec` on the radio pull
+  side (3.8);
 - the owner checks (`require_batch_max_wait_zero`, `require_properties`) in
   the GS application.
 
@@ -969,7 +1322,8 @@ refusal.
 - framing v2 and beacon v2;
 - E, YIELD and the tail;
 - period 250 with an absolute 60 ms burst;
-- removal of R2–R12;
+- removal of R2–R12, including R11 (the FEC eligibility and the in-item
+  repair append; side FEC per 3.8);
 - GPS rate in the application.
 
 **Fail-first tests:**
@@ -977,8 +1331,8 @@ refusal.
 - an unknown type passes unclassified;
 - `radio.c` references no SEDSnet type id.
 
-**Suites:** `test_radio_turn_grid`, `test_radio_turn_cadence`, the FEC and
-partial-frame tests, `test_abort_relay_receipt`, `test_radio_tx_timing_health`.
+**Suites:** `test_radio_turn_grid`, `test_radio_turn_cadence`, the
+partial-frame tests (the FEC tests become SEDSnet item 1.7 tests), `test_abort_relay_receipt`, `test_radio_tx_timing_health`.
 The GPS thinning, control FIFO, receipt and obsolete-drop tests become
 application or SEDSnet-order tests.
 
@@ -1039,84 +1393,59 @@ approved row:
 ### Risks
 
 - **ABORT and Launch latency under heavy loss** roughly doubles with "stop at
-  the ack" + 500 ms (section 11). The mitigation is the A6 per-window option.
+  the ack" + 500 ms (section 11). A6 (approved) covers ABORT; Launch keeps
+  500 ms, and gets 4.5 s at 50 % raw loss with FEC.
+- **Repairs ordered by class** may take window time from the station's
+  ordinary writes (the rf-mesh model measured p50 +22 ms for managed-variable
+  writes with repairs right behind data). This happens only while loss is
+  ≥ 3 %, and is measured in Stage 5.
 - **RF downlink −20 % under full ground load.** Measure first.
 - **Discovery.** Until a relaying hop learns ABORT, it forwards it at data
   class (A23). Measure the time-to-learn in fullnet.
 - **Authenticity.** The ABORT stop and the acks are forgeable until the PQ
   critical-type MAC lands (rule 5); Rylan has accepted this.
-- **12.0 breadth.** The batch levels plus these additions are a large
-  release. Feature gates keep the FC unchanged.
+- **12.0 breadth.** Batch levels, these additions and the PQ stages are one
+  release, and boards move only when it ships. Feature gates keep the FC
+  unchanged. Work that needs no library change starts earlier (Stage 1).
 
 ---
 
 ## 13. Still open
 
-1. **A6:** the ABORT retransmit cadence. The station-wide 500 ms, or
-   per-window for ABORT (Rylan's explicit choice; partly reverses answer 6; see 11.5)?
-2. **Rows L1–L18 and A1–A19, A21–A27:** individual yes or no. A25 is a new
-   ABORT-path firmware item on the FC.
-3. **The RRLS's application kinds as SEDSnet types:** a follow-up (answer
+1. **The RRLS's application kinds as SEDSnet types:** a follow-up (answer
    11).
-4. **FEC on Safety and Control frames** (11.1): approve covering them
-   (content-agnostic; only `timing_sensitive` is excluded) and carrying a
-   repair into the node's next window?
+2. **Protecting retransmissions of Safety and Control writes** (section 14).
+3. **Measured, not open:** RF net RAM (Stage 4), the time-to-learn from
+   discovery (Risks), and RF downlink under full ground load (5.3).
 
 ---
 
 ## 14. Questions for Rylan (plain language)
 
-One line each, with my recommendation.
+One real choice is left.
 
-**Choices:**
-
-1. **ABORT retry speed (A6).** Should SEDSnet retry an ABORT at every radio
-   window (about 250 ms) instead of every 500 ms? It still stops at the ack.
-   **Recommend yes.** It roughly halves the worst ABORT time in heavy loss
-   and fades (2.4 s vs 5.4 s at 50 % raw), and FEC does not help in fades.
-2. **FEC on ABORT and Launch (L18, A27).** Should the parity layer protect
-   every frame except time sync, ABORT and Launch included? **Recommend
-   yes.** At 5–20 % loss it brings the 500 ms ABORT/Launch times down to
-   about 0.6–1.5 s.
-3. **Carried repairs.** May a parity packet that misses its window go in the
-   node's next window, as its own radio packet? **Recommend yes.** Without
-   it, the parity for an ABORT write almost never fits.
-4. **Partial-block copy.** When a write has no partner, the parity packet is
-   an exact delayed copy, about 400 ms later. Accept this link-made copy
-   under no-needless-repeats? **Recommend yes.** It is one copy per lone
-   write, it stops by itself, and it is dropped once acked.
-5. **FC untimed ABORT (A25).** Change the FC so a re-delivered untimed ABORT
-   with the same stamp does not bump its recovery epoch, as A20 does on
-   VB/AB? **Recommend yes.** Re-origination needs it.
-
-**Rows needing a yes or no, grouped** (A20 is already approved):
-
-- **Turn timing and waits:** L1, L5, L15, A1, A2, A3, A4, A5, A16 (free
-  yields: worst first ABORT copy 391 ms, Launch 369 ms, RF receipt
-  280 ms). **Recommend yes.**
-- **Retry interval:** L14 (500 ms × 10). **Recommend yes.**
-- **Ordering and classes:** L2, L3, L12, L13, A18, A19 (ABORT −2, commands
-  and FLIGHT_STATE −1, urgent band exempt from the burst cap, all boards).
-  **Recommend yes.**
-- **Safety of schema learning:** L16, A26 (classes and safety bits never
-  learned from the network), and L11, L17, A17, A23 (relays and consumers
-  compile in the essentials; others forward unknown types). **Recommend
-  yes.**
-- **Repeats and the stop rule:** A6, A7, A11, A12, A21, A22, A24 (stop at
-  ack **and** latched status; re-origination only after SEDSnet gives up;
-  never an automatic ABORT after Launch acceptance). **Recommend yes.**
-- **Duplicates and receipts:** L4, L6, A10. **Recommend yes.**
-- **Wire, beacon and small items:** L7, L8, L9, L10, A8, A9, A13, A14, A15.
-  **Recommend yes.**
-- **FEC:** L18, A27 (questions 2–4 above).
-- **FC firmware:** A25 (question 5).
+1. **FEC on ABORT and Launch retransmits.** SEDSnet's FEC protects only the
+   first transmission of a frame. It skips retransmissions because its loss
+   simulation showed no fewer retransmissions, worse p95, and saturation at
+   50 % loss. Should retransmits of Safety and Control writes (ABORT, its
+   FLIGHT_STATE, Launch, receipts) get a repair too?
+   - **Yes:** ABORT at 500 ms improves from 4.5 s to 2.9 s at 50 % loss
+     (Launch the same), and per-window from 2.0 s to 1.4 s with no RRLS.
+     The cost is one extra copy-repair per retransmit. Under A6 that is
+     about two copies of the pair per window until the ack.
+   - **No:** one copy-repair per origination, as in this note.
+   - **Recommend no.** A6 already covers ABORT in heavy loss, and with an
+     RRLS the extra repair rarely fits beside the retransmit. It also adds
+     repeats under no-needless-repeats.
 
 ---
 
 **Note on Appendices A and B.** Their "Replacement" columns date from
 revision 3. Where they say `Repeat::EachWindow`, `Repeat::AtOffsets`, the
 AV-bay-shown stop or the 4.8 s copy window, section 6 supersedes them:
-repeats now stop at the ack, with re-origination on Exhausted.
+repeats now stop at the ack, with re-origination on Exhausted. Where G21
+and R11 (the radio FEC eligibility) say what replaces them, section 3.8
+supersedes it: SEDSnet side FEC on the pull side.
 
 ## Appendix A. GS items (re-derived at origin/dev f07c1e0e)
 
@@ -1258,3 +1587,16 @@ Earlier review mappings (revisions 2 and 3) are in commit 0e267d08.
 | LOW profile path | 11.1 | shipped `backend/comms/rfd-profile.json`; the optional low-latency profile has 1 retry |
 | LOW carried repair after ack | 11.2 | wastes up to about 263 B; SEDSnet drops it |
 | Rylan question list | 14 | added |
+
+### Revision 7 (msg560)
+
+| Item | Where | Change |
+|---|---|---|
+| All rows approved | header, 9, 10, Stage 0 | L1–L18 and A1–A27 approved; A6 per-window and FEC on every frame except time sync |
+| FEC is SEDSnet side FEC | 3.5, 3.7, 3.8, 4.2, 7 | the symbol is the pulled write; repairs are ordinary frames in the pull order; no driver parity layer and no driver copy; parameters set per side with `set_side_fec` (`flush_windows` new) |
+| k = 1 copy | 3.8, L18, A27 | Safety and Control writes are k = 1 blocks; the XOR repair is a copy, made by SEDSnet; one per origination; dropped at the ack or after two windows |
+| Placement rules | 3.8 | a block's symbols are different writes; repairs go in repair-only writes, never with their block's frames or a retransmit; carrying is the normal pull order |
+| Why today excludes ABORT, Launch and receipts | 11.1 | the standalone writer codec (`uart_send.rs:466-488`, `radio_fec.rs`, `radio.c:1489-1497`) can only choose by content; removal in Stages 3 and 4 |
+| Latency columns | 11.2, 11.3, summary | recomputed: first transmission only (SEDSnet's policy), copy repair; per-window FEC column assumes no RRLS |
+| Stage 1 breakdown | 12 | items 1.0–1.9 with order, tests and gates; combined with batch levels and the PQ stages |
+| Questions | 13, 14 | one choice left: FEC on retransmits of Safety and Control writes |
