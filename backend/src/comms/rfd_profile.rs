@@ -23,7 +23,7 @@ pub(crate) struct Modem {
     pub(crate) tx_encapsulation: u64,
     pub(crate) rx_encapsulation: u64,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Transport {
     pub usable_air_bps: u64,
@@ -50,6 +50,8 @@ fn default_link_version() -> u64 {
     1
 }
 static ACTIVE: OnceLock<Option<Profile>> = OnceLock::new();
+/// The serial port of the radio link the active profile belongs to.
+static RADIO_PORT: OnceLock<String> = OnceLock::new();
 
 impl Profile {
     /// Modem register targets for the startup modem check.
@@ -58,12 +60,23 @@ impl Profile {
     }
     /// True for the embedded profile: the settings the deployed modems run.
     /// Its link version 2 twin (`<name>-link-v2`,
-    /// config/radio/rfd-async-64k-link-v2.json) counts too: the same modem
-    /// registers, only the link version and turn period differ.
+    /// config/radio/rfd-async-64k-link-v2.json) counts too: the same
+    /// profile in every field but the name, the link version (2) and the
+    /// turn period (250 ms).
     pub(crate) fn is_embedded_default(&self) -> bool {
         Self::parse(include_bytes!("../../comms/rfd-profile.json")).is_ok_and(|d| {
-            d.modem == self.modem
-                && (d.name == self.name || self.name == format!("{}-link-v2", d.name))
+            if d.name == self.name {
+                return d.modem == self.modem && d.transport == self.transport;
+            }
+            let twin = Transport {
+                turn_period_ms: super::slot_grid::PLAN_V2.grid.period_ms,
+                link_version: 2,
+                ..d.transport.clone()
+            };
+            self.name == format!("{}-link-v2", d.name)
+                && d.version == self.version
+                && d.modem == self.modem
+                && twin == self.transport
         })
     }
     pub(crate) fn modem_values(
@@ -184,6 +197,21 @@ impl Profile {
             "radio link version 2 needs turn_period_ms = {}",
             super::slot_grid::PLAN_V2.grid.period_ms
         );
+        // Version 2 admits writes by their computed air time
+        // (slot_grid::PHY): the modem must run what that model assumes, one
+        // copy per broadcast packet included.
+        let phy = super::slot_grid::PHY;
+        anyhow::ensure!(
+            t.link_version != 2
+                || (m.serial_baud == phy.uart_baud
+                    && m.air_bps == phy.air_bps
+                    && m.serial_break_ms == phy.packet_close_ms
+                    && m.broadcast_retries == 0),
+            "radio link version 2 needs the modem its slot plan assumes: serial {} baud, air {} bit/s, serial break {} ms, no broadcast retries",
+            phy.uart_baud,
+            phy.air_bps,
+            phy.packet_close_ms
+        );
         let largest_burst = (m.serial_baud * t.packet_burst_ms).div_ceil(10_000) + 1028;
         anyhow::ensure!(
             largest_burst <= m.max_data_bytes,
@@ -195,6 +223,10 @@ impl Profile {
 
 pub(crate) fn active() -> Option<&'static Profile> {
     ACTIVE.get().and_then(Option::as_ref)
+}
+/// The serial port of the radio link the active profile belongs to.
+pub(crate) fn radio_port() -> Option<&'static str> {
+    RADIO_PORT.get().map(String::as_str)
 }
 
 pub(crate) fn capacity(uart_baud: u32) -> super::rfd_capacity::Capacity {
@@ -278,6 +310,7 @@ pub(crate) fn initialize(link: &CommsLinkConfig) -> anyhow::Result<()> {
                 );
             }
         }
+        let _ = RADIO_PORT.set(serial.port.clone());
         log::info!(
             "RFD profile selected: {} (the startup modem check applies its modem registers to this station's modem only)",
             profile.name
@@ -361,6 +394,55 @@ mod tests {
         assert!(Profile::parse(&serde_json::to_vec(&v).unwrap()).is_ok());
         v["transport"]["link_version"] = 3.into();
         assert!(Profile::parse(&serde_json::to_vec(&v).unwrap()).is_err());
+    }
+    /// Reviewer M3: the link version comes from the profile itself, not only
+    /// from the unit tests' override.
+    #[test]
+    fn the_profile_selects_the_link_version() {
+        use super::super::slot_grid::{LinkVersion, link_version_of};
+        let shipped = Profile::parse(include_bytes!("../../comms/rfd-profile.json")).unwrap();
+        let v2 = Profile::parse(include_bytes!(
+            "../../../config/radio/rfd-async-64k-link-v2.json"
+        ))
+        .unwrap();
+        assert_eq!(link_version_of(None), LinkVersion::V1);
+        assert_eq!(link_version_of(Some(&shipped)), LinkVersion::V1);
+        assert_eq!(link_version_of(Some(&v2)), LinkVersion::V2);
+    }
+    /// Reviewer LOW: version 2 admits writes by the slot plan's air-time
+    /// model, so a modem other than the one it assumes is refused; only the
+    /// shipped profile's exact twin counts as the embedded default.
+    #[test]
+    fn link_version_2_needs_the_modem_its_plan_assumes() {
+        let v2: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../config/radio/rfd-async-64k-link-v2.json"
+        ))
+        .unwrap();
+        let parse = |v: &serde_json::Value| Profile::parse(&serde_json::to_vec(v).unwrap());
+        assert!(parse(&v2).is_ok());
+        for (key, value) in [("serial_break_ms", 20u64), ("broadcast_retries", 1)] {
+            let mut v = v2.clone();
+            v["modem"][key] = value.into();
+            // Keep the other checks satisfied where the change touches them.
+            v["transport"]["packet_gap_ms"] = 30.into();
+            assert!(parse(&v).is_err(), "v2 with modem {key} = {value}");
+            v["transport"]["link_version"] = 1.into();
+            v["transport"]["turn_period_ms"] = 200.into();
+            assert!(
+                parse(&v).is_ok(),
+                "v1 keeps accepting modem {key} = {value}"
+            );
+        }
+        let mut v = v2.clone();
+        v["transport"]["packet_gap_ms"] = 20.into();
+        let changed = parse(&v).unwrap();
+        assert!(
+            !changed.is_embedded_default(),
+            "a twin with another transport is not the embedded default"
+        );
+        let mut v = v2.clone();
+        v["name"] = "something-else".into();
+        assert!(!parse(&v).unwrap().is_embedded_default());
     }
     #[test]
     fn shared_profile_preserves_raw_frame_boundaries_and_bounded_capacity() {

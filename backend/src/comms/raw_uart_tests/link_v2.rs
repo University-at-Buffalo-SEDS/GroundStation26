@@ -177,3 +177,37 @@ fn a_v2_write_larger_than_any_window_is_refused_and_counted() {
     assert!(sent.is_ok(), "{sent:?}");
     let _ = SlotOwner::Station;
 }
+
+/// Reviewer M1: the radio link speaks the link version's framing whether or
+/// not an RRLS mesh is attached (GS_RRLS_ROLE=off attaches none); before,
+/// a v2 profile without the mesh ran the v2 plan with v1 framing and nothing
+/// got through, ABORT included. Other links keep version 1.
+#[test]
+fn the_radio_link_uses_v2_framing_with_or_without_the_rrls_mesh() {
+    let _v2 = V2::on();
+    let raw = crate::comms_config::SerialProtocol::RawUart;
+    let radio = Some("/dev/ttyRFD");
+    assert_eq!(
+        link_framing_for(&raw, "/dev/ttyRFD", radio, false),
+        LinkFraming::V2,
+        "the radio port with no RRLS mesh attached"
+    );
+    assert_eq!(
+        link_framing_for(&raw, "/dev/ttyRFD", radio, true),
+        LinkFraming::V2
+    );
+    assert_eq!(
+        link_framing_for(&raw, "/dev/ttyUSB0", radio, false),
+        LinkFraming::V1,
+        "another serial link"
+    );
+    assert_eq!(
+        link_framing_for(&raw, "/dev/ttyUSB0", None, false),
+        LinkFraming::V1
+    );
+    slot_grid::set_link_version_for_test(LinkVersion::V1);
+    assert_eq!(
+        link_framing_for(&raw, "/dev/ttyRFD", radio, false),
+        LinkFraming::V1
+    );
+}

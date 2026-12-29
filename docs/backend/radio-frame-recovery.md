@@ -106,8 +106,10 @@ unwired GS/RF modem ingress or shared airtime capacity.
 The optional `config/radio/rfd-async-64k-link-v2.json` profile is the shipped
 profile with `transport.link_version = 2` and `turn_period_ms = 250`: framing
 v2, beacon v2 and the 250 ms turn ([radio slot grid](radio-slot-grid.md) "Link
-version 2"). Its modem registers are the deployed ones, but it needs an RF
-build on link version 2; select it on GS and RRLS only together with that RF
+version 2"). Its modem registers are the deployed ones (version 2 refuses
+any other serial rate, air rate, serial break or broadcast retry count:
+its slot plan is computed for them), but it needs an RF build on link
+version 2; select it on GS and RRLS only together with that RF
 build. Without the field a profile is link version 1. RF's
 `scripts/rfd_profile.py` must accept the field before it checks this file.
 

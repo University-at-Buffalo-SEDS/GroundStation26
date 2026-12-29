@@ -161,26 +161,29 @@ const _: () = assert!(
         && PLAN_V2.rf_write_window_ms < PLAN_V2.grid.rf_air_end_ms
 );
 /// The link version in use: the active RFD profile's (version 1 without
-/// one). Unit tests see version 1 unless their thread selected another.
+/// one, `link_version_of`). A unit test may select another for its own
+/// thread; otherwise tests see the profile like the station does.
 pub(crate) fn link_version() -> LinkVersion {
     #[cfg(test)]
-    {
-        TEST_LINK_VERSION.with(std::cell::Cell::get)
+    if let Some(version) = TEST_LINK_VERSION.with(std::cell::Cell::get) {
+        return version;
     }
-    #[cfg(not(test))]
-    {
-        super::rfd_profile::active().map_or(LinkVersion::V1, |p| p.link_version())
-    }
+    link_version_of(super::rfd_profile::active())
+}
+/// The link version a profile selects (`transport.link_version`); version 1
+/// without a profile.
+pub(crate) fn link_version_of(profile: Option<&super::rfd_profile::Profile>) -> LinkVersion {
+    profile.map_or(LinkVersion::V1, |p| p.link_version())
 }
 #[cfg(test)]
 thread_local! {
-    static TEST_LINK_VERSION: std::cell::Cell<LinkVersion> =
-        const { std::cell::Cell::new(LinkVersion::V1) };
+    static TEST_LINK_VERSION: std::cell::Cell<Option<LinkVersion>> =
+        const { std::cell::Cell::new(None) };
 }
 /// Selects this test thread's link version.
 #[cfg(test)]
 pub(crate) fn set_link_version_for_test(version: LinkVersion) {
-    TEST_LINK_VERSION.with(|v| v.set(version));
+    TEST_LINK_VERSION.with(|v| v.set(Some(version)));
 }
 /// The turn plan of the link version in use.
 pub(crate) fn turn_plan() -> &'static TurnPlan {

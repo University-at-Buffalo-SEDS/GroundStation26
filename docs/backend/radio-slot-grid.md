@@ -100,7 +100,16 @@ mode), so it is selected only with the profile
 `config/radio/rfd-async-64k-link-v2.json` (`GS_RADIO_PROFILE`, or the link's
 `rfd_profile`). That profile has the deployed modem registers and
 `turn_period_ms = 250`; the profile check refuses version 2 with any other
-turn period. `GET /api/radio/link_stats` reports `mesh.link_version`.
+turn period, and with a modem other than the one the slot plan's air-time
+model assumes (115200 baud, 64 kbit/s air, 10 ms serial break, no broadcast
+retries). Only that profile's exact twin of the shipped profile (same fields
+but the name, the link version and the turn period) counts as the embedded
+default. `GET /api/radio/link_stats` reports `mesh.link_version`.
+
+The framing follows the link version on the AV-bay radio link (the port the
+profile was selected for) whether or not an RRLS mesh is attached to it:
+with `GS_RRLS_ROLE=off` the radio link still speaks framing v2 under a
+version 2 profile. Every other serial link keeps version 1.
 
 ### The 250 ms turn
 

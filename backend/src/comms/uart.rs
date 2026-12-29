@@ -12,6 +12,23 @@ pub(super) struct RawUartPartialStart {
     pub(super) wall: Instant,
     pub(super) simulated_ms: Option<u64>,
 }
+/// The framing of a serial link: the radio link's (the link version in use)
+/// on the AV-bay radio, whether or not an RRLS mesh is attached to it
+/// (`recovery_attached`; GS_RRLS_ROLE=off attaches none), else version 1.
+/// The radio link is the port the RFD profile was selected for.
+pub(super) fn link_framing_for(
+    protocol: &SerialProtocol,
+    port: &str,
+    radio_port: Option<&str>,
+    recovery_attached: bool,
+) -> LinkFraming {
+    let radio = recovery_attached || radio_port == Some(port);
+    if radio && matches!(protocol, SerialProtocol::RawUart) {
+        LinkFraming::for_radio()
+    } else {
+        LinkFraming::V1
+    }
+}
 pub(super) struct RawUartFrameWait {
     // Bytes still belonging to the last CRC-rejected frame. A new boundary
     // outside this prefix returns to ordinary partial-frame handling.
@@ -363,9 +380,12 @@ impl UartComms {
         .context("failed to switch serial port into raw mode")?;
         let recovery = crate::rrls::attach(&cfg.port);
         let mut raw_uart_frame_wait = RawUartFrameWait::for_baud(cfg.baud_rate as u32);
-        if recovery.is_some() && matches!(cfg.protocol, SerialProtocol::RawUart) {
-            raw_uart_frame_wait.framing = LinkFraming::for_radio();
-        }
+        raw_uart_frame_wait.framing = link_framing_for(
+            &cfg.protocol,
+            &cfg.port,
+            rfd_profile::radio_port(),
+            recovery.is_some(),
+        );
         Ok(Self {
             inner,
             side_id: None,
