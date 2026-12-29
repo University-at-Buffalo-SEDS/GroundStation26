@@ -226,7 +226,7 @@ async fn actual_router_inventory_case(
             crate::telemetry_task::get_current_timestamp_ms(),
         );
     }
-    let path = std::env::temp_dir().join(format!("turbo-evidence-{}.json", rand::random::<u128>()));
+    let path = crate::test_tmp::file("turbo-evidence", "evidence.json");
     let calibration = mass_calibration_signature(&state.loadcell_calibration.lock().unwrap());
     {
         let mut rt = state.gse.lock().unwrap();

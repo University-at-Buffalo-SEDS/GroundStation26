@@ -255,6 +255,7 @@ class LoginTimeoutTests(unittest.TestCase):
 
     def _remote(self, spec: str = "rylan@builder") -> "remote_build.Remote":
         remote = remote_build.Remote(spec)
+        self.addCleanup(remote.close)  # removes the askpass script of a password login
         remote.check_reachable = lambda: None  # type: ignore[method-assign]
         return remote
 

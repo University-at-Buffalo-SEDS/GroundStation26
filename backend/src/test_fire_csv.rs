@@ -433,15 +433,7 @@ mod tests {
     #[tokio::test]
     async fn kg50_only_recording_exports_every_sample_with_its_timestamp() {
         crate::mode_suite!(TestFire);
-        let dir = std::env::temp_dir().join(format!(
-            "gs-kg50-csv-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::dir("gs-kg50-csv");
         let db_path = dir.join("recording.db");
         let csv_path = dir.join("recording.csv");
         let db = SqlitePool::connect(&format!("sqlite://{}?mode=rwc", db_path.display()))
@@ -501,15 +493,7 @@ mod tests {
     #[tokio::test]
     async fn daq_supply_samples_export_between_load_cell_rows() {
         crate::mode_suite!(TestFire);
-        let dir = std::env::temp_dir().join(format!(
-            "gs-supply-csv-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::dir("gs-supply-csv");
         let db_path = dir.join("recording.db");
         let csv_path = dir.join("recording.csv");
         let db = SqlitePool::connect(&format!("sqlite://{}?mode=rwc", db_path.display()))
@@ -617,15 +601,7 @@ mod tests {
     #[tokio::test]
     async fn railed_loadcell_samples_export_volts_without_a_weight() {
         crate::mode_suite!(TestFire);
-        let dir = std::env::temp_dir().join(format!(
-            "gs-railed-csv-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::dir("gs-railed-csv");
         let db_path = dir.join("recording.db");
         let csv_path = dir.join("recording.csv");
         let db = SqlitePool::connect(&format!("sqlite://{}?mode=rwc", db_path.display()))
@@ -708,15 +684,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_raw_recording_exports_volts_and_the_same_kg_after_migration() {
         crate::mode_suite!(TestFire);
-        let dir = std::env::temp_dir().join(format!(
-            "gs-legacy-csv-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::dir("gs-legacy-csv");
         let db_path = dir.join("recording.db");
         let csv_path = dir.join("recording.csv");
         let db = SqlitePool::connect(&format!("sqlite://{}?mode=rwc", db_path.display()))

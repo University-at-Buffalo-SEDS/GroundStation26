@@ -5,7 +5,8 @@ use super::*;
 use crate::fc_phase::seed::{Seed, StartClock};
 
 fn temp(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("fc-ingest-{tag}-{:032x}", rand::random::<u128>()))
+    // Not made yet: callers make it. Its parent is removed when the test ends.
+    crate::test_tmp::file(&format!("fc-ingest-{tag}"), "root")
 }
 
 async fn wait_for(mut done: impl FnMut() -> bool, what: &str) {

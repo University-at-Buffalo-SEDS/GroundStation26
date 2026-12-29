@@ -1,16 +1,7 @@
 use super::*;
 
 fn temp(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "seds-fire-archive-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_tmp::dir(&format!("seds-fire-archive-{tag}"))
 }
 
 /// Neither seed enters the motor fit by default: the 2026-11-16 fire's load cells were unreliable, so it

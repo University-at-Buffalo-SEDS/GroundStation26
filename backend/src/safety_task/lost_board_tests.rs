@@ -422,10 +422,7 @@ async fn a_switch_into_test_fire_aborts_for_a_board_lost_earlier() {
 /// A saved launch journal (the test station's is in memory only and cannot
 /// release), then Launch locked as by a real attempt.
 fn lock_launch(state: &AppState) {
-    let path = std::env::temp_dir().join(format!(
-        "gs-lost-board-{:032x}.json",
-        rand::random::<u128>()
-    ));
+    let path = crate::test_tmp::file("gs-lost-board", "launch_history.json");
     let now = get_current_timestamp_ms() as i64;
     let mut history = state.launch_history.lock().unwrap();
     *history = crate::launch_history::Store::open(path, false, None, now, 0).unwrap();

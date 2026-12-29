@@ -22,7 +22,8 @@ const RESTARTED: StartClock = StartClock {
 };
 
 fn temp(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("fc-seed-{tag}-{:032x}", rand::random::<u128>()))
+    // Not made yet: callers make it. Its parent is removed when the test ends.
+    crate::test_tmp::file(&format!("fc-seed-{tag}"), "root")
 }
 
 /// One segment in `root`'s ring, named by `stamp_ms`, that the ring pointer

@@ -18,6 +18,8 @@ mod resource_push;
 mod sequence_access;
 #[cfg(test)]
 mod side_frame_test_support;
+#[cfg(test)]
+mod test_tmp;
 // main.rs
 
 macro_rules! gs_debug_println {

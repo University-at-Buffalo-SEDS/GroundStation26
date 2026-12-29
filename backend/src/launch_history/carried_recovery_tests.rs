@@ -99,10 +99,7 @@ fn a_targeted_retry_carries_earlier_unfinished_targets_unchanged() {
     assert!(reset.validate().is_err());
 }
 fn closed_store_with(pending: &RecoveryPending, launch_attempt: bool) -> (PathBuf, Store) {
-    let path = std::env::temp_dir().join(format!(
-        "gs-carried-test-{:032x}.json",
-        rand::random::<u128>()
-    ));
+    let path = crate::test_tmp::file("gs-carried-test", "launch_history.json");
     let mut store = Store::open(path.clone(), false, None, 10_000, 0).unwrap();
     store.data.recovery_pending = Some(pending.clone());
     store.data.automatic_actions_inhibited = true;

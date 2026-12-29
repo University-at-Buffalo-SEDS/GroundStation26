@@ -156,18 +156,18 @@ fn default_cache_is_owned_by_each_test_process_and_explicit_paths_are_preserved(
         println!("{MARKER}{}", serde_json::json!({"path":path,"state":state}));
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "network-cache-owner-proof-{}-{}",
-        std::process::id(),
-        rand::random::<u128>()
-    ));
+    let root = crate::test_tmp::dir("network-cache-owner-proof");
     let explicit = root.join("explicit.json");
     let mut children = Vec::new();
     for state in [1u8, 2, 3] {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
-            .env(CHILD, state.to_string());
+            .env(CHILD, state.to_string())
+            // The children's default caches go in `root` and stay after they
+            // exit, to be read here; `root` goes when this test ends.
+            .env("TMPDIR", &root)
+            .env(crate::test_tmp::KEEP_ENV, "1");
         if state == 3 {
             child.env("GS_NETWORK_VARIABLE_CACHE", &explicit);
         } else {

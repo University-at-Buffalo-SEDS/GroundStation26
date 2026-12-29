@@ -52,12 +52,8 @@ impl Runtime {
     #[cfg(test)]
     pub fn for_test() -> Self {
         let mut runtime = Self::new();
-        let path = std::env::temp_dir().join(format!(
-            "seds-condition-tests-{}-{:x}",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        std::fs::create_dir_all(&path).expect("create isolated condition test directory");
+        // Removed on drop, and when the test ends if the station outlives it.
+        let path = crate::test_tmp::dir("seds-condition-tests");
         runtime.test_directory = Some(OwnedTestDirectory(path));
         runtime
     }

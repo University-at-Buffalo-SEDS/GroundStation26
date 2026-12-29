@@ -54,7 +54,11 @@ class MirrorTests(unittest.TestCase):
 
     def push(self, run: str = "") -> None:
         with patch.dict(os.environ, {remote_build.RUN_ID_ENV: run} if run else {}), patch("builtins.print"):
-            remote_build.Remote("rylan:Pa55word@jupiter").push(self.local, WORKSPACE)
+            remote = remote_build.Remote("rylan:Pa55word@jupiter")
+            try:
+                remote.push(self.local, WORKSPACE)
+            finally:
+                remote.close()  # removes the askpass script
 
     def names(self) -> set[str]:
         return {str(p.relative_to(self.there)) for p in self.there.rglob("*") if not p.is_dir()}

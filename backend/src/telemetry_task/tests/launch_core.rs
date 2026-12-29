@@ -16,11 +16,7 @@ pub(super) fn launch_core_fixture_in_fresh_process(name: &str) -> bool {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let root = OwnedRoot(std::env::temp_dir().join(format!(
-        "gs-launch-core-child-{:032x}",
-        rand::random::<u128>()
-    )));
-    std::fs::create_dir(&root.0).unwrap();
+    let root = OwnedRoot(crate::test_tmp::dir("gs-launch-core-child"));
     let config = root.0.join("config");
     std::fs::create_dir(&config).unwrap();
     for name in [
@@ -396,10 +392,7 @@ pub(super) async fn launch_queue_case(force_core_busy: bool) {
         .then(|| crate::gse::armed_fixture_for_test(&state, &router));
     let _actual_peers = crate::ignition_pair::fixture::Peers::warm(&state, router.clone()).await;
     let launch_revision = crate::board_abort::capture_launch_revision_named(&state, "Launch");
-    let journal = std::env::temp_dir().join(format!(
-        "launch-core-busy-journal-{:032x}.json",
-        rand::random::<u128>()
-    ));
+    let journal = crate::test_tmp::file("launch-core-busy-journal", "launch_history.json");
     *state.launch_history.lock().unwrap() =
         crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
     if force_core_busy {

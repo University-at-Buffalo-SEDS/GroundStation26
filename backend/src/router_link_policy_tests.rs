@@ -188,7 +188,7 @@ fn no_explicit_clock_preserves_wall_runtime_in_an_isolated_process() {
 
 #[test]
 fn simulation_clock_survives_partial_writes_and_board_reset() {
-    let path = std::env::temp_dir().join(format!("gs-clock-test-{}", std::process::id()));
+    let path = crate::test_tmp::file("gs-clock-test", "clock");
     let last = std::sync::atomic::AtomicU64::new(0);
     for (contents, expected) in [
         ("1000", 1000),

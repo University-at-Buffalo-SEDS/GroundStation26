@@ -293,16 +293,7 @@ fn daq_rows_need_network_time_and_a_known_sensor() {
 pub(crate) const T0: i64 = 1_800_000_000_000;
 
 pub(crate) fn temp_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "seds-burn-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_tmp::dir(&format!("seds-burn-{tag}"))
 }
 
 pub(crate) fn manifest(folder: &str, mode: &str, details: serde_json::Value) -> Manifest {

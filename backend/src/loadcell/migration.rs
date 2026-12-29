@@ -503,7 +503,9 @@ pub(crate) fn test_scratch_root() -> PathBuf {
                 }
             }
         }
-        temp.join(format!("{PREFIX}{}", std::process::id()))
+        let root = temp.join(format!("{PREFIX}{}", std::process::id()));
+        crate::test_tmp::remove_at_exit(root.clone());
+        root
     })
     .clone()
 }

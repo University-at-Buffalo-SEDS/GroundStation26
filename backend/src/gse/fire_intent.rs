@@ -320,8 +320,7 @@ pub(super) fn armed_fixture_network_for_test(
         // An integrated ground test launches on the FC's ground test Ready.
         crate::igt::ready_for_test(state);
     }
-    let path =
-        std::env::temp_dir().join(format!("gse-armed-fixture-{}.json", rand::random::<u128>()));
+    let path = crate::test_tmp::file("gse-armed-fixture", "operational.json");
     let target = state.fill_targets_snapshot().nitrous.target_mass_kg;
     let mut rt = state.gse.lock().unwrap();
     rt.clock = Instant::now() - std::time::Duration::from_secs(10);

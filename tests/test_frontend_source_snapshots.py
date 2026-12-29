@@ -137,7 +137,9 @@ source=build.prepare_browser_asset_source(root,sys.argv[2]=='dev')
 
     def test_frontend_build_closes_output_and_limits_fallback_to_wasm_opt(self):
         with tempfile.TemporaryDirectory() as tmp:
-            checkout = Path(tmp)
+            # A folder inside: the build's lock file goes next to the checkout.
+            checkout = Path(tmp) / 'checkout'
+            checkout.mkdir()
             (checkout / 'Cargo.toml').write_text('[package]\nname="script_fixture"\nversion="0.1.0"\nedition="2021"\n')
             (checkout / 'src').mkdir()
             (checkout / 'src/main.rs').write_text('fn main() {}')

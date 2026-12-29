@@ -143,15 +143,7 @@ async fn root_profile_clock_and_catalog_share_ordinary_service() {
     const NAME: &str = "telemetry_task::radio_io::root_ordinary_turn_tests::root_profile_clock_and_catalog_share_ordinary_service";
     if std::env::var_os("GS_WARM_ADDRESS_CHILD").is_none() {
         for (hz, with_clock) in [(2, true)] {
-            let dir = std::env::temp_dir().join(format!(
-                "gs-warm-address-{}-{}-{hz}-{with_clock}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::test_tmp::dir(&format!("gs-warm-address-{hz}-{with_clock}"));
             std::fs::write(dir.join("clock"), "2000").unwrap();
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture", "--test-threads=1"])

@@ -468,7 +468,7 @@ async fn operator_procedure_completes_over_routed_commands_and_persists_each_che
     crate::mode_suite!(Normal, TestFire, Testing);
     use crate::gse::tests::{button_test_state, confirm_test_valves, pump_test_link};
     let (state, sent, peer) = button_test_state().await;
-    let path = std::env::temp_dir().join(format!("gse-procedure-{}.json", rand::random::<u128>()));
+    let path = crate::test_tmp::file("gse-procedure", "procedure.json");
     for board in [
         Board::GatewayBoard,
         Board::ValveBoard,

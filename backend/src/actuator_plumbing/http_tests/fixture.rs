@@ -233,9 +233,7 @@ impl Fixture {
         Self::new_with_history(None).await
     }
     async fn new_with_history(raw: Option<&[u8]>) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("plumbing-http-{:016x}", rand::random::<u64>()));
-        fs::create_dir(&root).unwrap();
+        let root = crate::test_tmp::dir("plumbing-http");
         if let Some(raw) = raw {
             let history = root.join("motion.json");
             fs::write(&history, raw).unwrap();

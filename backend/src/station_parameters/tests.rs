@@ -30,14 +30,7 @@ fn principal_with(user: &str, send_commands: bool, calibration_edit: bool) -> Au
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "gs-station-parameters-{name}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_tmp::dir(&format!("gs-station-parameters-{name}"))
 }
 
 fn put(store: &Store, who: &AuthPrincipal, body: Value) -> Result<Vec<AuditEntry>, StatusCode> {

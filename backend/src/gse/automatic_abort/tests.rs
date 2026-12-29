@@ -850,10 +850,7 @@ async fn a_launch_lock_release_ends_the_post_launch_hold() {
     crate::mode_suite!(Hitl);
     let (state, _sent, _peer) = super::super::tests::button_test_state().await;
     state.set_preexisting_flight_state_for_test(FlightState::Idle);
-    let journal = std::env::temp_dir().join(format!(
-        "fc-hold-journal-{:032x}.json",
-        rand::random::<u128>()
-    ));
+    let journal = crate::test_tmp::file("fc-hold-journal", "launch_history.json");
     *state.launch_history.lock().unwrap() =
         crate::launch_history::Store::open(journal.clone(), false, None, 10_000, 0).unwrap();
     state

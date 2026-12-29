@@ -405,7 +405,8 @@ fn fixture(root: &Path, id: &str, seed: u8) -> Pairing {
     Pairing::from_file(&config).unwrap()
 }
 fn root() -> PathBuf {
-    let p = std::env::temp_dir().join(format!("gs-mode-test-{:032x}", rand::random::<u128>()));
+    // A folder inside: saves put their `.mode-pending` file beside the path.
+    let p = crate::test_tmp::dir("gs-mode-test").join("root");
     std::fs::create_dir_all(&p).unwrap();
     p
 }

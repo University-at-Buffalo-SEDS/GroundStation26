@@ -49,10 +49,7 @@ async fn local_stop_sdk_closed_recovery_blocks_begin_but_still_coherently_stops(
     let token = Token::capture(&state, owner);
     crate::gse::reset_generation::close_operator_admission(&state, token.generation, owner)
         .unwrap();
-    let journal = std::env::temp_dir().join(format!(
-        "gs-local-stop-closed-{}.json",
-        rand::random::<u128>()
-    ));
+    let journal = crate::test_tmp::file("gs-local-stop-closed", "launch_history.json");
     *state.launch_history.lock().unwrap() =
         crate::launch_history::Store::open(journal, false, None, 10000, 0).unwrap();
     let fence = {

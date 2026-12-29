@@ -1,9 +1,6 @@
 use super::*;
 fn path() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "gs-clock-test-{:032x}.json",
-        rand::random::<u128>()
-    ))
+    crate::test_tmp::file("gs-clock-test", "launch_history.json")
 }
 fn plus(t0: i64) -> LaunchClockMsg {
     LaunchClockMsg {

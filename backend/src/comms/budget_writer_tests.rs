@@ -51,15 +51,7 @@ fn actual_budget_uart_entropy_and_effective_override() {
     const NAME: &str =
         "comms::budget_writer_tests::actual_budget_uart_entropy_and_effective_override";
     if std::env::var_os("GS_BUDGET_WRITER_CHILD").is_none() {
-        let folder = std::env::temp_dir().join(format!(
-            "gs-budget-writer-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&folder).unwrap();
+        let folder = crate::test_tmp::dir("gs-budget-writer");
         std::fs::write(folder.join("clock"), "0").unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])

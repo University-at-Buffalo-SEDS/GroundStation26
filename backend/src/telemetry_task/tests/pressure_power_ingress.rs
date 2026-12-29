@@ -10,15 +10,7 @@ async fn chamber_testfire_csv_joins_actual_recorded_rows_without_duplicates_or_o
     // DAQ_LOADCELL_CHAMBER carries KG1000 only while AMP1 is selected.
     *state.loadcell_calibration.lock().unwrap() =
         crate::loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
-    let directory = std::env::temp_dir().join(format!(
-        "gs-chamber-csv-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::test_tmp::dir("gs-chamber-csv");
     let db_path = directory.join("samples.db");
     let csv_path = directory.join("samples.csv");
     let (db, _) = crate::telemetry_db::open_telemetry_db(&db_path)

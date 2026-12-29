@@ -158,6 +158,12 @@ python3 scripts/test_matrix.py -f raspberry_pi -m hitl   # one cell
 Logs go to `target/test-matrix/`; `python3 scripts/check_warnings.py` covers
 warnings for the same feature sets.
 
+Tests must not leave files in the temporary directory: make test paths with
+`crate::test_tmp::dir` (removed when the test ends, also after a failure or a
+panic) and check with `python3 scripts/check_tmp_leaks.py` (a sample of tests,
+`--all` for every backend test), which runs them with `TMPDIR` pointed at an
+empty directory and lists whatever is left.
+
 ## Run
 
 Build the frontend, then run the backend:

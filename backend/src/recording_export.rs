@@ -527,13 +527,7 @@ pub(crate) mod tests {
     pub(crate) struct TestDirectory(pub PathBuf);
     impl TestDirectory {
         pub(crate) fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "gs-csv-test-{}-{}",
-                std::process::id(),
-                rand::random::<u128>()
-            ));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(crate::test_tmp::dir("gs-csv-test"))
         }
     }
     impl Drop for TestDirectory {

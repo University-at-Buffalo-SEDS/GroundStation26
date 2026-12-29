@@ -151,6 +151,10 @@ class FakeStation:
         self.host.tool("rsync", RSYNC % values)
         site = self.root / "site"
         site.mkdir()
+        # The builds' own temporary files (a killed build leaves its askpass
+        # script) go with the test's folder, not into /tmp.
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir()
         (site / "sitecustomize.py").write_text(SITE)
         self.station = self.root / "station"
         for name in ("build.py", "backend/build.py"):
@@ -198,7 +202,7 @@ class FakeStation:
                 # Never the real private FlightForge repository: its section only says "skipped".
                 "GS26_FLIGHTFORGE": "off",
                 # The end never waits for Enter unless a test asks for it (GS26_BUILD_NO_WAIT="").
-                "GS26_BUILD_NO_WAIT": "1", **extra}
+                "GS26_BUILD_NO_WAIT": "1", "TMPDIR": str(self.tmp), **extra}
 
     def command(self, *args: str, remote: bool = True) -> list[str]:
         host = ["--remote", f"rylan:{self.PASSWORD}@buildhost"] if remote else []

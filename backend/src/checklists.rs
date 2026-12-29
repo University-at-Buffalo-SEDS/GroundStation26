@@ -579,13 +579,7 @@ fn default_store_path() -> PathBuf {
     {
         static PATH: OnceLock<PathBuf> = OnceLock::new();
         PATH.get_or_init(|| {
-            std::env::temp_dir()
-                .join(format!(
-                    "groundstation-checklists-test-{}-{}",
-                    std::process::id(),
-                    rand::random::<u128>()
-                ))
-                .join("checklists.json")
+            crate::test_tmp::process_dir("groundstation-checklists-test").join("checklists.json")
         })
         .clone()
     }

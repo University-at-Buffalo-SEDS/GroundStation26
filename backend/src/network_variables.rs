@@ -274,12 +274,7 @@ fn default_cache_path() -> PathBuf {
         // JSON or rename temporary file, nor should tests touch operator data.
         static PATH: OnceLock<PathBuf> = OnceLock::new();
         PATH.get_or_init(|| {
-            std::env::temp_dir()
-                .join(format!(
-                    "groundstation-network-variables-test-{}-{}",
-                    std::process::id(),
-                    rand::random::<u128>()
-                ))
+            crate::test_tmp::process_dir("groundstation-network-variables-test")
                 .join("network_variables.json")
         })
         .clone()

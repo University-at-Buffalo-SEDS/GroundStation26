@@ -28,12 +28,7 @@ where
             .block_on(body());
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "gs-paired-checklist-{}-{}",
-        std::process::id(),
-        rand::random::<u128>()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = crate::test_tmp::dir("gs-paired-checklist");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("GS_PAIRED_CHECKLIST_CHILD", "1")

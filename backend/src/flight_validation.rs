@@ -188,7 +188,10 @@ pub(crate) fn base(motor_model: &str) -> Base {
     let mut physics = None;
     let mut fit = motor::MotorFit::fit(&[motor::FitPoint::reference()]);
     if motor_model == "physics" {
-        let dir = std::env::temp_dir().join(format!("gs-validation-fires-{}", std::process::id()));
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let dir = DIR
+            .get_or_init(|| crate::test_tmp::process_dir("gs-validation-fires"))
+            .clone();
         let _ = crate::fire_archive::ensure_seeded(&dir);
         let inputs = crate::fire_archive::fit_inputs_in(&dir);
         fit = motor::MotorFit::fit(&planner::fit_points_from(inputs.clone()));

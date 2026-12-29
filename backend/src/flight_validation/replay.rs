@@ -142,8 +142,10 @@ pub(crate) fn replay_fires(data: Option<&Path>) -> Vec<Value> {
     let dir = match data {
         Some(d) => d.to_path_buf(),
         None => {
-            let d =
-                std::env::temp_dir().join(format!("gs-validation-replay-{}", std::process::id()));
+            static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+            let d = DIR
+                .get_or_init(|| crate::test_tmp::process_dir("gs-validation-replay"))
+                .clone();
             let _ = crate::fire_archive::ensure_seeded(&d);
             d
         }

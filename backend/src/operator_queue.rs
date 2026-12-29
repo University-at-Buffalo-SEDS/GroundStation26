@@ -285,8 +285,7 @@ fn isolated_case_inner(
         }
         return false;
     }
-    let directory =
-        std::env::temp_dir().join(format!("gs-recovery-test-{}", rand::random::<u128>()));
+    let directory = crate::test_tmp::dir("gs-recovery-test");
     let config = directory.join("config");
     std::fs::create_dir_all(&config).unwrap();
     for name in [
@@ -346,12 +345,11 @@ fn isolated_case_inner(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let exact_one = stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;");
-    if output.status.success() && exact_one {
-        let _ = std::fs::remove_dir_all(&directory);
-    }
+    // Removed when this test ends, also when it failed (test_tmp::dir).
+    let _ = std::fs::remove_dir_all(&directory);
     assert!(
         output.status.success() && exact_one,
-        "isolated actual regression {case} failed or did not execute once (files retained at {directory:?}):\n{stdout}\n{stderr}"
+        "isolated actual regression {case} failed or did not execute once (files were at {directory:?}):\n{stdout}\n{stderr}"
     );
     eprintln!("isolated actual regression {case}: 1 passed, private configuration");
     if !stderr.is_empty() {
