@@ -112,11 +112,24 @@ fn no_abort_critical_write_exceeds_its_v2_window() {
     let wall = Instant::now();
     lock_grid_for_test(Some((60_000, 0)));
     let cap = slotted_v2(SlotOwner::Station);
-    let pair = V2_ABORT_WRITE_MAX_BYTES + state.len() as u64 + 1 + 5;
-    assert_eq!(
-        cap.slot_write_impossible(pair as usize, true, wall, Some(60_000 + 106)),
-        None
-    );
+    // 3 managed owners in FLIGHT_STATE=15's e2e contract: 69 B.
+    assert!(69 < ABORT_STATE_FRAME_MAX_BYTES);
+    assert_eq!(V2_ABORT_PAIR_MAX_BYTES, 198 + 80 + 6);
+    for pair in [
+        V2_ABORT_WRITE_MAX_BYTES + state.len() as u64 + 1 + 5,
+        V2_K4_ABORT_PAIR_BYTES,
+        V2_ABORT_PAIR_MAX_BYTES,
+    ] {
+        assert_eq!(
+            cap.slot_write_impossible(pair as usize, true, wall, Some(60_000 + 106)),
+            None,
+            "a {pair} B pair"
+        );
+        assert!(
+            cap.safety_slot_open_for(Some(pair as usize), wall, Some(60_000 + 106)),
+            "a {pair} B pair at the window's opening"
+        );
+    }
     let mut rrls = slotted_v2(SlotOwner::Rrls);
     rrls.set_turn_sense(true, wall, Some(60_000 + 191));
     assert!(
@@ -412,4 +425,25 @@ fn the_link_stats_report_the_v2_plan() {
     // The declared link estimate follows the 250 ms plan.
     let (shared_rate, _) = window_link_estimate(false);
     assert_eq!(shared_rate, 297 * 1000 / 250);
+}
+
+/// Coordinator follow-up (rows A2, A4): an Abort-critical write too large to
+/// end by the shared deadline even from the window's opening is never held
+/// for ever and never refused: it is admitted by the budget early in the
+/// window and runs late, as on version 1.
+#[test]
+fn an_abort_write_larger_than_its_window_goes_late_not_never() {
+    let _v2 = V2::on();
+    let wall = Instant::now();
+    let cap = slotted_v2(SlotOwner::Station);
+    let huge = turn_plan().largest_write(SlotOwner::Station, true, false) as usize + 23;
+    let open_at = |phase: u64| {
+        lock_grid_for_test(Some((60_000, 250 * 4 + phase)));
+        cap.safety_slot_open_for(Some(huge), wall, Some(60_000))
+    };
+    assert!(open_at(106), "goes at the window's opening");
+    assert!(open_at(125), "up to the budget's latest check");
+    assert!(!open_at(140), "later in the window it waits for the next");
+    assert!(!open_at(249));
+    lock_grid_for_test(None);
 }

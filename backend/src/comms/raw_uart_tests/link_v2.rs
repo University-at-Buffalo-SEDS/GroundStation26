@@ -223,17 +223,21 @@ fn abort_of_counted_size(counted: usize, ts: u64) -> Vec<u8> {
         )
         .to_vec()
     };
+    // Varied text (a run of one letter compresses and would not grow): the
+    // first length whose frame is `counted` B as the writer counts it.
+    let mut seed = 0x2545_f491_u32;
     let mut reason = b"SEDS_MANUAL_ABORT_V1:".to_vec();
-    loop {
+    for _ in 0..400 {
         let frame = pack(&reason);
         let size =
             frame.len() + crate::rrls::RR_SELF_CHECKED_OVERHEAD + link_frame_v2::HEADER_BYTES;
         if size == counted {
             return frame;
         }
-        assert!(size < counted, "no reason length gives {counted} B");
-        reason.push(b'x');
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        reason.push(b'!' + (seed >> 16) as u8 % 94);
     }
+    panic!("no reason length gives {counted} B");
 }
 
 /// Reviewer M3 (rows A2, A4): on the real writer and the locked v2 grid, a
@@ -269,11 +273,11 @@ fn a_real_abort_write_is_admitted_by_its_actual_size_on_the_v2_grid() {
         }
         out
     };
-    // Sends at `phase` ms of the locked grid (re-locked on each call: the
-    // wall clock moves; it can only move later).
-    let mut send_at = |phase: u64, frame: &[u8]| {
+    // Sends at `phase` ms into turn `turn` of the locked grid (re-locked on
+    // each call: the wall clock moves; it can only move later).
+    let mut send_at = |turn: u64, phase: u64, frame: &[u8]| {
         let local = slot_grid::local_ms(Instant::now(), crate::simulation_clock_ms());
-        slot_grid::lock_grid_for_test(Some((local, phase)));
+        slot_grid::lock_grid_for_test(Some((local, 250 * turn + phase)));
         let result = uart.send_data_with_priority(frame, u8::MAX);
         if let Err(error) = &result {
             assert!(
@@ -300,12 +304,12 @@ fn a_real_abort_write_is_admitted_by_its_actual_size_on_the_v2_grid() {
     // 139 ms into the turn: its 183 B still end on air by 200 ms. (A retry
     // only when the wall clock crossed into 140 between lock and check.)
     let first = abort_of_counted_size(183, 1);
-    let mut result = send_at(139, &first);
+    let mut result = send_at(4, 139, &first);
     for _ in 0..20 {
         if !would_block(&result) {
             break;
         }
-        result = send_at(139, &first);
+        result = send_at(4, 139, &first);
     }
     assert!(result.is_ok(), "admitted at 139 ms: {result:?}");
     let wire = read_all();
@@ -316,17 +320,35 @@ fn a_real_abort_write_is_admitted_by_its_actual_size_on_the_v2_grid() {
     std::thread::sleep(Duration::from_millis(300));
     // 140 ms: it would end past 200 ms. It waits, never refused.
     let second = abort_of_counted_size(183, 2);
-    let result = send_at(140, &second);
+    let result = send_at(8, 140, &second);
     assert!(would_block(&result), "held at 140 ms: {result:?}");
     for phase in [160, 200, 249] {
-        assert!(would_block(&send_at(phase, &second)), "held at {phase} ms");
+        assert!(
+            would_block(&send_at(8, phase, &second)),
+            "held at {phase} ms"
+        );
     }
     assert!(read_all().is_empty(), "nothing written after 139 ms");
     // The next window's opening: it goes.
-    let result = send_at(slot_grid::PLAN_V2.plan.station_open_ms, &second);
+    let result = send_at(9, slot_grid::PLAN_V2.plan.station_open_ms, &second);
     assert!(result.is_ok(), "next window: {result:?}");
     let wire = read_all();
     assert_eq!(&wire[link_frame_v2::HEADER_BYTES..], &second[..]);
+    // An Abort-critical write larger than the window to the shared deadline
+    // (none ships; coordinator follow-up): never refused, never held for
+    // ever. It goes early in the next window, late, and is logged.
+    std::thread::sleep(Duration::from_millis(300));
+    let largest = slot_grid::PLAN_V2.largest_write(SlotOwner::Station, true, false) as usize;
+    let huge = abort_of_counted_size(largest + 23, 3);
+    let late_before = slot_grid::late_abort_writes_for_test();
+    let refusals_before = slot_grid::mesh_status().size_refusals;
+    assert!(would_block(&send_at(12, 140, &huge)), "held past 125 ms");
+    let result = send_at(13, slot_grid::PLAN_V2.plan.station_open_ms, &huge);
+    assert!(result.is_ok(), "goes late at the opening: {result:?}");
+    let wire = read_all();
+    assert_eq!(&wire[link_frame_v2::HEADER_BYTES..], &huge[..]);
+    assert_eq!(slot_grid::late_abort_writes_for_test(), late_before + 1);
+    assert_eq!(slot_grid::mesh_status().size_refusals, refusals_before);
 }
 
 /// Reviewer M2 / LOW (row A4): a mesh write no window of the link can carry

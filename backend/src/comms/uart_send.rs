@@ -388,15 +388,14 @@ impl UartComms {
         // Link version 2: a write no window of this link can ever carry is
         // refused and logged once, never written past its deadline (row A4);
         // the radio worker drops it (SizeRefused) and moves on. An
-        // Abort-critical write is never refused: its size is bounded under
-        // both windows at compile time (slot_grid::V2_ABORT_WRITE_MAX_BYTES).
+        // Abort-critical write is never refused (a manual ABORT always goes
+        // through): one that cannot end by the shared deadline even from
+        // the window's opening is admitted by the budget instead and runs
+        // late, as on version 1, and logged when it is written.
         let impossible = write_state.radio_capacity.as_ref().and_then(|cap| {
             cap.slot_write_impossible(write_bytes, bypass, capacity_wall, capacity_clock)
         });
-        debug_assert!(
-            !(bypass && impossible.is_some()),
-            "an Abort-critical write of {write_bytes} B exceeds its window"
-        );
+        let abort_runs_late = impossible.filter(|_| bypass);
         if let Some((owner, largest)) = impossible.filter(|_| !bypass) {
             slot_grid::note_size_refusal(owner, write_bytes as u64, largest);
             return Err(Box::new(slot_grid::SizeRefused {
@@ -495,6 +494,9 @@ impl UartComms {
                 .into());
             }
             write_state.ordinary_waiting = None;
+        }
+        if let Some((owner, largest)) = abort_runs_late {
+            slot_grid::note_late_abort_write(owner, write_bytes as u64, largest);
         }
         // Packet FEC (radio_fec): an ordinary write on the locked grid is
         // protected once it is written; the repairs it completes wait for the

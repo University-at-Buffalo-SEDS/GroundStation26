@@ -163,15 +163,27 @@ budget (`slot_grid::PLAN_V2`; same radio timing and error budgets as above):
   dropped. Today's station writes are far smaller (compact bundles 160 B,
   command batches 192 B, radio frames 192 B), so the plan's budgets say
   this never happens.
-- **An Abort-critical write is never refused for size.** Its size is
-  bounded below both windows at compile time
-  (`slot_grid::V2_ABORT_WRITE_MAX_BYTES`, 198 B: the radio side's largest
-  192 B frame, the counted RR marker and the header, within the RRLS's
-  200 B; with the FLIGHT_STATE=15 frame, at most 64 B, within the station's
-  297 B up to the shared deadline), and the writer never applies the
-  refusal to it. An Abort pair larger than its 248 B budget but within the
-  window is still sent (a manual ABORT always goes through); it just loses
-  the reservation's guarantee and waits for a check at which it fits.
+- **An Abort-critical write is never refused for size, and never held for
+  ever.** Its size is bounded below both windows at compile time: the
+  largest one-frame ABORT (`slot_grid::V2_ABORT_WRITE_MAX_BYTES`, 198 B: the
+  radio side's largest 192 B frame, the counted RR marker and the header)
+  within the RRLS's 200 B, and the largest pair
+  (`V2_ABORT_PAIR_MAX_BYTES`, 284 B: that ABORT and a FLIGHT_STATE=15 of up
+  to 80 B, which covers the 69 B frame with 3 managed owners) within the
+  station's 297 B up to the shared deadline; that covers the real
+  topology's k = 4 pair with the umbilical up (274 B,
+  `V2_K4_ABORT_PAIR_BYTES`). Should one ever be larger than its window, it
+  is not refused: it is admitted by the 248 B budget early in the window
+  (up to 125 ms) and runs late, as on version 1, logged at error level when
+  it is written (`slot_grid::note_late_abort_write`). An Abort pair larger
+  than its budget but within the window is sent by its actual size (a
+  manual ABORT always goes through); it just loses the reservation's
+  guarantee and waits for a check at which it fits.
+- A chunked ABORT (one larger than the radio side's 192 B frame) is not
+  Abort-critical in admission: its chunks are not SEDSnet packets
+  (`air_turn::abort_critical_id` finds no packet id), so they go as
+  ordinary frames, as on version 1. The station caps the ABORT reason
+  (`MAX_ABORT_PAYLOAD_BYTES`) so that no ABORT is chunked.
 - The ABORT gap copies the writer sends unasked are still checked against
   the 248 B budget rather than their actual size: conservative (they start
   no later than an actual-size check would let them), so left as is.

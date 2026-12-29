@@ -183,18 +183,28 @@ pub(crate) const V2_ABORT_WRITE_MAX_BYTES: u64 = crate::RADIO_SIDE_MAX_FRAME_BYT
     + crate::rrls::RR_SELF_CHECKED_OVERHEAD as u64
     + super::link_frame_v2::HEADER_BYTES as u64;
 /// Bound of the station's FLIGHT_STATE=15 SEDSnet frame that rides behind
-/// the ABORT (checked against the real frame in the v2 tests).
-pub(crate) const ABORT_STATE_FRAME_MAX_BYTES: u64 = 64;
+/// the ABORT: with its e2e contract carrying 3 managed owners it is 69 B
+/// (59 B with 2; gs-abort-size), plus margin.
+pub(crate) const ABORT_STATE_FRAME_MAX_BYTES: u64 = 80;
+/// The largest Abort pair as the writer counts it on link version 2: the
+/// largest one-frame ABORT and the FLIGHT_STATE=15 bound, each with its
+/// counted RR marker and 5 B header (284 B).
+pub(crate) const V2_ABORT_PAIR_MAX_BYTES: u64 = V2_ABORT_WRITE_MAX_BYTES
+    + ABORT_STATE_FRAME_MAX_BYTES
+    + crate::rrls::RR_SELF_CHECKED_OVERHEAD as u64
+    + super::link_frame_v2::HEADER_BYTES as u64;
+/// The pair on the real topology with the umbilical up (gs-abort-size): the
+/// ABORT's e2e contract freezes FC, VB, AB and DAQ (k = 4), 185-193 B, and
+/// FLIGHT_STATE=15 carries 3 managed owners, 69 B: at most 274 B counted.
+pub(crate) const V2_K4_ABORT_PAIR_BYTES: u64 = 274;
 // An Abort-critical write is never refused for size (row A4; a manual ABORT
-// always goes through): the largest ABORT fits the RRLS's slot, and with its
-// FLIGHT_STATE=15 the station's window up to the shared deadline.
+// always goes through): the largest ABORT fits the RRLS's slot, and the
+// largest pair (the k = 4 pair too) the station's window up to the shared
+// deadline. Anything larger is still sent, late (`safety_slot_open_for`).
 const _: () = assert!(
     V2_ABORT_WRITE_MAX_BYTES <= PLAN_V2.largest_write(SlotOwner::Rrls, true, false)
-        && V2_ABORT_WRITE_MAX_BYTES
-            + ABORT_STATE_FRAME_MAX_BYTES
-            + crate::rrls::RR_SELF_CHECKED_OVERHEAD as u64
-            + super::link_frame_v2::HEADER_BYTES as u64
-            <= PLAN_V2.largest_write(SlotOwner::Station, true, false)
+        && V2_K4_ABORT_PAIR_BYTES <= V2_ABORT_PAIR_MAX_BYTES
+        && V2_ABORT_PAIR_MAX_BYTES <= PLAN_V2.largest_write(SlotOwner::Station, true, false)
 );
 /// The link version in use: the active RFD profile's (version 1 without
 /// one, `link_version_of`). A unit test may select another for its own
@@ -828,6 +838,22 @@ static SIZE_REFUSALS: AtomicU64 = AtomicU64::new(0);
 /// (row A4). Called once per write: the write is not retried. Logged
 /// loudly: the plan's budgets say this never happens. Never an
 /// Abort-critical write.
+/// An Abort-critical write too large to end by the shared deadline even
+/// from its window's opening is being written anyway, late (a manual ABORT
+/// always goes through; no shipped ABORT is this large, see
+/// `V2_ABORT_PAIR_MAX_BYTES`).
+pub(crate) fn note_late_abort_write(owner: SlotOwner, bytes: u64, largest: u64) {
+    LATE_ABORT_WRITES.fetch_add(1, Ordering::AcqRel);
+    log::error!(
+        "radio slot grid: an Abort-critical write of {bytes} B of the {owner:?} is larger than its safety window ({largest} B) and is sent late"
+    );
+}
+static LATE_ABORT_WRITES: AtomicU64 = AtomicU64::new(0);
+/// Abort-critical writes sent late (`note_late_abort_write`).
+#[cfg(test)]
+pub(crate) fn late_abort_writes_for_test() -> u64 {
+    LATE_ABORT_WRITES.load(Ordering::Acquire)
+}
 pub(crate) fn note_size_refusal(owner: SlotOwner, bytes: u64, largest: u64) {
     SIZE_REFUSALS.fetch_add(1, Ordering::AcqRel);
     log::error!(

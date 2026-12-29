@@ -260,7 +260,11 @@ impl TurnGate {
     /// framed). Link version 2 admits it by its actual size: it may go while
     /// its own bytes still end by the shared deadline (for a real 183 B pair
     /// until 139 ms, not only until the 248 B budget's 125 ms). Version 1,
-    /// and a write whose size is not known (None), use the budget.
+    /// and a write whose size is not known (None), use the budget. A write
+    /// too large to end by the shared deadline even from the window's
+    /// opening is never held for ever (a manual ABORT always goes through):
+    /// it is admitted by the budget, early in the window, and runs late as
+    /// on version 1 (the writer logs it, `slot_write_impossible`).
     pub(crate) fn safety_slot_open_for(
         &self,
         bytes: Option<u64>,
@@ -277,8 +281,14 @@ impl TurnGate {
                     deadline_ms: shared_deadline_ms(window.owner),
                     ..window
                 };
+                let plan = turn_plan();
                 let size = match bytes {
-                    Some(bytes) if turn_plan().actual_size_admission => bytes,
+                    Some(bytes)
+                        if plan.actual_size_admission
+                            && bytes <= plan.largest_write(window.owner, true, false) =>
+                    {
+                        bytes
+                    }
                     _ => abort_bytes(window.owner),
                 };
                 self.slot_cursor.fits(turn, phase, size, safety)
@@ -288,7 +298,8 @@ impl TurnGate {
     /// this link can ever carry, even started at its opening into an idle
     /// modem: Some((owner, the most it can carry)). Such a write is refused
     /// and logged instead of running past its deadline (row A4). An
-    /// Abort-critical write (`safety`) must end by the shared deadline.
+    /// Abort-critical write (`safety`) must end by the shared deadline; one
+    /// that cannot is never refused but sent late (`safety_slot_open_for`).
     /// None under version 1 (its oversize exception) or outside the slot
     /// rules or off the locked grid.
     pub(crate) fn slot_write_impossible(
