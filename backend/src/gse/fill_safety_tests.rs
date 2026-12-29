@@ -759,24 +759,55 @@ fn tick_lock(state: &Arc<AppState>) {
 fn filled(state: &Arc<AppState>) -> bool {
     state.gse.lock().unwrap().mass_lock.filled()
 }
-/// The tank PT reads `psi` every `step` ms on the test clock from `from` to
-/// `to`, Vent reported open or closed, the limit ticking at each sample.
-fn feed_tank(state: &Arc<AppState>, from: u64, to: u64, step: u64, psi: f32, vent: bool) {
+/// The tank PT reads `psi(t)` every `step` ms on the test clock from `from`
+/// to `to`, Vent reported open or closed, the 50 kg cell reading `cell` (a
+/// live, moving reading; None: no reading), the limit ticking at each sample.
+fn feed(
+    state: &Arc<AppState>,
+    from: u64,
+    to: u64,
+    step: u64,
+    psi: impl Fn(u64) -> f32,
+    vent: bool,
+    cell: Option<f32>,
+) {
     let mut t = from;
     while t <= to {
         {
             let mut rt = state.gse.lock().unwrap();
             rt.test_now_ms = Some(t);
-            rt.observe_pressure(Some(psi));
+            rt.observe_pressure(Some(psi(t)));
             rt.observe_valve(
                 crate::rocket_commands::ValveBoardCommands::NormallyOpenOpen as u8,
                 vent,
             );
             rt.observe_valve(A::NitrousOpen as u8, false);
+            if let Some(kg) = cell {
+                rt.mass_lock
+                    .observe(t, Some(kg + (t / 100 % 7) as f32 * 0.001));
+            }
         }
         tick_lock(state);
         t += step;
     }
+}
+/// As [`feed`] at a fixed pressure, the cell near empty.
+fn feed_tank(state: &Arc<AppState>, from: u64, to: u64, step: u64, psi: f32, vent: bool) {
+    feed(state, from, to, step, |_| psi, vent, Some(0.1));
+}
+/// A real vent from 650 psi: 650 until 12 s, then down to 31 psi by 72 s
+/// (Vent open, the cell reading `cell`).
+fn decay(state: &Arc<AppState>, cell: Option<f32>) {
+    feed(state, 10_100, 12_000, 100, |_| 650.0, false, cell);
+    feed(
+        state,
+        12_100,
+        72_000,
+        100,
+        |t| 650.0 - (t - 12_000) as f32 * (619.0 / 60_000.0),
+        true,
+        cell,
+    );
 }
 /// `filled` set by a Nitrous open on the test clock at 10 s, the tank PT
 /// reading `psi`.
@@ -794,19 +825,63 @@ async fn filled_station(psi: f32) -> Arc<AppState> {
 }
 
 /// Coordinator review: a vent shows the tank empty only after the tank PT
-/// read high, then stayed low for 60 s with Vent open and no sample gap.
+/// read high and decayed, then stayed low for 60 s with Vent open and no
+/// sample gap, the 50 kg cell watched and near empty the same minute.
 #[tokio::test]
-async fn a_vent_clears_filled_only_after_a_real_decay_and_a_minute_low_with_vent_open() {
+async fn a_vent_clears_filled_after_a_real_decay_and_a_minute_low_with_the_cell_empty() {
     crate::mode_suite!(Normal, TestFire, Testing);
     let state = filled_station(650.0).await;
-    // The tank decays through Vent.
-    feed_tank(&state, 10_100, 40_000, 100, 400.0, true);
+    decay(&state, Some(0.1));
     // Low for 59 s with Vent open: not yet.
-    feed_tank(&state, 40_100, 99_100, 100, 5.0, true);
+    feed_tank(&state, 72_100, 131_100, 100, 5.0, true);
     assert!(filled(&state), "59 s low");
     // 60 s: the tank is shown empty.
-    feed_tank(&state, 99_200, 100_200, 100, 5.0, true);
+    feed_tank(&state, 131_200, 132_200, 100, 5.0, true);
     assert!(!filled(&state), "a completed vent clears it");
+}
+
+#[tokio::test]
+async fn a_real_decay_with_the_cell_loaded_or_unwatched_never_clears_filled() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    for cell in [Some(5.0), Some(0.6), None] {
+        let state = filled_station(650.0).await;
+        decay(&state, cell);
+        feed(&state, 72_100, 250_000, 100, |_| 5.0, true, cell);
+        assert!(filled(&state), "cell {cell:?}");
+    }
+    // The cell goes silent for a while in the minute: it starts again.
+    let state = filled_station(650.0).await;
+    decay(&state, Some(0.1));
+    feed(&state, 72_100, 110_000, 100, |_| 5.0, true, Some(0.1));
+    feed(&state, 110_100, 113_000, 100, |_| 5.0, true, None);
+    feed(&state, 113_100, 172_000, 100, |_| 5.0, true, Some(0.1));
+    assert!(filled(&state), "59 s since the cell came back");
+    feed(&state, 172_100, 173_200, 100, |_| 5.0, true, Some(0.1));
+    assert!(!filled(&state));
+}
+
+#[tokio::test]
+async fn a_pt_dropping_from_high_to_zero_at_once_never_clears_filled() {
+    crate::mode_suite!(Normal, TestFire, Testing);
+    // 750 psi, then the connector drops: about 0 at once, Vent open, the
+    // cell near empty (a cell that reads wrong): never a vent.
+    let state = filled_station(750.0).await;
+    feed_tank(&state, 10_100, 20_000, 100, 750.0, true);
+    feed_tank(&state, 20_100, 300_000, 100, 0.3, true);
+    assert!(filled(&state));
+    // Within 5 s of a high reading is too fast as well.
+    let state = filled_station(750.0).await;
+    feed(
+        &state,
+        10_100,
+        14_000,
+        100,
+        |t| 750.0 - (t - 10_100) as f32 * 0.2,
+        true,
+        Some(0.1),
+    );
+    feed_tank(&state, 14_100, 300_000, 100, 0.3, true);
+    assert!(filled(&state), "high to low within 5 s");
 }
 
 #[tokio::test]
@@ -822,10 +897,9 @@ async fn a_pt_floating_at_zero_never_clears_filled_through_a_vent() {
 async fn a_brief_vent_or_a_gap_does_not_clear_filled() {
     crate::mode_suite!(Normal, TestFire, Testing);
     let state = filled_station(650.0).await;
-    feed_tank(&state, 10_100, 12_000, 100, 650.0, false);
-    // A brief vent, then Vent closed while the tank reads low for minutes.
-    feed_tank(&state, 10_100, 20_000, 100, 5.0, true);
-    feed_tank(&state, 20_100, 150_000, 100, 5.0, false);
+    decay(&state, Some(0.1));
+    // Vent closed while the tank reads low for minutes.
+    feed_tank(&state, 72_100, 150_000, 100, 5.0, false);
     assert!(filled(&state), "Vent closed");
     // Vent open again: the minute starts again from here.
     feed_tank(&state, 150_100, 200_000, 100, 5.0, true);
@@ -1007,4 +1081,48 @@ async fn an_ignore_for_an_unwatched_cell_becomes_the_fills_once_a_fill_starts() 
     let served = mass_lock::status(&state.gse.lock().unwrap());
     let message = served["switch"]["confirm"]["message"].as_str().unwrap();
     assert!(message.contains("for this fill"), "{message}");
+}
+
+/// Coordinator review: a cell that comes back with a reading at the limit is
+/// watched and locks at once; the switch that was on only because the cell
+/// could not be watched ends (a lock does not make it a fill's).
+#[tokio::test]
+async fn an_ignore_for_an_unwatched_cell_ends_when_the_cell_returns_at_the_limit() {
+    let (_dir, state, _commands, headers) =
+        crate::web::command_dispatch_tests::preauth_fixture().await;
+    *state.state.lock().unwrap() = crate::types::FlightState::Idle;
+    switch_on(&state, &headers).await;
+    mass_lock::trip_for_test(&state, 9.0);
+    mass_lock::watch_for_test(&state, 9.0);
+    assert!(state.gse.lock().unwrap().mass_lock.locked());
+    tick_lock(&state);
+    assert!(state.gse.lock().unwrap().mass_lock.ignored().is_none());
+}
+
+/// Coordinator review (minor): on an RRLS the fill-start refusal does not
+/// point at the ignore switch (it is the main station's).
+#[tokio::test]
+async fn the_unwatched_start_refusal_has_no_switch_hint_on_an_rrls() {
+    const MARKER: &str = "GS_FILL_LIMIT_HINT_RRLS_CHILD";
+    if std::env::var_os(MARKER).is_none() {
+        let case =
+            "gse::fill_safety_tests::the_unwatched_start_refusal_has_no_switch_hint_on_an_rrls";
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--nocapture", "--test-threads=1"])
+            .env(MARKER, "1")
+            .env("GS_RRLS_ROLE", "rrls")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored"),
+            "RRLS subprocess failed: {stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let (state, _rx) = station().await;
+    let reason = mass_lock::refusal_now(&state, &TelemetryCommand::StartFill);
+    assert_eq!(reason, Some(mass_lock::START_NOT_WATCHED_RRLS));
+    assert!(!reason.unwrap().contains("Ignore"));
 }

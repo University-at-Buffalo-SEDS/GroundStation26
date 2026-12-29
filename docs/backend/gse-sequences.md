@@ -222,9 +222,11 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
   to anything else: a pause, a fault), a change of the fill source, a station restart
   (never saved), or when switched off. Switched on only because the cell could not be
   watched (no lock, no fill session), it ends by itself once the cell is watched
-  again ("Fill mass limit in force again (the 50 kg cell is watched again) ..."), and
-  its confirmation says so instead of "for this fill"; if a fill starts first, it is
-  that fill's switch from then on.
+  again ("Fill mass limit in force again (the 50 kg cell is watched again) ..."), also
+  when the cell comes back at the limit and locks, and its confirmation says so
+  instead of "for this fill"; if a fill starts first (a fill session, not a lock),
+  it is that fill's switch from then on. On an RRLS the fill-start refusal while the
+  limit cannot be watched leaves out the hint to switch on Ignore fill mass limit.
 - **The automatic zero before a fill** stays on by default but is not taken while the
   tank may hold nitrous (Rylan, msg559): the tank PT above 30 psi
   (`overpressure::TRUST_ZERO_PSI`: the PT reads an empty tank with up to 20 psi of
@@ -236,10 +238,16 @@ Rylan, msg182 (fixed stop 8.9 kg), msg217 (lock and ignore switch) and msg439
     Valve Board side reading) read at least 100 psi at some point after `filled` was
     set (so it is plugged in and saw the tank under pressure), then every fresh tank
     PT sample stayed at or below 30 psi for 60 s without a gap over 1 s, while Vent
-    stayed reported open the whole time (Vent closing, a sample above 30 psi, a
-    missing or invalid sample, or a gap starts the minute again). A PT that never
-    read high never clears it through a vent; that high reading is not kept through
-    a restart;
+    stayed reported open the whole time **and the 50 kg cell was watched and read at
+    most 0.5 kg** (on its kept pre-fill zero) for that same minute (Vent closing, a
+    sample above 30 psi, a missing or invalid sample, a gap, or the cell unwatched,
+    silent over 1 s or above 0.5 kg starts the minute again). An unplugged PT fades
+    to about 0 and is not told from an empty tank by the PT alone, hence the cell.
+    A low sample within 5 s of one at or above 100 psi is not a vent (no vent
+    empties the tank that fast; a PT that drops out does): the minute starts again
+    and a fresh high reading is needed. 5 s is a conservative choice without real
+    vent data; a slower fade is caught by the cell. A PT that never read high never
+    clears it through a vent; that high reading is not kept through a restart;
   - **a nitrogen test the engine itself passed** in this process after `filled` was
     set (its verdict at pressure, or its dump to zero), on an empty-tank baseline at
     or below 30 psi. A pass that is only restored (Cancel fill, a mode switch, Cold
