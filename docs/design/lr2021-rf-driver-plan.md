@@ -3,6 +3,13 @@
 Status: **for discussion, not a design decision.** There is no code and no
 schematic change here. Every number marked *(est.)* is an estimate.
 
+**Band (Rylan, 12-29):** the new RF board's link runs on the LR2021's
+**high-frequency (HF) path in the 2.3 GHz range**. The sub-GHz path is not
+used. Today's RFD900x radios stay on 900 MHz, unchanged. Every radio number
+below is for the HF path, from the LR20xx datasheet Rev 2.2 (July 2026,
+"DS" below). Numbers the datasheet does not give are marked
+**PLACEHOLDER**.
+
 The earlier detailed revision of this plan (commit 10ce6aeb) keeps the full
 timing proofs, refusal tables and battery arithmetic. This page keeps what
 the meeting needs.
@@ -33,7 +40,14 @@ fitted:
 **Main parts:**
 
 - STM32H735 (550 MHz), HyperFlash plus **8 MB** HyperRAM, as on H7-Prototype;
-- Semtech **LR2021** radio, with a sub-GHz path and a 2.4 GHz path;
+- Semtech **LR2021** radio. The link uses its **HF path (2.3 GHz range)**;
+  the sub-GHz path is unused. The HF path tunes **1500–2500 MHz** (DS
+  Table 3-8: FRRF2 RFI_HF and FRRF4 RFO_HF 1500–2500 MHz; the synthesizer,
+  FRANGE, covers 150–2500 MHz). So 2300–2310, 2390–2450 and 2400–2483.5 MHz
+  are all in range. The datasheet characterises the HF path only at
+  FRF = 2.45 GHz (DS §3.4 conditions), with a 2.4 GHz reference match (DS
+  Table 7-6). Performance at 2.3 GHz, and the matching network for it, are
+  open (to measure);
 - RF switches, an external PA and LNA, and forward/reflected power detectors;
 - a separate beacon transmit chain (DAC IF → PLL/mixer → PA) on the
   flight unit: **TX-only**, a last-resort locator that the team picks up by
@@ -52,10 +66,11 @@ fitted:
 - The driver never reads SEDSnet message types. This is the same rule as
   `radio-link-classes.md`.
 
-**Today's RFD900x radios stay in use until this design is done.** An LR2021
-cannot talk to an RFD900x over the air, because the RFD's hopping firmware
-is closed. A mixed fleet would need two networks bridged by SEDSnet (a node
-with both radios). That is documented only; there is no bridge work.
+**Today's RFD900x radios (900 MHz) stay in use until this design is done.**
+An LR2021 cannot talk to an RFD900x over the air: the LR2021 link is on
+2.3 GHz, and the RFD's hopping firmware is closed anyway. A mixed fleet
+would need two networks bridged by SEDSnet (a node with both radios). That
+is documented only; there is no bridge work.
 
 ---
 
@@ -106,18 +121,59 @@ self-protection back-off, is a question for the meeting.
 ## 4. Profile selection (the ladder)
 
 **Modems.** FLRC, (G)FSK and LoRa are usable as links. **BPSK is TX-only on
-the LR2021**, so it cannot carry a link between two LR2021s.
+the LR2021**, so it cannot carry a link between two LR2021s. On the HF path
+(DS Rev 2.2):
 
-**The ladder on 915 MHz**, from fast to robust *(airtimes by hand)*:
+- **LoRa:** SF5–SF12, BW up to 1000 kHz from 434 MHz to 2500 MHz (DS
+  Table 3-8, BWLORA1). The settings include 125/250/500/1000 kHz and the
+  SX1280-compatible 203.125/406.25/812.5 kHz (DS Table 9-3). Sensitivities
+  at 2.4 GHz: DS Table 3-18.
+- **FLRC:** 260–2600 kb/s raw, CR 3/4 (DS Table 18-1; 2.4 GHz
+  sensitivities in DS Table 3-13).
+- **(G)FSK:** 0.5–2000 kb/s from 433 MHz to 2.5 GHz (DS Table 3-8, BRFSK1).
+  DS Table 3-14 gives FSK sensitivity only at 4.8 kb/s, so a GFSK ladder
+  step has **no HF sensitivity figure** (PLACEHOLDER, to measure).
+- BLE and O-QPSK PHYs exist on the HF path; not used.
 
-| Step | Profile | Sensitivity | 64 B air | Use |
-|---|---|---|---|---|
-| S0 | FLRC 1300 kb/s | −104.5 dBm | 0.6 ms | close range, high rate |
-| S1 | FLRC 650 kb/s | −107 dBm | 1.2 ms | |
-| S2 | FLRC 260 kb/s | −111 dBm | 3.0 ms | |
-| S3 | LoRa SF7/500 kHz | −122 dBm | 29.5 ms | **home profile** (fallback) |
-| S4 | LoRa SF9/500 kHz | −127.5 dBm | 97.5 ms | failing link only |
-| S5–S6 | LoRa SF11–12/500 kHz | −133 to −135.5 dBm | 0.33–0.62 s | recovery only |
+**The ladder on the HF path (2.4 GHz datasheet figures)**, from fast to
+robust:
+
+| Step | Profile | Sensitivity, HF (DS) | 64 B air | 248 B air | Use |
+|---|---|---|---|---|---|
+| S0 | FLRC 1300 kb/s CR 3/4 | −101.5 dBm (T3-13) | 0.63 ms | 2.14 ms | close range, high rate |
+| S1 | FLRC 650 kb/s CR 3/4 | −104 dBm (T3-13) | 1.26 ms | 4.28 ms | |
+| S2 | FLRC 260 kb/s CR 3/4 | −108.5 dBm (T3-13) | 3.15 ms | 10.7 ms | |
+| S3 | LoRa SF7/500 kHz | −118.5 dBm (T3-18) | 29.5 ms | 97.3 ms | **home profile** (fallback) |
+| S4 | LoRa SF9/500 kHz | −124 dBm (T3-18) | 97.5 ms | 307.5 ms | failing link only |
+| S5–S6 | LoRa SF11–12/500 kHz | −129.5 to −132.5 dBm (T3-18) | 0.33–0.62 s | 1.03–1.89 s | recovery only |
+
+If LoRa at 500 kHz does not meet a band's minimum-bandwidth rule (see
+Regulatory), the 812.5 kHz setting is the wider option:
+
+| Profile | Sensitivity, HF (DS) | 64 B air | 248 B air |
+|---|---|---|---|
+| LoRa SF7/812.5 kHz | −116.5 dBm (T3-18 row "800 kHz") | 18.2 ms | 59.9 ms |
+| LoRa SF9/812.5 kHz | −122.5 dBm (T3-18 row "800 kHz") | 60.0 ms | 189.2 ms |
+
+How these numbers were obtained:
+
+- **Sensitivities.** FLRC: DS Table 3-13, 1 % PER, 31 B packets, boosted RX
+  gain (rx_boost = 7, +0.4 mA in HF, DS Table 3-7). LoRa: DS Table 3-18,
+  1 % PER, 64 B payload, CR 4/5, default HF gain. Table 3-18 labels its rows
+  1000/800/500/400/200 kHz. The "800 kHz" row is taken to be the 812.5 kHz
+  setting (to confirm with Semtech). Against the old 915 MHz figures, the HF
+  sensitivities are 2.5–3 dB worse for FLRC and 3–3.5 dB worse for LoRa.
+- **Airtimes do not depend on the carrier**, so the profiles kept here have
+  the same airtimes as on 915 MHz. They were recomputed for this revision:
+  - LoRa: Semtech's standard time-on-air formula (the one in the SX126x
+    datasheet; the LR20xx DS has none for LoRa). T_sym = 2^SF/BW (DS §9.1.5),
+    preamble 8 + 4.25 symbols, payload symbols = 8 + max(⌈(8·PL − 4·SF +
+    28 + 16·CRC − 20·IH)/(4·(SF − 2·DE))⌉·(CR + 4), 0), explicit header,
+    CRC on, CR 4/5. Low-data-rate optimisation is off, since T_sym < 16 ms
+    for every row.
+  - FLRC: DS §18.3: (uncoded + ⌈(payload + CRC + 6 b tail)/CR⌉ bits) / raw
+    rate, with 16 b AGC preamble (the minimum in DS Table 3-13), 21 b
+    timing preamble, 32 b sync word, 16 b header and 32 b CRC.
 
 **Key rules** (to confirm):
 
@@ -132,11 +188,68 @@ the LR2021**, so it cannot carry a link between two LR2021s.
   application declares the phases.
 - **Only profiles that meet the safety bounds** are used in critical phases:
   ABORT latency, and the FC's 3 s ground timeout, which requires a cycle
-  ≤ 500 ms. In practice that means S0–S3.
-- **Regulatory.** US 902–928 MHz under §15.247. Wideband (≥ 500 kHz) modes
-  need no hopping, but whether LoRa at 500 kHz qualifies **must be
-  measured**. Narrow modes must hop. 2.4 GHz is +12 dBm, so ground backhaul
-  only.
+  ≤ 500 ms. In practice that means S0–S3 (see the appendix; the bounds are
+  unchanged on the HF path because the airtimes are).
+
+**Regulatory: OPEN QUESTION (which band).** The earlier 902–928 MHz
+§15.247 text no longer applies. Two candidates:
+
+- **2.4 GHz ISM, 2400–2483.5 MHz, 47 CFR §15.247.** Digital modulation needs
+  a 6 dB bandwidth ≥ 500 kHz (§15.247(a)(2)), with 1 W conducted
+  (§15.247(b)(3)) and a PSD ≤ 8 dBm in any 3 kHz (§15.247(e)). Otherwise
+  hopping: ≥ 15 channels, 0.4 s occupancy per 0.4 s × channel count
+  (§15.247(a)(1)(iii)), 1 W with ≥ 75 non-overlapping channels, else
+  0.125 W (§15.247(b)(1)). Antenna gain over 6 dBi cuts conducted power dB
+  for dB (§15.247(b)(4)); fixed point-to-point links only 1 dB per 3 dB
+  (§15.247(c)(1)(i)), which a moving rocket is not.
+  - Which profiles qualify as digital modulation **must be measured**: FLRC
+    260 kb/s has a 307 kHz modulation bandwidth (DS Table 18-1), so it would
+    hop. FLRC 650 (740 kHz) and LoRa 500 kHz sit near the limit; LoRa
+    812.5 kHz has more room.
+  - Encryption is allowed, so the PQ plan's sealed traffic works as
+    planned.
+- **Amateur 13 cm, 2300–2310 and 2390–2450 MHz, Part 97** (§97.301; the
+  segments still need checking against the current rule).
+  - It needs a **licensed control operator** for every transmitting station
+    and station identification.
+  - **No encryption on air:** §97.113(a)(4) forbids "messages encoded for
+    the purpose of obscuring their meaning". Authentication (MACs,
+    signatures) does not obscure meaning and is generally taken as allowed.
+  - **Impact on the PQ encryption plan:** that plan assumes sealed traffic.
+    On Part 97 the link would carry **authenticated plaintext**. Sealing
+    would need an auth-only mode, or it would be limited to a band where it
+    is allowed. The link-control MAC (switching) is authentication only and
+    is not affected.
+  - 2.3 GHz is below the datasheet's 2.45 GHz characterisation point
+    (above).
+
+**Link power.** "2.4 GHz is +12 dBm, ground backhaul only" no longer holds:
+the external PA sets the link power.
+
+- The LR2021's HF PA gives at most **+12 dBm** (DS Table 3-22, TXOPHF;
+  23 mA, DS Table 3-5). It programs in 0.5 dB steps over 63 steps (DS
+  Table 3-22, TXPRNGHF), and it is the **drive level into the external PA**.
+- The PA output, **P_PA, is a parameter**. It is a PLACEHOLDER until the
+  part and its gain are known (hardware question 3). The band rules above
+  cap it.
+- Link budget = P_PA + antenna gains − path loss − cable losses against the
+  HF sensitivities above. The margin examples in the detailed revision
+  (10ce6aeb §4.2: 30 km, 0 dBi rocket, 10 dBi ground Yagi, 16–36.5 dB) are
+  **PLACEHOLDERS (915 MHz values, to redo)** with P_PA and the 2.3 GHz
+  antenna gains.
+
+**2.4 GHz open items** (no numbers yet):
+
+- **Path loss.** Free-space loss grows as 20·log₁₀(f), so about 8–8.6 dB more
+  at 2.3–2.45 GHz than at 915 MHz for the same antenna gains. Antenna size
+  and gain also change with the band. Redo the budget.
+- **Antennas and ground plane.** The rocket antenna, its ground plane and
+  the ground antenna have to be chosen for 2.3 GHz.
+- **Wi-Fi coexistence** (ISM option). 2400–2483.5 MHz is shared with Wi-Fi
+  and Bluetooth at the field. DS Table 3-18 gives LoRa blocking immunity
+  (SF7, 812 kHz: 54 dB at ±2 MHz, 67 dB at ±10 MHz) and co-channel
+  rejection, but the real interference has to be surveyed at the site.
+  The 2300–2310 MHz amateur segment avoids Wi-Fi.
 
 **Driver code.** Use Semtech's official LR20xx driver (Lora-net/usp). Its
 licence is **Clear BSD**: permissive and GPL-compatible, but it **grants no
@@ -266,7 +379,8 @@ The VREFBUF ban does not apply to this board (Rylan, msg551).
 13. Should a battery-low rule be allowed to lengthen the sleep period?
 14. The profile rules (no switch in critical phases unless failing; only
     profiles that meet the safety bounds) and the sleep rules?
-15. Home profile LoRa SF7/500?
+15. Home profile LoRa SF7/500, or SF7/812.5 if 500 kHz fails the band's
+    bandwidth rule?
 16. Recovery-secret storage: the persistent store or HyperFlash parameter
     sectors?
 17. One profile for the whole mesh first, per-neighbour profiles later?
@@ -276,27 +390,51 @@ The VREFBUF ban does not apply to this board (Rylan, msg551).
     pre-launch only.)
 20. Step-down details in critical phases: a shorter commit lead, and GFSK
     left out?
+21. **Band:** 2.4 GHz ISM (§15.247, encryption allowed) or amateur 13 cm
+    (Part 97: licensed control operator, authentication only, no encryption
+    on air, so the PQ sealing plan changes)?
+22. The external PA's output P_PA, the antennas and ground plane for
+    2.3 GHz, and a Wi-Fi survey at the site if ISM is chosen?
 
 ---
 
 ## Appendix: key numbers
 
-- **LR2021** (datasheet Rev 2.2):
-  - sub-GHz TX up to +22 dBm (105 mA); 2.4 GHz +12 dBm;
-  - RX about 5.5–10 mA; sleep 0.5–1.4 µA;
+- **LR2021, HF path** (DS = LR20xx datasheet Rev 2.2, July 2026):
+  - tunes 1500–2500 MHz (DS Table 3-8, FRRF2/FRRF4); characterised at
+    2.45 GHz (DS §3.4);
+  - HF PA up to +12 dBm, 23 mA (DS Tables 3-22 and 3-5): the external PA's
+    drive level;
+  - RX on the HF path 6.4–10.9 mA (DS Table 3-7: LoRa SF7 125–1000 kHz
+    6.4–7.5 mA, FLRC 260 kb/s 7.3 mA, 2600 kb/s 10.9 mA); sleep 0.5–1.4 µA;
   - RX↔TX turnaround about 0.1 ms.
-- **ABORT wait bound per cycle S:** S + air(248 B). FLRC 650: about 54 ms;
-  LoRa SF7/500: about 0.5 s.
+- **ABORT wait bound per cycle S:** S + air(248 B), with the example cycles
+  S of the detailed revision (10ce6aeb §3.3: N = 3, a root downlink phase,
+  a GS phase holding 248 B, an RRLS phase holding 200 B, guards). The
+  airtimes are the same on the HF path, so the bounds are too:
+  - FLRC 650: 50 ms + 4.3 ms ≈ **54 ms** (50 ms still holds 4.3 + 3.5 ms of
+    safety phases + the 28 ms example downlink + guards);
+  - LoRa SF7/500: 400 ms + 97.3 ms ≈ **0.5 s** (400 ms holds 97.3 + 79.4 ms
+    + the 200 ms example downlink + guards);
+  - LoRa SF7/812.5 with the same 400 ms cycle: 400 + 59.9 ≈ 0.46 s; a
+    shorter cycle is possible once its downlink allowance is chosen.
 - **FC 3 s ground timeout:** a profile needs a cycle ≤ 500 ms so that 5
-  consecutive losses are needed. SF9/500 (1 s cycle) times out after 2.
+  consecutive losses are needed. SF7/500: 2500 + 400 + air(40 B) 20.5 ms =
+  2920.5 ms < 3000 ms, so 5 losses. SF9/500 (1 s cycle) times out after 2.
 - **Post-landing energy per cycle** *(est.)*:
-  - location report on the main radio (SF11/500, 40 B, +14 dBm): about
-    7 mA·s;
+  - location report on the main radio, SF11/500, 40 B (246.8 ms of air):
+    bare LR2021 HF PA at +12 dBm, about 5.7 mA·s (23 mA, DS Table 3-5).
+    With the external PA, add its current: **PLACEHOLDER** (part not
+    chosen). The earlier 7 mA·s was the 915 MHz LF PA at +14 dBm;
   - plus MCU about 26 mA·s, plus GNSS hot fix about 60 mA·s;
   - option C adds about 46 mA·s for the boot and the SD write;
   - a GNSS cold fix (about 900 mA·s) wipes out option C's gain, so C needs a
     GNSS backup supply.
 - **Sources:**
-  - LR20xx datasheet: <https://lv.mouser.com/pdfDocs/63293790LR20xxDatasheet_V2_2.pdf>;
+  - LR20xx datasheet Rev 2.2: <https://lv.mouser.com/pdfDocs/63293790LR20xxDatasheet_V2_2.pdf>
+    (Tables 3-5, 3-7, 3-8, 3-13, 3-18, 3-22, 7-6, 9-3, 18-1; §3.4, §9.1.5,
+    §18.3);
   - Semtech USP and its licence: <https://github.com/Lora-net/usp>;
-  - 47 CFR 15.247: <https://www.law.cornell.edu/cfr/text/47/15.247>.
+  - 47 CFR 15.247: <https://www.law.cornell.edu/cfr/text/47/15.247>;
+  - 47 CFR 97.113: <https://www.law.cornell.edu/cfr/text/47/97.113>;
+    47 CFR 97.301 (amateur bands).
