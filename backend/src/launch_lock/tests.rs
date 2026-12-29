@@ -169,9 +169,10 @@ async fn a_later_refused_press_keeps_the_first_launchs_lock() {
     drop(held);
     locked(&state);
     // The first Launch's time goes on: not restarted, not ended.
-    age_for_test(&state, LONGEST_MS - 5_000 - 1);
+    // (A second of margin: the real clock runs on meanwhile.)
+    age_for_test(&state, LONGEST_MS - 5_000 - 1_000);
     locked(&state);
-    age_for_test(&state, 1);
+    age_for_test(&state, 1_000);
     released(&state);
     // And so does its board report: the end it reports still ends it.
     let state = crate::state::tests::test_app_state().await;
@@ -314,9 +315,10 @@ async fn a_launch_waiting_for_the_quick_disconnect_locks_until_cancelled_or_sent
     // Handed over, but the worker never took it: released at the longest.
     waits(&state);
     handed(&state);
-    age_for_test(&state, LONGEST_MS - 1);
+    // (A second of margin: the real clock runs on meanwhile.)
+    age_for_test(&state, LONGEST_MS - 1_000);
     locked(&state);
-    age_for_test(&state, 1);
+    age_for_test(&state, 1_000);
     released(&state);
     // An ABORT press ends a handed-over wait at once.
     waits(&state);
