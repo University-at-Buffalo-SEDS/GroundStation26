@@ -838,3 +838,40 @@ async fn the_operation_checks_reset_clears_the_fill_since_the_tank_was_empty() {
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     assert!(!state.gse.lock().unwrap().mass_lock.filled());
 }
+
+/// Review LOW: on an RRLS, Allow Nitrous again is served unavailable with its
+/// reason (the main station allows it), even with the release met.
+#[tokio::test]
+async fn allow_nitrous_again_is_unavailable_on_an_rrls() {
+    // The role is fixed per process: the RRLS case runs in a child.
+    const MARKER: &str = "GS_FILL_LIMIT_RRLS_CHILD";
+    if std::env::var_os(MARKER).is_none() {
+        let case = "gse::fill_safety_tests::allow_nitrous_again_is_unavailable_on_an_rrls";
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--nocapture", "--test-threads=1"])
+            .env(MARKER, "1")
+            .env("GS_RRLS_ROLE", "rrls")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed; 0 failed; 0 ignored"),
+            "RRLS subprocess failed: {stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    assert!(crate::rrls::is_rrls());
+    let (state, _rx) = station().await;
+    mass_lock::trip_for_test(&state, 9.0);
+    state.gse.lock().unwrap().test_now_ms = Some(10_000);
+    mass_lock::release_for_test(&state);
+    let served = mass_lock::status(&state.gse.lock().unwrap());
+    assert_eq!(served["release_ready"], true);
+    assert_eq!(served["reopen"]["shown"], true);
+    assert_eq!(served["reopen"]["available"], false);
+    assert_eq!(
+        served["reopen"]["unavailable_reason"],
+        mass_lock::REOPEN_RRLS
+    );
+}
