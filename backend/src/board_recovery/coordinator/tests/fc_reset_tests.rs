@@ -86,6 +86,9 @@ async fn fc_reset_from_descent_needs_no_abort_and_touches_only_the_fc() {
         row["reset_fc_startup_warning"],
         "FC in Descent: after reset the FC will NOT deploy automatically; only manual Deploy/Expand."
     );
+    // A Launch was sent: valves and igniter by hand are locked.
+    crate::launch_lock::sent(&state);
+    let recoveries = crate::launch_lock::valve_board_recoveries_for_test(&state);
     let ticket = f.prepare("reset_fc_startup", Some("FC")).await;
     assert_eq!(ticket["confirmation"], "RESET FC TO STARTUP");
     assert_eq!(ticket["targets"], json!(["FC"]));
@@ -113,6 +116,15 @@ async fn fc_reset_from_descent_needs_no_abort_and_touches_only_the_fc() {
     assert_eq!(f.confirm(&ticket).await.status(), StatusCode::OK);
     let op = f.terminal().await;
     assert_eq!(op["success"], true, "{op}");
+    // The FC-only reset leaves the Valve Board's launch lock in place.
+    assert_eq!(
+        crate::launch_lock::valve_board_recoveries_for_test(&state),
+        recoveries
+    );
+    assert!(
+        crate::launch_lock::active(&state),
+        "an FC-only reset does not end the launch lock"
+    );
     for (board, peer) in &f.models {
         let m = peer.lock().unwrap();
         let writes: Vec<_> = m.requests.iter().filter(|p| p.payload()[1] != 0).collect();

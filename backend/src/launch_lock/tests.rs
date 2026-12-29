@@ -123,14 +123,22 @@ async fn vent_and_dump_are_never_locked_for_good() {
 }
 
 #[tokio::test]
-async fn reset_all_boards_ends_the_lock() {
+async fn a_valve_board_recovery_ends_the_lock_and_other_resets_do_not() {
     let state = crate::state::tests::test_app_state().await;
     sent(&state);
     locked(&state);
+    // A recovery without the Valve Board (an FC reset) moves the reset
+    // generation on; the Valve Board's sequence may still run.
     state
         .automatic_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    locked(&state);
+    valve_board_recovered(&state);
     released(&state);
+    // A newer press begins it again.
+    let held = press(&state);
+    locked(&state);
+    drop(held);
 }
 
 #[tokio::test]

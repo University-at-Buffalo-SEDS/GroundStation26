@@ -23,8 +23,14 @@ async fn partial_reset_all_reports_each_board_and_a_retry_finishes_it() {
         .1
         .clone();
     late.lock().unwrap().epoch += 1; // the delayed ABORT copy lands at VB
+    let recoveries = crate::launch_lock::valve_board_recoveries_for_test(&fixture.http.state);
     assert_eq!(fixture.confirm(&ticket).await.status(), StatusCode::OK);
     let operation = fixture.terminal().await;
+    // Reset all boards resets the Valve Board: it ends the launch lock.
+    assert_eq!(
+        crate::launch_lock::valve_board_recoveries_for_test(&fixture.http.state),
+        recoveries + 1
+    );
     let applied = |f: &Fixture| {
         f.models
             .iter()

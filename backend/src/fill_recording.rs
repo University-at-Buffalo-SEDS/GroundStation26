@@ -28,9 +28,18 @@ pub(crate) enum Error {
     Storage(String),
     Validation(String),
     Exhausted,
+    /// Valve-moving sequences are locked during a launch (`launch_lock`).
+    Locked,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Self::Locked {
+            return write!(
+                f,
+                "StartFill not sent: {}",
+                crate::launch_lock::SEQUENCE_REASON
+            );
+        }
         f.write_str(match self {
             Self::Stale => "Fill recording preparation expired or was retired; press Fill again",
             Self::PendingBusy => {
@@ -42,6 +51,7 @@ impl fmt::Display for Error {
             Self::Storage(_) => "Recording could not be made ready; Fill was not started",
             Self::Validation(message) => message,
             Self::Exhausted => "Recording identity is exhausted; Fill was not started",
+            Self::Locked => unreachable!("written above"),
         })
     }
 }
@@ -483,6 +493,18 @@ pub(crate) async fn ensure(
 }
 
 pub(crate) async fn start(state: Arc<AppState>, origin: Arc<Origin>) -> Result<(), Error> {
+    // A recorded fill is a StartFill: during a launch it is refused with the
+    // launch lock's reason, also when the lock began while it was prepared.
+    let locked = |state: &AppState| crate::launch_lock::refusal(state, "StartFill").is_some();
+    if locked(&state) {
+        origin.retire();
+        return Err(Error::Locked);
+    }
+    start_unlocked(state.clone(), origin)
+        .await
+        .map_err(|error| if locked(&state) { Error::Locked } else { error })
+}
+async fn start_unlocked(state: Arc<AppState>, origin: Arc<Origin>) -> Result<(), Error> {
     let cancellation = Cancellation::new(origin.clone());
     let _permit = state
         .fill_recording
@@ -585,7 +607,7 @@ pub(crate) fn http_result(result: Result<(), Error>) -> (axum::http::StatusCode,
         Err(error) => {
             let status = match error {
                 Error::Unauthorized => StatusCode::FORBIDDEN,
-                Error::Stale | Error::Validation(_) => StatusCode::CONFLICT,
+                Error::Stale | Error::Validation(_) | Error::Locked => StatusCode::CONFLICT,
                 Error::Storage(_) => StatusCode::INSUFFICIENT_STORAGE,
                 _ => StatusCode::SERVICE_UNAVAILABLE,
             };

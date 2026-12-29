@@ -186,7 +186,8 @@ never locked.
 
 Over the same window the sequences that move valves do not start either (Rylan,
 2026-12-28): `StartFill` (a recorded fill included), `ContinueFillSequence`,
-`NitrogenTest`, `ValveSelfTest` and `Turbocharge` are served disabled and refused with
+`NitrogenTest`, `ValveSelfTest` and `Turbocharge` are served disabled and refused (a
+recorded fill answers "StartFill not sent: " and the same text) with
 "Locked during launch: no sequence starts until the launch ends (Cancel, Pause and ABORT
 still work)". `CancelFill`, `PauseFill` and `Abort` stay open.
 
@@ -203,11 +204,12 @@ loadcell zero or waits for the quick disconnect, and after the Launch was sent. 
   it denied a Launch, so a Launch a board did not take ends by the 20 s limit below;
 * when the Valve Board reports that its launch sequence has ended (a report of "not
   running" counts only after it reported the sequence running);
-* with any board recovery that completes, Reset all boards included (the reset
-  generation moves on). Reset all boards is open at Launch once the station's own work
-  has drained and no ABORT or valve, actuator or flight command is still owed; the
-  flight computer reset is open in every phase. So a recovery can end the lock during a
-  launch, the flight-computer-only reset included;
+* with a board recovery that resets the Valve Board (Reset all boards, or a recovery of
+  the Valve Board), once it is under way. A recovery without the Valve Board, such as
+  the flight computer reset, does not end it: the Valve Board's sequence may still run.
+  Reset all boards is open at Launch once the station's own work has drained and no
+  ABORT or valve, actuator or flight command is still owed; the flight computer reset is
+  open in every phase;
 * at the latest 20 s after the Launch was sent, or after a Launch that waited for the
   quick disconnect was handed to the command worker and the worker never took it. The Valve Board ends its sequence
   11.5 s after the Launch's stamp; with its clock 1 s off and the SDK's 4.8 s of

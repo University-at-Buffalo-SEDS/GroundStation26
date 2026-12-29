@@ -18,9 +18,12 @@
 //!   cancelled;
 //! * when the Valve Board reports that its launch sequence has ended (after it
 //!   reported it running);
-//! * with any completed board recovery, Reset all boards included (the reset
-//!   generation moves on). Recovery is open during a launch: Reset all boards
-//!   at Launch once the station's work has drained, the FC reset always;
+//! * with a board recovery that resets the Valve Board (Reset all boards, or
+//!   a recovery of the Valve Board), once it is under way. A recovery without
+//!   the Valve Board (the flight computer reset, for one) does not end it: the
+//!   Valve Board's sequence may still run. Recovery is open during a launch:
+//!   Reset all boards at Launch once the station's work has drained, the FC
+//!   reset always;
 //! * in any case [`LONGEST_MS`] after the Launch was sent, so Vent and Dump are
 //!   never locked for good.
 //!
@@ -88,10 +91,12 @@ pub(crate) struct LaunchLock {
     sent_at: AtomicU64,
     /// The Valve Board has reported its sequence running since `sent_at`.
     reported: AtomicBool,
-    /// ABORT presses and the reset generation when the lock last began.
+    /// ABORT presses and Valve Board recoveries when the lock last began.
     /// `aborts` is `u64::MAX` once an ABORT ended it.
     aborts: AtomicU64,
-    generation: AtomicU64,
+    recovered: AtomicU64,
+    /// Board recoveries that reset the Valve Board, ever.
+    recoveries: AtomicU64,
     /// The last state shown to the operators.
     shown: AtomicBool,
     #[cfg(test)]
@@ -108,13 +113,13 @@ fn lock(state: &AppState) -> &LaunchLock {
     &state.operator_queue.launch_lock
 }
 
-/// Ends for good what an ABORT or a reset ended: a later [`begin`] (a newer
+/// Ends for good what an ABORT or a Valve Board recovery ended: a later [`begin`] (a newer
 /// press) must not bring back the old Launch's lock. Whether the lock's
 /// baseline is still current.
 fn settle(state: &AppState) -> bool {
     let lock = lock(state);
     let current = lock.aborts.load(SeqCst) == state.manual_abort_intent.presses()
-        && lock.generation.load(SeqCst) == crate::gse::automatic_generation(state);
+        && lock.recovered.load(SeqCst) == lock.recoveries.load(SeqCst);
     let aborted = aborted(state);
     if current && !aborted {
         return true;
@@ -130,15 +135,25 @@ fn settle(state: &AppState) -> bool {
     false
 }
 
-/// Remembers what ends the lock from here on: a newer ABORT press or reset.
+/// Remembers what ends the lock from here on: a newer ABORT press or Valve
+/// Board recovery.
 /// Also called when a Launch press is admitted at the door (`gpio_panel`).
 pub(crate) fn begin(state: &AppState) {
     settle(state);
     let lock = lock(state);
     lock.aborts
         .store(state.manual_abort_intent.presses(), SeqCst);
-    lock.generation
-        .store(crate::gse::automatic_generation(state), SeqCst);
+    lock.recovered.store(lock.recoveries.load(SeqCst), SeqCst);
+}
+
+/// A board recovery that resets the Valve Board is under way
+/// (`board_recovery::coordinator::run`): its launch sequence ends with it.
+pub(crate) fn valve_board_recovered(state: &AppState) {
+    lock(state).recoveries.fetch_add(1, SeqCst);
+}
+#[cfg(test)]
+pub(crate) fn valve_board_recoveries_for_test(state: &AppState) -> u64 {
+    lock(state).recoveries.load(SeqCst)
 }
 
 /// One Launch press in the command worker's hands. Dropping it ends its part.

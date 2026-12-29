@@ -858,3 +858,53 @@ async fn actual_http_valve_self_test_is_refused_until_isolation_is_confirmed() {
         gse_sequence::Phase::Idle
     );
 }
+
+/// A recorded fill is a StartFill: during a launch it is refused with the
+/// launch lock's reason, as StartFill is, and nothing is prepared.
+#[tokio::test]
+async fn a_recorded_fill_during_a_launch_is_refused_with_the_lock_reason() {
+    let state = crate::state::tests::test_app_state().await;
+    let origin = || {
+        Captured::capture(&state).bind(
+            Authority::Physical {
+                current: Arc::new(|| true),
+            },
+            None,
+        )
+    };
+    let expected = format!(
+        "StartFill not sent: {}",
+        crate::launch_lock::SEQUENCE_REASON
+    );
+    drop(crate::launch_lock::sent(&state));
+    let refused = start(state.clone(), origin()).await;
+    assert_eq!(refused, Err(Error::Locked));
+    assert_eq!(Error::Locked.to_string(), expected);
+    let (status, body) = http_result(refused);
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains(&expected), "{body}");
+    // Through the worker's spawn the operators see the same reason.
+    spawn(state.clone(), origin());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !state
+        .notifications_snapshot()
+        .iter()
+        .any(|n| n.message.contains(&expected))
+        && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        state
+            .notifications_snapshot()
+            .iter()
+            .any(|n| n.message.contains(&expected)),
+        "{:?}",
+        state.notifications_snapshot()
+    );
+    // After the launch ends the lock is no longer the reason.
+    crate::launch_lock::report(&state, true);
+    crate::launch_lock::report(&state, false);
+    let after = tokio::time::timeout(Duration::from_secs(10), start(state.clone(), origin())).await;
+    assert!(!matches!(after, Ok(Err(Error::Locked))), "{after:?}");
+}
