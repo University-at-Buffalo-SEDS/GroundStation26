@@ -260,12 +260,31 @@ pub(crate) fn envelope(state: &AppState) -> serde_json::Value {
                 }
                 if active.reporting_error.is_some() {
                     let reason = active.reporting_error.clone();
-                    for gate in [&mut live.pause, &mut live.resume] {
+                    for gate in [&mut live.pause, &mut live.resume]
+                        .into_iter()
+                        .chain(live.release.as_mut())
+                    {
                         if gate.allowed {
                             *gate =
                                 wire::Gate::from_result(Err(reason.clone().unwrap_or_default()));
                         }
                     }
+                }
+                // A locked release is not offered: the snapshot's flag
+                // follows the live gate, and its message names the reason.
+                if let Some(reason) = live
+                    .release
+                    .as_ref()
+                    .filter(|gate| !gate.allowed)
+                    .and_then(|gate| gate.reason.clone())
+                    .filter(|reason| reason == crate::launch_lock::SEQUENCE_REASON)
+                    && let Some(active) = value
+                        .active
+                        .iter_mut()
+                        .find(|s| s.key == live.key && s.cold_flow_release_allowed)
+                {
+                    active.cold_flow_release_allowed = false;
+                    active.message = format!("{} Release unavailable: {reason}", active.message);
                 }
                 value.controls.push(live);
             }
@@ -465,6 +484,7 @@ pub(crate) fn controls(state: &AppState) -> Option<wire::RunControls> {
         ),
     });
     Some(wire::RunControls {
+        release: None,
         key,
         pause: with_common(pause, &block, true, interlocked, pause_command),
         resume: with_common(

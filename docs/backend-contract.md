@@ -795,7 +795,10 @@ Full description: [backend/gse-sequences.md](backend/gse-sequences.md#locked-dur
   and `disabled_reason` "Locked during launch: no sequence starts until the launch ends
   (Cancel, Pause and ABORT still work)", and refused. Auto cold flow too:
   the GSE status's `cold_flow` serves `start_available: false` with that `reason`, the cold
-  flow's Resume control is served unavailable with it, and `POST /api/gse/cold-flow/start`,
+  flow's Resume control and its new `release` control (`sequence_progress.controls[]`,
+  present only while the cold flow awaits its release) are served unavailable with it,
+  the run's `cold_flow_release_allowed` is served `false` with the reason at the end of its
+  `message`, and `POST /api/gse/cold-flow/start`,
   Resume and `POST /api/gse/cold-flow/release` answer 409 with it. `CancelFill`,
   `PauseFill`, `EndFillDumpTest`, the cold flow's Cancel and Pause, and `Abort` stay
   available.

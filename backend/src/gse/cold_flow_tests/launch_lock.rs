@@ -34,13 +34,32 @@ async fn a_launch_refuses_the_cold_flow_resume_but_not_its_cancel() {
     .await;
 }
 
+/// The live release gate, the served snapshot's release flag, and the gate's
+/// reason, which the snapshot's message then names too.
+fn release_shown(f: &Fixture) -> (bool, bool, Option<String>) {
+    let gate = progress::controls(&f.state).unwrap().release.unwrap();
+    let envelope = progress::envelope(&f.state);
+    let active = &envelope["active"][0];
+    let flag = active["cold_flow_release_allowed"].as_bool().unwrap();
+    if let Some(reason) = &gate.reason {
+        let message = active["message"].as_str().unwrap();
+        assert!(message.ends_with(&format!("Release unavailable: {reason}")), "{message}");
+    }
+    (gate.allowed, flag, gate.reason)
+}
+
 #[tokio::test]
 async fn a_launch_refuses_the_cold_flow_release_but_not_its_cancel() {
     let mut f = Fixture::new().await;
     let key = f.start().await;
     f.hold();
     assert_eq!(f.phase(), ColdPhase::AwaitingRelease);
+    assert_eq!(release_shown(&f), (true, true, None));
     launch_sent(&f);
+    // Shown before any press: not offered, with the lock's reason.
+    let (gate, flag, reason) = release_shown(&f);
+    assert!(!gate && !flag);
+    assert_eq!(reason.as_deref(), Some(crate::launch_lock::SEQUENCE_REASON));
     let body = serde_json::to_value(&key).unwrap();
     let before = f.sent.lock().unwrap().len();
     let (code, value) = f

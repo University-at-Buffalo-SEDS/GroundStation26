@@ -195,7 +195,10 @@ before the fill starts. Auto cold flow (`AutoColdFlow`) is locked the same way: 
 status serves `start_available: false` with that reason, and `POST
 /api/gse/cold-flow/start`, a Resume of a paused cold flow and `POST
 /api/gse/cold-flow/release` are refused with it (409); the start is checked again right
-before the run begins. `CancelFill`, `PauseFill`, `EndFillDumpTest`, the cold flow's
+before the run begins. While the cold flow waits for its release, the progress envelope's
+live controls carry a `release` gate (`allowed`, `reason`); during a launch it is
+unavailable with that reason, the run's `cold_flow_release_allowed` is served `false` and
+its message ends with "Release unavailable: " and the reason. `CancelFill`, `PauseFill`, `EndFillDumpTest`, the cold flow's
 Cancel and Pause, and `Abort` stay open.
 
 The lock holds while the press is admitted and handled, while it is held for the

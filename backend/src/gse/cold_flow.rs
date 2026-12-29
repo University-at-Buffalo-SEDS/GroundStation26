@@ -1257,8 +1257,17 @@ pub(super) fn controls(
     } else {
         Ok(())
     };
+    // Opening PILOT/main is offered only at the isolated hold; a launch locks
+    // it (launch_lock), shown with the reason before any press.
+    let release = (phase == ColdPhase::AwaitingRelease).then(|| {
+        common(match launch_locked {
+            Some(reason) => Err(reason.into()),
+            None => Ok(()),
+        })
+    });
     Some(crate::sequence_progress::RunControls {
         hold_choice: None,
+        release,
         key: session.key.clone(),
         pause: common(pause),
         resume: common(resume),

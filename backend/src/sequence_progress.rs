@@ -482,6 +482,10 @@ pub struct RunControls {
     /// The nitrogen test holds pressure and offers Cold flow or Dump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_choice: Option<HoldChoice>,
+    /// Auto cold flow awaiting its release: whether opening PILOT/main is
+    /// available now, with the reason when not (a launch locks it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Gate>,
 }
 /// Server-provided choice at a nitrogen-test pressure hold. Cold flow uses
 /// the cold-flow start endpoint; Dump is the run's Cancel (dump and vent).
