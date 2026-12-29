@@ -218,6 +218,7 @@ include!("tests/mode_reset.rs");
 include!("tests/manual_utc.rs");
 
 include!("tests/manual_utc_selection.rs");
+include!("tests/untimed_header.rs");
 
 include!("tests/board_abort.rs");
 

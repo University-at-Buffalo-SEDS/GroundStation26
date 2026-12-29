@@ -192,19 +192,33 @@ impl ManualAbortIntent {
     }
 }
 
+/// What an untimed press's header may be stamped with, read outside every
+/// intent lock (`manual_abort_utc::untimed_header_sample`): network UTC
+/// `sample`, provably newer than the Reset floor the boards hold, and the
+/// journal's durable manual UTC `ceiling`, which every later Reset boundary
+/// is chosen above. A header past `ceiling` is not stamped (0), so a Reset
+/// issued after a restart on a clock that went back still lands above every
+/// header this station sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UntimedHeader {
+    pub(crate) sample: crate::network_stamp::Stamp,
+    pub(crate) ceiling: crate::network_stamp::Stamp,
+}
+
 /// The header stamp of a newly frozen untimed press: `sample` when it is
 /// network UTC, made strictly newer than every stamp an earlier press of
 /// this station got (untimed headers and attempted known originals) by
 /// moving it 1 ms past the newest in that stamp's epoch. Only ever later
 /// than the sample: a later stamp is never retired by a board where the
-/// sample would act. No sample (or one below UTC): 0, which every board
-/// acts on in full, as before.
+/// sample would act. No sample, one below UTC, or a header past the
+/// retained ceiling: 0, which every board acts on in full, as before.
 fn next_untimed_header(
     state: &mut Pending,
-    sample: Option<crate::network_stamp::Stamp>,
+    header: Option<UntimedHeader>,
 ) -> crate::network_stamp::Stamp {
-    let Some(sample) = sample.filter(|s| {
-        s.ms >= crate::network_stamp::UTC_2020_MS && s.ms < crate::network_stamp::MAX_KEYED_MS
+    let Some(UntimedHeader { sample, ceiling }) = header.filter(|h| {
+        h.sample.ms >= crate::network_stamp::UTC_2020_MS
+            && h.sample.ms < crate::network_stamp::MAX_KEYED_MS
     }) else {
         return crate::network_stamp::Stamp::default();
     };
@@ -212,7 +226,7 @@ fn next_untimed_header(
         .untimed_header_highwater
         .max(state.attempted_known_highwater);
     let header = if sample > newest { sample } else { newest + 1 };
-    if header.ms >= crate::network_stamp::MAX_KEYED_MS {
+    if header.ms >= crate::network_stamp::MAX_KEYED_MS || header > ceiling {
         return crate::network_stamp::Stamp::default();
     }
     state.untimed_header_highwater = header;
@@ -243,15 +257,15 @@ impl Claim {
     /// A renewed epoch invalidates an unselected old claim rather than borrowing
     /// its later sample for the new intent. A refused same epoch retains its wire.
     ///
-    /// `header` is the network stamp sampled for an untimed wire's frame
-    /// header (`manual_abort_utc::untimed_header_sample`; `None`: none
-    /// provable). It is used only at this epoch's first freeze, made
+    /// `header` is what an untimed wire's frame header may be stamped with
+    /// (`manual_abort_utc::untimed_header_sample`; `None`: nothing
+    /// provable, header 0). It is used only at this epoch's first freeze, made
     /// strictly newer than every stamp an earlier press got; later freezes
     /// of the same epoch return the frozen wire, its stamp unchanged.
     pub(crate) fn freeze_wire(
         &mut self,
         proposed: WirePolicy,
-        header: Option<crate::network_stamp::Stamp>,
+        header: Option<UntimedHeader>,
     ) -> Option<WirePolicy> {
         let mut state = self.owner.state.lock().unwrap();
         if state.epoch != self.epoch || state.renewed_during_claim {
@@ -577,6 +591,14 @@ mod tests {
         crate::network_stamp::Stamp::new(epoch, 1_800_000_000_000 + ms)
     }
 
+    /// A provable sample under a ceiling no test header reaches.
+    fn at(sample: crate::network_stamp::Stamp) -> Option<UntimedHeader> {
+        Some(UntimedHeader {
+            sample,
+            ceiling: crate::network_stamp::Stamp::new(u16::MAX, 0),
+        })
+    }
+
     #[test]
     fn untimed_first_freeze_stamps_the_header_and_every_copy_keeps_it() {
         let intent = Arc::new(ManualAbortIntent::default());
@@ -585,7 +607,7 @@ mod tests {
         assert_eq!(first.frozen_wire(), None);
         let stamped = WirePolicy::Untimed(utc(2, 5));
         assert_eq!(
-            first.freeze_wire(WirePolicy::UNTIMED, Some(utc(2, 5))),
+            first.freeze_wire(WirePolicy::UNTIMED, at(utc(2, 5))),
             Some(stamped)
         );
         assert_eq!(first.frozen_wire(), Some(stamped));
@@ -594,7 +616,7 @@ mod tests {
         assert_eq!(retry.frozen_wire(), Some(stamped), "a retry is a copy");
         // A later sample (or a stepped clock) never restamps the same press.
         assert_eq!(
-            retry.freeze_wire(WirePolicy::UNTIMED, Some(utc(3, 900))),
+            retry.freeze_wire(WirePolicy::UNTIMED, at(utc(3, 900))),
             Some(stamped)
         );
         assert_eq!(
@@ -622,19 +644,19 @@ mod tests {
                 known => panic!("{known:?}"),
             }
         };
-        let first = press(Some(utc(0, 10)));
+        let first = press(at(utc(0, 10)));
         assert_eq!(first, utc(0, 10));
         // The same millisecond: 1 ms past the previous press.
-        assert_eq!(press(Some(utc(0, 10))), utc(0, 11));
+        assert_eq!(press(at(utc(0, 10))), utc(0, 11));
         // A sample not newer (never on one clock; still never a repeat).
-        assert_eq!(press(Some(utc(0, 3))), utc(0, 12));
+        assert_eq!(press(at(utc(0, 3))), utc(0, 12));
         // A clock stepped back is a newer epoch: newer by key as it is.
-        assert_eq!(press(Some(utc(1, -60_000))), utc(1, -60_000));
-        assert_eq!(press(Some(utc(1, 0))), utc(1, 0));
+        assert_eq!(press(at(utc(1, -60_000))), utc(1, -60_000));
+        assert_eq!(press(at(utc(1, 0))), utc(1, 0));
         // No provable sample: 0, which every board acts on in full; the
         // next stamped press is still newer than every earlier one.
         assert_eq!(press(None), crate::network_stamp::Stamp::default());
-        assert_eq!(press(Some(utc(1, 0))), utc(1, 1));
+        assert_eq!(press(at(utc(1, 0))), utc(1, 1));
     }
 
     #[test]
@@ -650,7 +672,7 @@ mod tests {
         intent.request();
         let mut untimed = intent.try_claim().unwrap();
         assert_eq!(
-            untimed.freeze_wire(WirePolicy::UNTIMED, Some(utc(0, 50))),
+            untimed.freeze_wire(WirePolicy::UNTIMED, at(utc(0, 50))),
             Some(WirePolicy::Untimed(utc(0, 51)))
         );
         untimed.accepted();
@@ -659,7 +681,7 @@ mod tests {
         intent.request();
         let mut collided = intent.try_claim().unwrap();
         assert_eq!(
-            collided.freeze_wire(WirePolicy::KnownUtc(utc(0, 51)), Some(utc(0, 51))),
+            collided.freeze_wire(WirePolicy::KnownUtc(utc(0, 51)), at(utc(0, 51))),
             Some(WirePolicy::Untimed(utc(0, 52)))
         );
         collided.accepted();
@@ -680,7 +702,7 @@ mod tests {
         assert_eq!(proxy.frozen_wire(), None, "preset, not frozen yet");
         // Its preset untimed wire wins over a known proposal.
         assert_eq!(
-            proxy.freeze_wire(WirePolicy::KnownUtc(utc(0, 7)), Some(utc(0, 7))),
+            proxy.freeze_wire(WirePolicy::KnownUtc(utc(0, 7)), at(utc(0, 7))),
             Some(WirePolicy::Untimed(utc(0, 7)))
         );
         drop(proxy);
@@ -692,7 +714,7 @@ mod tests {
         let mut next = intent.try_claim().unwrap();
         assert_eq!(next.frozen_wire(), None);
         assert_eq!(
-            next.freeze_wire(WirePolicy::UNTIMED, Some(utc(0, 7))),
+            next.freeze_wire(WirePolicy::UNTIMED, at(utc(0, 7))),
             Some(WirePolicy::Untimed(utc(0, 8)))
         );
     }
@@ -707,7 +729,7 @@ mod tests {
             assert_eq!(
                 claim.freeze_wire(
                     WirePolicy::KnownUtc(crate::network_stamp::Stamp::raw(invalid)),
-                    Some(utc(0, 1))
+                    at(utc(0, 1))
                 ),
                 Some(WirePolicy::Untimed(utc(0, 1)))
             );
@@ -716,8 +738,8 @@ mod tests {
         // key: header 0 (acts in full on every board, as before).
         for sample in [
             None,
-            Some(crate::network_stamp::Stamp::raw(123_456)),
-            Some(crate::network_stamp::Stamp::raw(
+            at(crate::network_stamp::Stamp::raw(123_456)),
+            at(crate::network_stamp::Stamp::raw(
                 crate::network_stamp::MAX_KEYED_MS,
             )),
         ] {
@@ -733,7 +755,7 @@ mod tests {
             // Frozen at 0: a copy does not pick up a later sample.
             let mut copy = intent.try_claim().unwrap();
             assert_eq!(
-                copy.freeze_wire(WirePolicy::UNTIMED, Some(utc(0, 1))),
+                copy.freeze_wire(WirePolicy::UNTIMED, at(utc(0, 1))),
                 Some(WirePolicy::UNTIMED)
             );
         }
@@ -743,8 +765,38 @@ mod tests {
         intent.request();
         let mut claim = intent.try_claim().unwrap();
         assert_eq!(
-            claim.freeze_wire(WirePolicy::KnownUtc(utc(0, 1)), Some(utc(0, 2))),
+            claim.freeze_wire(WirePolicy::KnownUtc(utc(0, 1)), at(utc(0, 2))),
             Some(WirePolicy::Untimed(utc(0, 2)))
+        );
+    }
+
+    #[test]
+    fn a_header_past_the_retained_ceiling_stays_zero() {
+        // Every later Reset boundary is chosen above the journal's ceiling;
+        // a header above it could end up below a Reset issued after a
+        // restart on a clock that went back, so it is not stamped.
+        let intent = Arc::new(ManualAbortIntent::default());
+        let press = |sample, ceiling| {
+            intent.request();
+            let mut claim = intent.try_claim().unwrap();
+            let wire = claim
+                .freeze_wire(WirePolicy::UNTIMED, Some(UntimedHeader { sample, ceiling }))
+                .unwrap();
+            claim.accepted();
+            wire
+        };
+        assert_eq!(
+            press(utc(0, 10), utc(0, 10)),
+            WirePolicy::Untimed(utc(0, 10)),
+            "at the ceiling"
+        );
+        // Same tick: 1 ms on would pass the ceiling.
+        assert_eq!(press(utc(0, 10), utc(0, 10)), WirePolicy::UNTIMED);
+        assert_eq!(press(utc(0, 11), utc(0, 10)), WirePolicy::UNTIMED);
+        // The unstamped presses did not move the high-water mark.
+        assert_eq!(
+            press(utc(0, 11), utc(0, 20)),
+            WirePolicy::Untimed(utc(0, 11))
         );
     }
 

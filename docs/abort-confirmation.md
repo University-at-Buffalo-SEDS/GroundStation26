@@ -72,13 +72,39 @@ one below 2020 (an uptime), keys nothing and acts in full.
   station (untimed or known): two presses in the same millisecond are 1 ms
   apart, never equal. A known original not newer than the last untimed stamp
   goes untimed with a newer one.
-* The stamp is used only when it is provably newer than every Reset a board
-  may hold as its floor; otherwise the header stays 0 and every board acts on
-  the ABORT in full, as before: no network UTC, an uptime, no time sync, a
-  time base behind the network's (`newest_seen_epoch`), on the primary a busy
-  or unhealthy journal or a clock at or behind the journal's last Reset
-  boundary, and on an RRLS whenever it leads or holds instead of following the
-  network's time.
+* A board's floor is the header stamp of the RECOVER of the Reset it
+  completed. The stamp is used only on the primary, and only while this
+  station's own completed recovery cohort proves which floor the boards
+  hold: the journal's verified, published cohort (`manual_utc_key`) and its
+  live proof (`manual_utc_proof`: fresh QUERY rows from AB, VB and FC that
+  name this station as their last Reset's issuer, with the cohort's boots
+  and epochs not behind it). The stamp must also be network UTC in a time
+  base not behind the network's (`newest_seen_epoch`), strictly newer than
+  the cohort's Reset boundary, and not past the journal's durable manual UTC
+  ceiling. Otherwise the header stays 0 and every board acts on the ABORT in
+  full, as before. That covers no network UTC, an uptime, no time sync, a
+  busy journal or recovery state, a fresh, lost or replaced journal, a
+  recovery that finished without publishing (its marker is gone), a Reset
+  issued by another station, and a board power-cycled since the cohort.
+* An RRLS issues no Reset and holds no proof of the boards' floors (the
+  primary's cohort is not mirrored to it), so its untimed ABORT always keeps
+  header 0 and acts in full on every board, as before A20. A late copy of
+  an RRLS ABORT can still re-abort after a Reset.
+* The ceiling is the bound every later Reset boundary is chosen above
+  (`retained_boundary`). The manual UTC service reserves it about 2 s ahead
+  while the cohort's proof holds. Keeping the header at or below it means a
+  Reset issued later, even after a restart on a clock that went back, lands
+  above every header this station sent. A header past it, for example right
+  after a network clock step into a newer epoch and before the reservation
+  follows, goes out as 0.
+* The floor and the header are both stamped by this station's own clock
+  and compared in its time base (epochs only grow and a node never steps
+  back inside one), so the boards' clock offset plays no part. Where stamps
+  from two clocks would be compared, as an RRLS stamping its own presses
+  against the primary's Resets would, "synced" has to mean an offset far
+  smaller than the shortest time from a Reset to the next ABORT press.
+  Without that, a genuine press could fall below the floor. This is one
+  more reason the RRLS keeps header 0.
 
 When and how often an ABORT is sent does not change, nor its admission: only
 the untimed ABORT's header stamp. Its frame grows by 5 B (the timestamp

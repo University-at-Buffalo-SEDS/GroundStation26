@@ -280,57 +280,55 @@ fn publish_claim_receipt(
         timestamp,
     }))
 }
-/// The network stamp an untimed press's ABORT header may carry, read now
-/// (A20: the boards key an untimed ABORT on its header stamp and retire a
-/// copy stamped before a completed Reset, `source < floor`). `None` (the
-/// header stays 0, which every board acts on in full) unless the stamp is
-/// provably newer than every Reset a board can hold as its floor:
+/// What an untimed press's ABORT header may be stamped with, read now (A20:
+/// the boards key an untimed ABORT on its header stamp and retire a copy
+/// stamped before the Reset they completed, `source < floor`, where the
+/// floor is the header stamp of that Reset's RECOVER). `None` (the header
+/// stays 0, which every board acts on in full) unless the stamp is proven
+/// newer than every floor the boards can hold, which only this station's
+/// own completed recovery cohort proves:
 ///
-/// - network UTC with its epoch, read together, on a node whose time base is
-///   not behind the network's (`newest_seen_epoch`); epochs only grow and a
-///   node never steps back inside one, so on this station's clock it is
-///   newer than every Reset this process stamped before;
-/// - on a primary, newer than the Reset boundary its healthy journal
-///   retains (a restart may come back on a host clock that went back);
-/// - on an RRLS, which issues no Reset, only while it follows the network's
-///   time (synced, not leading, not holding): its stamps are then in the
-///   station's time base, whose Resets it is judged against.
+/// - a primary only (an RRLS issues no Reset and holds no proof of the
+///   boards' floors, so its untimed ABORT keeps header 0);
+/// - the journal's completed cohort (`manual_utc_key`) AND that cohort's
+///   live proof (`manual_utc_proof`: fresh QUERY rows from AB, VB and FC
+///   naming this station as their last Reset's issuer, the same boots, epochs
+///   not behind the cohort's). Without them a board may hold a floor this
+///   station cannot see: a lost or replaced journal, a completed recovery
+///   whose marker is gone, or a Reset by another station;
+/// - network UTC, read with its epoch on a time base not behind the
+///   network's, strictly newer than the cohort's Reset boundary and not past
+///   the journal's durable manual UTC ceiling (every later Reset boundary is
+///   chosen above it).
 ///
-/// Never waits: a busy journal gives `None`.
+/// Never waits: a busy journal or recovery state gives `None`.
 pub(crate) fn untimed_header_sample(
     state: &AppState,
     router: &Router,
-) -> Option<crate::network_stamp::Stamp> {
-    let stamp = crate::system_clock::required_control_network_stamp(router).ok()?;
-    let rrls = crate::rrls::is_rrls();
-    if !time_base_keys(&router.timesync_status()?, stamp, rrls) {
+) -> Option<crate::manual_abort_intent::UntimedHeader> {
+    if crate::rrls::is_rrls() {
         return None;
     }
-    if rrls {
-        return Some(stamp);
-    }
-    let history = state.launch_history.try_lock().ok()?;
-    // A journal that cannot be trusted proves nothing (the same health the
-    // recovery boundary admission needs, `retained_boundary`).
-    history.retained_manual_utc_ceiling().ok()?;
-    let retained = history.recovery_pending_ref().map(|marker| marker.origin());
-    retained
-        .is_none_or(|boundary| stamp > boundary)
-        .then_some(stamp)
+    let cohort = key(state)?;
+    crate::board_recovery::manual_utc_proof(state, cohort)?;
+    let sample = crate::system_clock::required_control_network_stamp(router).ok()?;
+    (time_base_keys(&router.timesync_status()?, sample) && sample > cohort.boundary).then_some(
+        crate::manual_abort_intent::UntimedHeader {
+            sample,
+            ceiling: cohort.ceiling,
+        },
+    )
 }
 /// Whether `stamp`, read on a router in `status`, is in the network's time
 /// base: UTC, read in the router's current epoch, which is not behind any
-/// epoch heard; on an RRLS also only while it follows (synced, neither
-/// leading nor holding).
+/// epoch heard.
 fn time_base_keys(
     status: &sedsnet::timesync::TimeSyncStatus,
     stamp: crate::network_stamp::Stamp,
-    rrls: bool,
 ) -> bool {
     stamp.ms >= crate::network_stamp::UTC_2020_MS
         && status.epoch == stamp.epoch
         && status.newest_seen_epoch <= status.epoch
-        && (!rrls || (!status.is_reference && !status.holding && status.state.is_synced()))
 }
 struct Reservation(Arc<AppState>);
 impl Drop for Reservation {
