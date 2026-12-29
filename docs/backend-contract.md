@@ -795,13 +795,22 @@ Full description: [backend/gse-sequences.md](backend/gse-sequences.md#locked-dur
   and `disabled_reason` "Locked during launch: no sequence starts until the launch ends
   (Cancel, Pause and ABORT still work)", and refused. Auto cold flow too:
   the GSE status's `cold_flow` serves `start_available: false` with that `reason`, the cold
-  flow's Resume control and its new `release` control (`sequence_progress.controls[]`,
-  present only while the cold flow awaits its release) are served unavailable with it,
-  the run's `cold_flow_release_allowed` is served `false` with the reason at the end of its
-  `message`, and `POST /api/gse/cold-flow/start`,
+  flow's Resume control and its `release` control (below) are served unavailable with
+  it, the run's `cold_flow_release_allowed` is served `false` with the reason at the end
+  of its `message`, and `POST /api/gse/cold-flow/start`,
   Resume and `POST /api/gse/cold-flow/release` answer 409 with it. `CancelFill`,
   `PauseFill`, `EndFillDumpTest`, the cold flow's Cancel and Pause, and `Abort` stay
   available.
+- `sequence_progress.controls[].release` (in `GET /api/gse/status`, also pushed as that resource:
+  `sequence_progress`): optional object `{ "allowed": bool, "reason": string | null }`,
+  the same shape as `pause`, `resume` and `cancel`. It is served only on the Auto cold
+  flow run's controls while that run awaits its release (phase AwaitingRelease) and is
+  omitted otherwise (absent, never `null`), so older clients ignore it. `allowed: true`
+  means opening PILOT/main (`POST /api/gse/cold-flow/release`) is available now, and
+  `reason` is then `null`. With `allowed: false`, `reason` says why: the launch lock's
+  text during a launch, otherwise the run's common refusal (station block, admission
+  changed, reporting gap). Clients show Release disabled with that reason whenever the
+  field is present and not allowed.
 - The station refuses those commands meanwhile (HTTP 403 or 409 with the reason in the body,
   and a notification); `Abort` is never locked. The policy is broadcast again when the lock
   begins and when it ends. An ABORT ends the lock at once, and it stays ended for that
