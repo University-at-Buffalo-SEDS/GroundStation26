@@ -685,7 +685,15 @@ mod tests {
         let root = root();
         let gs = primary(&root);
         let pty = pty::open().unwrap();
-        assert!(pty.path.starts_with("/dev/pts/"), "{}", pty.path);
+        // Linux names the slave /dev/pts/N, macOS /dev/ttysNNN (comms/uart.rs).
+        let prefix = if cfg!(target_os = "macos") {
+            "/dev/ttys"
+        } else if cfg!(target_os = "linux") {
+            "/dev/pts/"
+        } else {
+            "/dev/"
+        };
+        assert!(pty.path.starts_with(prefix), "{}", pty.path);
         let pty::Pty {
             master,
             _slave,
