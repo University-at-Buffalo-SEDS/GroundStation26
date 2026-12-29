@@ -251,6 +251,9 @@ mod launch_mass_window_tests;
 #[path = "gse/fill_safety_tests.rs"]
 mod fill_safety_tests;
 #[cfg(test)]
+#[path = "gse/launch_lock_fill_tests.rs"]
+mod launch_lock_fill_tests;
+#[cfg(test)]
 #[path = "gse/pause_resume_tests.rs"]
 mod pause_resume_tests;
 

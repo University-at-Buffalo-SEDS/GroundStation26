@@ -407,6 +407,14 @@ The station's own supply closes, Cancel fill, the plumbing retraction that a Lau
 waits for and the Launch itself do not ask the lock. While the Valve Board reports its
 sequence running, the older rule also refuses every fill-system control.
 
+With the fill mass limit: a Start fill, Continue fill or nitrogen test the lock refuses
+changes nothing, so `filled` (the tank may hold nitrous) stays as it was, either way. The
+8.9 kg close of a Nitrous left open is the station's own close (sent as a `NitrousClose`
+without the lock's check) and goes exactly as without the lock, and the automatic
+zero's refusal does not look at the lock (`backend/src/gse/launch_lock_fill_tests.rs`).
+Once the Launch is accepted, the separate rule that ends the station's automatic actions
+applies to that close as before.
+
 **Override cold-flow requirement** opens a reason dialog. The backend requires a
 signed-in operator authorized for `NitrogenTest`, a passed valve self-test with a
 saved empty-tank baseline, fresh pressure inside that baseline, both supply valves
