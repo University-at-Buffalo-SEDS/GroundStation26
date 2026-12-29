@@ -72,7 +72,7 @@ SEDSnet side over USB. The radio side, with the pull API, lives on the board.
     H7 ADC (forward and reflected power);
   - SMA-F with an RHCP antenna;
   - about 10–15 control GPIOs in total.
-- **Separate beacon transmitter** (used on the ground boards, 7.1). PLL +
+- **Separate beacon chain** (its use depends on the beacon option, section 7). PLL +
   mixer, DSB ASK or SSB/DSB FSK, driven by an H7 DAC IF through a
   single-ended-to-differential buffer, a 4:1 balun and a PA, on its own SMA.
   Configured over SPI.
@@ -92,9 +92,9 @@ section 7). It is referenced here, not copied. The facts that change this plan:
 
 - **Closest firmware.** H7-Prototype has the same STM32H735, the same
   IS66WVH64M8DBLL HyperRAM and S26HL512T HyperFlash, direct SMPS, LaunchCore
-  A/B verify-at-boot with execute-in-place from HyperFlash, and the
-  "never enable VREFBUF" rule enforced by a test. Its pieces are the starting
-  point. This board swaps the OCTOSPI ports (remappable).
+  A/B verify-at-boot with execute-in-place from HyperFlash. Its pieces are the
+  starting point. (H7-Prototype's "never enable VREFBUF" rule stays
+  H7-Prototype only and does not apply here, msg551.) This board swaps the OCTOSPI ports (remappable).
 - **The PSRAM is 8 MB** (schematic), not the 64 MB in the old diagram.
 - **Crypto.** The H735 has **no PKA**. CRYP (AES) and HASH (SHA-256/HMAC)
   speed up symmetric crypto and the image check. ML-DSA/ML-KEM run in
@@ -105,7 +105,7 @@ section 7). It is referenced here, not copied. The facts that change this plan:
   IF may need an external DAC (section 9).
 - **Clock.** The TCXO is powered from the LR2021's LDO. The MCU must boot on
   HSI and must fall back to HSI if the TCXO stops. Radio sleep stops the
-  clock. **A ground board's beacon TX needs the LR2021 oscillator running.**
+  clock. **Any beacon-chain TX needs the LR2021 oscillator running.**
 - **Power gating.** Only 5V5 and 12V0 can be switched off.
   - Turning 5V5 off also cuts both CAN transceivers and the REF35300.
   - The sleep floor is about 8–15 mA as drawn, and about 1–2 mA with the
@@ -250,7 +250,7 @@ Init order:
 - **TX.** The node's phase or the tail. Each TX uses the front-end sequence in
   3.4, pulls frames (radio-link-classes 4.2) and sets E on its last frame.
 - **P-SWITCH.** The profile-change handshake (section 5.3).
-- **SLEEP.** The post-landing duty cycle (section 6.4).
+- **SLEEP.** The post-landing duty cycle (section 7).
 - **FAULT.**
   - PA and beacon PA off, switches to RX.
   - RX may continue if the fault is TX-side only.
@@ -557,7 +557,7 @@ any profile or power outside it.
    - A bad switch can never strand the link: every node has a timeout back to
      a common provisioned profile.
 6. **Authentication.**
-   - PROPOSE, ACK, COMMIT, JOIN and the sleep/wake commands (section 6) carry
+   - PROPOSE, ACK, COMMIT, JOIN and the sleep/wake commands (section 7) carry
      a truncated MAC: 8 B (64-bit; open question 7).
    - The key is a link-control key from the PQ design. Proposal: derived from
      the critical-type MAC key material (PQ 14.3, write-once, available even
@@ -636,159 +636,197 @@ occasionally. Choose LR2021 channels and power with that in mind, and measure.
 
 ---
 
-## 7. Beacon, sleep and recovery
+## 7. Beacon, sleep and recovery: options for Rylan
 
-### 7.1 Who transmits the beacon (resolved, msg550)
+**The beacon direction is undecided** (msg551, superseding msg550). This
+section gives three options, not a decision. All three share the safety rules
+in 7.5 and the per-cycle building blocks in 7.1.
 
-**The GS and RRLS ground boards transmit the beacon. The flight board
-listens.** (An alternative reading, a rocket-transmitted direction-finding
-beacon, was raised and is resolved by msg550.)
+### 7.1 Building blocks (estimates unless cited)
 
-- **On the ground boards**, the separate beacon chain transmits: DAC IF →
-  single-ended-to-differential buffer → PLL/mixer → 4:1 balun → PA, on its own
-  SMA.
-  - It needs the LR2021 oscillator running, because the TCXO feeds the beacon
-    PLL.
-  - Its IF may need an external DAC (section 1.2).
-- **On the flight board**, the beacon needs a receive path. There are two
-  options (hardware question, section 9):
-  - **(R1, preferred if the band allows) the LR2021 itself.** The ground
-    beacon uses a modulation the LR2021 can demodulate:
-    - FSK/GFSK (the chain's FSK mode), or OOK/ASK (the LR2021 has an OOK
-      receiver; DS T3-8, OOK RX 1.2 kb/s–2 Mb/s);
-    - on a band inside the LR2021's LF path (150–960 MHz).
-
-    The rocket then listens with the LR2021's hardware **RX duty-cycle mode**
-    (sleep ↔ RX on its RTC; DS "Rx Duty Cycle Mode"), and needs no extra
-    hardware.
-  - **(R2) the beacon chain populated as a receiver** on the flight unit: a
-    mixer down to an IF sampled by the H7 ADC. This is needed only if the
-    beacon band or modulation is outside what the LR2021 can receive. It costs
-    the H7 awake time and ADC processing in every listen window.
-- **Band: open** (open question 9). Options:
-  - **(a) the same 902–928 MHz band** as the link: simplest, and receivable by
-    R1;
-  - **(b) 433 MHz ISM** (US Part 15.231/15.240 periodic-transmission limits are
-    very low power): better ground propagation, still inside the LR2021 LF
-    path;
-  - **(c) a licensed or amateur band**: only for unencrypted beacons, since
-    Part 97 forbids obscured content; authentication-only would need checking.
-
-### 7.2 Beacon profile and content
-
-- **Profile.** The most robust mode the flight receiver can take:
-  - with R1 on 915 MHz: **LoRa SF11/500** (−133 dBm, DTS, no dwell limit) if
-    the ground transmits LoRa from its LR2021;
-  - or FSK/OOK from the beacon chain at a low rate. For example FSK at
-    4.8 kb/s is −121.5 dBm (DS T3-14). This is narrowband, so it must hop or
-    stay inside the 0.4 s per 20 s dwell on 915 MHz.
-  - A 40 B LoRa SF11/500 frame takes 246.8 ms. A 40 B FSK 4.8 kb/s frame
-    takes (40 + 11)·8/4800 = 85 ms *(overhead est.)*.
-- **Content: generic SEDSnet frames only.** The driver has no application
-  logic. The frames are the ground application's sleep, schedule and wake
-  commands, which are authenticated (7.4), plus a beacon sequence number. The
-  driver only knows "beacon profile, this listen schedule".
-- **Period.** The ground beacon repeats every **T_g**, which is shorter than
-  the rocket's listen window (7.4). The listen window then always contains at
-  least one beacon, and the rocket needs no tight time sync while asleep.
-
-### 7.3 Power budget, rocket radio after landing
-
-From DS T3-4 to T3-6. **These are LR2021 figures only.** The board's sleep
-floor (H7, regulators, CAN transceivers and the REF35300 on 5V5) is about
-**8–15 mA as drawn, and about 1–2 mA with the sketch's gating changes**
-*(est.)*. That floor dominates every row below except continuous RX.
-
-| Mode | Current (LR2021) | Notes |
+| Item | Value | Source |
 |---|---|---|
-| continuous RX (LoRa SF7, 500 kHz; FSK 4.8 kb/s 5.6 mA) | 5.9 mA | DS T3-6 |
-| TX +22 dBm (915 MHz) | 105 mA | DS T3-5 |
-| TX +14 dBm | 27 mA | DS T3-5 |
-| sleep, retention + RTC | 1.4 µA | DS T3-4 |
-| sleep → standby (warm) | 1 ms at 1.21 mA | DS T3-23, T3-4 |
+| LR2021 RX | 5.9 mA (LoRa 500 kHz); FSK 5.5–5.9 mA | DS T3-6 |
+| LR2021 TX +14 dBm / +22 dBm (915 MHz) | 27 mA / 105 mA | DS T3-5 |
+| LR2021 sleep (retention + RTC) | 1.4 µA | DS T3-4 |
+| LR2021 sleep → standby, warm / cold | 1 ms / 6 ms | DS T3-23 |
+| 40 B LoRa SF11/500 frame | 246.8 ms of air (by hand, 4.2) | |
+| 40 B at +14 dBm | 246.8 ms × 27 mA = **6.66 mA·s** | |
+| 0.3 s RX window | 0.3 × 5.9 = **1.77 mA·s** | |
+| H7 + regulators awake for one wake (about 0.65 s at about 40 mA) | **26 mA·s** *(est.)* | |
+| GNSS hot fix (about 2 s at about 30 mA) | **60 mA·s** *(est.; part not chosen)* | |
+| GNSS cold fix (about 30 s at about 30 mA) | **900 mA·s** *(est.)* | |
+| Board floor while the RF board sleeps but stays powered | **8–15 mA as drawn, 1–2 mA with the sketch's gating changes** | board sketch §3 |
+| Cold boot to radio-ready on a trimmed recovery path (C) | about 0.25 s at about 40 mA = **10 mA·s** *(est.)* | below |
 
-The rocket does two things while asleep:
+A **wake with a position** costs E_wake ≈ 6.66 + 1.77 + 26 + 60 =
+**94.4 mA·s**, or 34.4 mA·s if it reuses the last fix.
 
-- **(i) Listen windows for the ground beacon:** W_l every T_l, at 5.9 mA.
-- **(ii) A recovery location frame:** one 40 B LoRa SF11/500 frame every T_r,
-  at +14 dBm. That is 246.8 ms × 27 mA = 6.66 mA·s per frame.
+**Battery assumption:** 1000 mAh, used only as an example (open question 10).
+Life scales linearly with capacity. "Life" below is hours after landing until
+the battery is empty.
 
-Average LR2021 current = 5.9·W_l/T_l + 6.66/T_r (mA).
+### 7.2 The three options
 
-| Listen W_l / T_l | Location every T_r | LR2021 average | Life per 1000 mAh (LR2021 only / with a 1.5 mA floor / with a 10 mA floor) |
+**Option A: the ground transmits, the rocket listens.**
+
+- **Ground boards.** They transmit a beacon every T_g on a beacon profile.
+  - It can come from the separate beacon chain (DAC IF → buffer → PLL/mixer →
+    balun → PA). That needs the LR2021 oscillator running (the TCXO feeds the
+    beacon PLL), and possibly an external DAC (section 1.2).
+  - Or it can come from the ground LR2021 on a LoRa or FSK profile.
+- **Rocket.** It listens in windows W_l every T_l, and sends a location frame
+  every T_r (60 s in the table).
+  - T_g must be shorter than W_l minus one frame, so every window catches a
+    beacon.
+  - **Receive path R1:** the LR2021's hardware RX duty-cycle mode, if the
+    beacon's modulation is LoRa, FSK or OOK on 150–960 MHz. The H7 sleeps
+    until a DIO wakes it.
+  - **Receive path R2:** the beacon chain populated as a receiver (mixer → IF →
+    H7 ADC). Needed only if the band or modulation is outside what the LR2021
+    can receive. The H7 is then awake for every window.
+- **Flight beacon chain:** not needed with R1; needed as a receiver with R2.
+- **Average current.** 5.9·W_l/T_l + E_wake/T_r. The board stays powered, so
+  the floor adds on top.
+
+**Option B: AirTag style.** The rocket sleeps → wakes → sends a short beacon
+(ID and position) → keeps a short RX window for a ground reply or command →
+sleeps again. The ground listens all the time and answers inside the window.
+
+- **Rocket.** It uses only the LR2021 (LoRa SF11/500 on 915 MHz, or the band
+  chosen).
+  - The RX window opens a fixed delay after its own TX (LoRaWAN Class A
+    style), so HSI drift does not widen it.
+  - **The flight beacon chain is not needed**, unless Rylan also wants a
+    direction-finding carrier (7.4).
+- **Ground.** Continuous LR2021 RX. A ground board is mains- or vehicle-powered,
+  so power is no concern there. The ground beacon chain is not used.
+- **Average current.** E_wake/T_b, plus the floor.
+
+**Option C: like B, but the Power Board (PB) power-cycles the whole RF board
+between wake-ups.**
+
+- **Cycle.** The PB powers the RF board every T_b. The board cold-boots,
+  transmits, keeps its RX window, reports over CAN/SEDSnet and is powered
+  off.
+- **Floor.** Zero quiescent on the RF board. Only the PB's own sleep current
+  and its switch remain (open question 18).
+- **Fast cold boot** (a trimmed recovery path):
+  - **LaunchCore.** It verifies the confirmed slot. Proposal: CRC plus the
+    HASH-peripheral SHA-256 of the image, with the signature check
+    (ML-DSA-44, about 7 ms) kept every boot.
+  - **SparkCore POST trimmed.** Rails, LR2021 present and version, PA off and
+    the detector floor. No memory march, SD or CAN loop-back.
+  - **Then:**
+    - TCXO up through the LR2021 LDO (the H7 boots on HSI, then switches to
+      HSE);
+    - LR2021 cold start (6 ms) and a calibration, cached if the
+      calibration values can be kept;
+    - straight to the recovery profile.
+  - **Target:** about 250 ms to radio-ready *(est.)*.
+  - The pending-image confirmation (section 2) is never done on this path.
+- **PB ↔ RF coordination** over CAN with SEDSnet. The RF board, with its
+  application in the allowed phase, asks the PB for a recovery power-cycle
+  with `{T_b}`. The PB application checks its own phase (7.5). After each
+  wake the RF board sends "done" (or a received ground command) and the PB
+  cuts power. If no "done" arrives within a timeout (for example 5 s), the PB
+  cuts power anyway, and the cycle repeats.
+- **What survives a power cycle** (flash only):
+  - provisioning, keys and the recovery secret (section 8);
+  - the SEDSnet origin epoch: the PQ design's case-2 power-loss path applies,
+    so each boot starts a new epoch from the persisted counter;
+  - the last GNSS fix (see the next point);
+  - the cycle parameters, which the PB also keeps.
+- **GNSS.** A cold fix every cycle costs about 900 mA·s, which wipes out the
+  gain. Option C therefore needs either a GNSS backup supply (V_BCKP) kept on
+  by the PB, giving hot starts, or a fix only every Nth cycle (hardware
+  question, section 9).
+- **Flight beacon chain:** not needed (same as B).
+
+### 7.3 Energy, battery life and time to locate
+
+Energy per cycle: A = 5.9 mA·s per window plus 94.4 mA·s per location frame;
+B = 94.4 mA·s; C = 104.4 mA·s (B plus the cold boot), or 944 mA·s with a GNSS
+cold fix.
+
+Battery life on 1000 mAh, in hours, at three board floors (*all estimates*):
+
+| Period (T_l for A, T_b for B/C) | A, floor 0 / 1.5 / 10 mA | B, floor 0 / 1.5 / 10 mA | C (no floor), GNSS hot / cold |
 |---|---|---|---|
-| continuous | 30 s | 5.9 + 0.22 = 6.12 mA | 163 h / 131 h / 62 h |
-| 1 s / 10 s | 30 s | 0.59 + 0.22 = 0.81 mA | 1230 h / 433 h / 92 h |
-| 1 s / 30 s | 60 s | 0.20 + 0.11 = 0.31 mA | 3230 h / 552 h / 97 h |
-| 1 s / 60 s | 300 s | 0.10 + 0.02 = 0.12 mA | 8330 h / 617 h / 99 h |
+| 10 s | 462 / 273 / 82 | 106 / 91 / 51 | 96 / 11 |
+| 30 s | 565 / 306 / 85 | 318 / 215 / 76 | 287 / 32 |
+| 60 s | 598 / 315 / 86 | 636 / 325 / 86 | 575 / 64 |
+| 300 s | 628 / 323 / 86 | 3178 / 551 / 97 | 2874 / 318 |
 
-For each listen window:
+A's location frames go every 60 s, so its column flattens out at long T_l.
 
-- The window must be longer than T_g plus one beacon frame, so that it always
-  catches a beacon. With W_l = 1 s: T_g ≤ 0.75 s at SF11/500, or ≤ 0.9 s with
-  FSK 4.8k.
-- The ground beacon's own duty cycle (TX 246.8 ms per 0.75 s ≈ 33 %) is
-  allowed on DTS LoRa. For a narrowband FSK beacon, the dwell rule caps it
-  (hop or lower the duty cycle).
+Reading the table:
 
-Clocks and rails:
+- **With the board floor as drawn (8–15 mA), the period barely matters.** All
+  options last about 3–4 days, because the floor dominates.
+- **With the gating changes (1–2 mA)**, B at 300 s gives about 23 days.
+- **C removes the floor.** At 60 s it gives about 24 days (575 h), and at
+  300 s about 120 days, if GNSS hot starts are kept.
+- **A pays for listening on top of its location frames.** It wins only when
+  the ground must reach the rocket much more often than the rocket needs to
+  report.
 
-- **Life scales linearly with battery capacity**, and the floor dominates.
-  The battery capacity is open question 10; no capacity is specified in the
-  RF or flight board repositories (checked read-only).
-- **Clock in sleep.** The TCXO comes from the LR2021's LDO, so with the LR2021
-  asleep the H7 has no HSE. The H7 runs from HSI (or LSE if fitted: open
-  question 11) and restarts the TCXO through the LR2021 before any RX or TX.
-  The LR2021's own RX duty-cycle mode uses its 32 kHz RC (DS §"Rx Duty Cycle
-  Mode"), so it needs no TCXO between windows.
-- **Rails in sleep.**
-  - 12V0 (PA) off: the location frame at +14 dBm comes from the bare LR2021.
-  - 5V5 off: this also cuts both CAN transceivers and the REF35300, so CAN to
-    the AV bay is down in sleep. The application must accept that (open
-    question 12).
-  - 3V7 → 3V3D/3V3A/1V8 stay on.
+**Time to locate and time to command, ground side:**
 
-### 7.4 Sleep and wake (application decides; driver runs the duty cycle)
+| | First position after the ground starts listening | Ground command reaches the rocket | Rocket hardware | Ground hardware | Flight beacon chain needed |
+|---|---|---|---|---|---|
+| A | ≤ T_r | ≤ T_l + one beacon frame | LR2021 RX duty cycle (R1) or the chain as a receiver (R2) | beacon chain TX (or the LR2021) | only with R2 |
+| B | ≤ T_b + fix time | ≤ T_b + 0.3 s window | LR2021 only | LR2021, continuous RX | no (optional DF carrier) |
+| C | ≤ T_b + boot (about 0.25 s) + fix time (hot about 2 s; cold about 30 s) | ≤ T_b + boot + 0.3 s | LR2021 only; PB switches power | LR2021, continuous RX | no (optional DF carrier) |
 
-- **Entering sleep.**
-  - The ground application sends an **authenticated** sleep command: an
-    application-declared critical type under the PQ critical-type MAC and
-    command authentication (PQ 14.3, 14.4), carrying `{T_l, W_l, T_r,
-    location TX power}`.
-  - The flight node's application accepts it only if its own phase allows
-    sleep (rule S1). It then tells its driver
-    `enter_duty_cycle(listen: T_l/W_l on the beacon profile, location: T_r on S5)`.
-  - The driver only runs the schedule.
-- **During sleep.**
-  - Every T_l: a listen window on the beacon profile.
-  - Every T_r: wake → GNSS position (application) → location frame → sleep.
-  - Location frames keep going for as long as sleep lasts.
-- **Waking.**
-  - The ground transmits the authenticated wake command on the beacon, every
-    T_g, until it hears the rocket on the home profile.
-  - The rocket's application verifies the command and tells the driver
-    `exit_duty_cycle()`: TCXO up, full mesh on the home profile.
-  - Local wake triggers (a power cycle, a button) always come up fully awake.
+- **Missed exchanges.** With loss *p* per exchange, the chance the ground has
+  still not heard the rocket after k cycles is *p*^k.
+- **The rocket's first position after landing** needs one GNSS fix: hot if
+  GNSS stayed powered through flight, which it does.
 
-**Rules (for Rylan to confirm):**
+### 7.4 What each option needs from the hardware
 
-- **S1.** Sleep only in application-declared phases after landing and
-  recovery (for example Landed, Recovery). **Never pre-launch, never in
-  flight.** The phase comes from the application, never from the driver. A
-  sleep command in any other phase is refused and logged.
-- **S2.** A missed wake keeps the same listen schedule. The node **never moves
-  to a deeper sleep on its own**. Only an authenticated command changes T_l
-  or T_r. (Whether a battery-low rule may lengthen them is open question 13.)
-- **S3.** The GS can always wake the rocket at its next listen window.
-  - **Worst-case wake latency** = T_l + one beacon frame + the TCXO and mesh
-    start. For example T_l = 30 s → about 30.3 s with LoRa SF11, plus about
-    1 ms TCXO *(est.)* and one home-profile cycle (1 s at S4).
-  - With beacon loss *p*, and n = W_l/T_g beacons per window, the probability
-    of still sleeping after k windows is *p*^(n·k).
-- **S4.** Sleep and wake commands are authenticated, so nobody without the
-  keys can put the rocket radio to sleep, or wake it to drain the battery.
+- **A.** A ground beacon chain (and maybe an external DAC), plus a flight
+  receive path (R1 needs no extra hardware; R2 needs the chain populated as a
+  receiver). The band must be chosen (open question 9).
+- **B.** Nothing extra. The beacon chain is not needed on the flight unit at
+  all. The sleep floor matters, so the sketch's gating changes are what make
+  B last.
+- **C.** A PB-switched supply to the RF board, a GNSS backup supply (or
+  sparse fixes), and a fast cold-boot path in LaunchCore and the main image.
+  The TCXO comes from the LR2021 LDO, so its start-up is inside every boot.
+- **An optional direction-finding carrier** (for B or C): the flight unit's
+  beacon chain could send a short ASK/FSK tone after each LoRa beacon, for
+  handheld DF gear. Only if Rylan wants DF. It adds the chain's PA energy per
+  cycle.
 
-### 7.5 GNSS PPS and time
+### 7.5 Safety rules (all options; for Rylan to confirm)
+
+- **S1.** Sleep or power-cycling only in application-declared phases after
+  landing and recovery (for example Landed, Recovery). **Never pre-launch,
+  never in flight.**
+  - The phase comes from the application, never from the driver.
+  - In C, **both** the RF board's application and the PB's application must
+    be in an allowed phase.
+  - A request in any other phase is refused and logged.
+- **S2.** A missed wake or a missed ground reply keeps the same schedule. The
+  node **never moves to a deeper sleep or a longer period on its own**. Only
+  an authenticated command changes the period. (Whether a battery-low rule
+  may lengthen it is open question 13.)
+- **S3.** The ground can always reach the rocket within one period (the table
+  in 7.3), and location beacons keep going for as long as the mode lasts.
+- **S4.** Sleep, wake, power-cycle and period commands are an
+  application-declared critical type under the PQ critical-type MAC and
+  command authentication (PQ 14.3, 14.4). Nobody without the keys can put the
+  rocket radio to sleep, or keep it awake to drain the battery.
+- **S5 (C).** A PB that loses contact with the RF board, or sees a
+  disallowed phase, leaves the RF board **powered**. Failure means awake,
+  never off.
+- **Driver role in every option.** The driver only runs the duty cycle it is
+  given (`enter_duty_cycle` / `exit_duty_cycle`). The beacon and location
+  contents are generic SEDSnet frames declared by the application.
+
+### 7.6 GNSS PPS and time
 
 - **PPS.** The PPS goes to an H7 timer input capture. Its edges discipline the
   board's SEDSnet time-sync source (a GNSS-disciplined time source in the
@@ -878,17 +916,20 @@ regional table, and refuses to transmit without one (2.3).
    the ADC channels used.
 4. The TCXO is powered only from the LR2021's LDO. Is there an LSE crystal for
    the H7 RTC in sleep?
-5. Beacon: the ground boards' transmit chain (band, PA power, modulation
-   fitted: DSB ASK, SSB/DSB FSK); whether its IF needs an external DAC; and
-   the **flight board's beacon receive path**: R1 (the LR2021 on a matching
-   FSK/OOK/LoRa profile) or R2 (the chain populated as a receiver).
+5. Beacon chain: band, PA power, modulation fitted (DSB ASK, SSB/DSB FSK),
+   whether its IF needs an external DAC; and, depending on the option
+   (section 7), whether it is populated on the flight unit at all (A with R2:
+   as a receiver; B/C: only for an optional DF carrier).
+5a. Option C: a PB-switched supply to the RF board; a GNSS backup supply
+   (V_BCKP) kept by the PB; whether LR2021 calibration values can be kept
+   across a power cycle.
 6. GNSS part, its current per fix and hot-start time; the PPS pin.
 7. Flight battery capacity and voltage, and which rails the SIS line feeds.
 8. LR2021 FIFO size configured (256 B or 1 KB), and the DIO used for
    hardware-timed TX.
 9. Whether the three boards are identical hardware (GS, RRLS and flight
-   differing only by provisioning, and the beacon chain populated for TX on
-   the ground boards and for RX, or not at all, on the flight board).
+   differing only by provisioning, with the beacon chain populated per the
+   option chosen in section 7).
 10. The sketch's own 26 questions (`~/sim-scratch/lr2021-board-sketch.md`,
     section 7), including the 8 MB PSRAM, the DAC sharing, the 5V5 gating
     that also cuts CAN and the REF35300, and the 12V0 enable order.
@@ -909,21 +950,26 @@ regional table, and refuses to transmit without one (2.3).
    Derive the key from the PQ critical-type MAC material (proposed)?
 8. RFD900x interop: (A) GS bridge, (B) fly both RF boards for the
    transition flights (recommended first), or (C) full replacement?
-9. Beacon band: (a) 902–928 MHz, (b) 433 MHz, or (c) another band? And the
-   flight receive path: R1 (the LR2021 on a matching profile, preferred) or
-   R2 (a populated receive chain)?
-10. Battery capacity, and the H7/GNSS/regulator currents in sleep, to turn
-    section 7.3 into real battery life.
+9. Beacon and post-landing mode: option A (ground transmits, rocket listens),
+   B (AirTag style, rocket transmits then listens briefly) or C (B with the
+   PB power-cycling the RF board)? Band: 902–928 MHz, 433 MHz, or another?
+   For A, the flight receive path: R1 (the LR2021) or R2 (the chain as a
+   receiver)? Is a DF carrier wanted?
+10. Battery capacity (1000 mAh is only an example), and the H7, GNSS and
+    regulator currents, to turn section 7.3 into real battery life.
 11. Is an LSE fitted for the H7 RTC in sleep?
 12. In sleep, 5V5 off cuts CAN and the REF35300. Is the AV bay off CAN in
     sleep acceptable, or should 5V5 stay on (about 8–15 mA floor)?
 13. Rule S2 says never a deeper sleep without a command. Should a battery-low
-    rule be allowed to lengthen T_l or T_r?
-14. Confirm the profile-safety rules P1–P3 (5.4) and the sleep rules S1–S4
-    (7.4), including the example bounds (1500 ms safety latency, 3000 ms
+    rule be allowed to lengthen the period?
+14. Confirm the profile-safety rules P1–P3 (5.4) and the sleep rules S1–S5
+    (7.5), including the example bounds (1500 ms safety latency, 3000 ms
     liveness).
 15. Is the home profile LoRa SF9/500 (S4)? It meets the example 1500 ms bound
     for N = 3.
 16. Recovery-secret storage: (a) the persistent store, or (b) locked
     HyperFlash parameter sectors?
 17. v1 with one mesh-wide profile, and per-neighbour profiles later?
+18. Option C: the PB's own sleep current and its switch, the no-"done"
+    timeout, and the cold-boot trimming (which POST checks are skipped on the
+    recovery path)?
