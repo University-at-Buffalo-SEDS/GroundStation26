@@ -179,6 +179,14 @@ pub(crate) fn apply_recorded_fill(
         if fill_resume_retirement(state).is_err() {
             return Err(Error::PendingBusy);
         }
+        // A Launch may have been pressed while the fill was prepared: during
+        // the launch no fill starts (launch_lock).
+        #[cfg(test)]
+        crate::fill_recording::tests::before_fill_lock_check(state);
+        if crate::launch_lock::refusal(state, "StartFill").is_some() {
+            state.fill_recording.continuation.lock().unwrap().take();
+            return Err(Error::Locked);
+        }
         handle_command_inner(state, &cmd, None, None);
         state.fill_recording.continuation.lock().unwrap().take();
     }

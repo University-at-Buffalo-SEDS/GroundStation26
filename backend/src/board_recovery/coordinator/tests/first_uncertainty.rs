@@ -24,9 +24,14 @@ async fn retained_first_uncertainty_reconciles_only_identity_then_requires_third
     for board in BOARDS {
         fixture.query(board).await;
     }
+    let recoveries = || crate::launch_lock::valve_board_recoveries_for_test(&fixture.http.state);
+    let before = recoveries();
     let first = fixture.prepare("reset_startup", None).await;
     assert_eq!(fixture.confirm(&first).await.status(), StatusCode::OK);
     assert_eq!(fixture.terminal().await["success"], false);
+    // The commissioning leg failed first: the Valve Board was not reached,
+    // so the launch lock does not end.
+    assert_eq!(recoveries(), before, "VB not reached");
     let marker = fixture
         .http
         .state
@@ -90,6 +95,8 @@ async fn retained_first_uncertainty_reconciles_only_identity_then_requires_third
         counts,
         "no normal target may reset/apply in identity-only attempt"
     );
+    // Identity reconciliation resets no board: the launch lock stays.
+    assert_eq!(recoveries(), before, "reconcile-only");
     let marker = fixture
         .http
         .state
@@ -112,6 +119,7 @@ async fn retained_first_uncertainty_reconciles_only_identity_then_requires_third
     assert_eq!(fixture.confirm(&third).await.status(), StatusCode::OK);
     let op = fixture.terminal().await;
     assert_eq!(op["success"], true, "{op}");
+    assert_eq!(recoveries(), before + 1, "VB reset by the third attempt");
     let marker = fixture
         .http
         .state

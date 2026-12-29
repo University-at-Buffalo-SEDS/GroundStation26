@@ -186,10 +186,13 @@ never locked.
 
 Over the same window the sequences that move valves do not start either (Rylan,
 2026-12-28): `StartFill` (a recorded fill included), `ContinueFillSequence`,
-`NitrogenTest`, `ValveSelfTest` and `Turbocharge` are served disabled and refused (a
-recorded fill answers "StartFill not sent: " and the same text) with
-"Locked during launch: no sequence starts until the launch ends (Cancel, Pause and ABORT
-still work)". `CancelFill`, `PauseFill` and `Abort` stay open.
+`NitrogenTest`, `ValveSelfTest`, `Turbocharge`, and the fill and dump test's
+`StartFillDumpTest` and `OpenDumpForTest` are served disabled and refused with "Locked
+during launch: no sequence starts until the launch ends (Cancel, Pause and ABORT still
+work)". A recorded fill answers "StartFill not sent: " and that text, also when the
+Launch is pressed while the fill is being prepared: the station checks again right
+before the fill starts. `CancelFill`, `PauseFill`, `EndFillDumpTest` and `Abort` stay
+open.
 
 The lock holds while the press is admitted and handled, while it is held for the
 loadcell zero or waits for the quick disconnect, and after the Launch was sent. It ends:
@@ -204,9 +207,10 @@ loadcell zero or waits for the quick disconnect, and after the Launch was sent. 
   it denied a Launch, so a Launch a board did not take ends by the 20 s limit below;
 * when the Valve Board reports that its launch sequence has ended (a report of "not
   running" counts only after it reported the sequence running);
-* with a board recovery that resets the Valve Board (Reset all boards, or a recovery of
-  the Valve Board), once it is under way. A recovery without the Valve Board, such as
-  the flight computer reset, does not end it: the Valve Board's sequence may still run.
+* when a board recovery has actually reset the Valve Board (Reset all boards, or a
+  recovery of the Valve Board). A recovery without the Valve Board, such as the flight
+  computer reset, one the Valve Board refused or that never reached it, a resync and an
+  identity reconciliation do not end it: the Valve Board's sequence may still run.
   Reset all boards is open at Launch once the station's own work has drained and no
   ABORT or valve, actuator or flight command is still owed; the flight computer reset is
   open in every phase;

@@ -258,15 +258,6 @@ pub(super) async fn run_inner(
         .map_err(|_| "Recovery pending marker could not be staged")?;
     verify_marker(state, &fence).await?;
     let generation = advance_verified_recovery_waiting(state, ticket.token, &fence).await?;
-    // Resetting the Valve Board ends its launch sequence, and with it the
-    // launch lock; a recovery without it (an FC reset) does not (launch_lock).
-    if ticket
-        .targets
-        .iter()
-        .any(|target| target.board == Board::ValveBoard && target.operation != OP_RESYNC)
-    {
-        crate::launch_lock::valve_board_recovered(state);
-    }
     let token = Token {
         generation,
         ..ticket.token
@@ -341,6 +332,18 @@ pub(super) async fn run_inner(
             json!({"board": target.board.sender_id(), "result": status, "detail": detail})
         })
         .collect::<Vec<_>>();
+    // A Valve Board actually reset ends its launch sequence, and with it the
+    // launch lock. A recovery without it (an FC reset), one it refused or did
+    // not reach, a resync and identity reconciliation do not (launch_lock).
+    if !reconcile_only
+        && results.iter().any(|(target, result)| {
+            target.board == Board::ValveBoard
+                && target.operation != OP_RESYNC
+                && matches!(result, Ok(BoardResult::Applied(_)))
+        })
+    {
+        crate::launch_lock::valve_board_recovered(state);
+    }
     if let Some(operation) = state
         .board_recovery
         .coordinator

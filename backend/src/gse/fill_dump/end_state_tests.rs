@@ -414,11 +414,14 @@ async fn the_valve_moving_sequences_are_locked_during_launch_but_cancel_pause_an
         TelemetryCommand::NitrogenTest,
         TelemetryCommand::ValveSelfTest,
         TelemetryCommand::Turbocharge,
+        TelemetryCommand::StartFillDumpTest,
+        TelemetryCommand::OpenDumpForTest,
     ];
     let open = [
         TelemetryCommand::CancelFill,
         TelemetryCommand::PauseFill,
         TelemetryCommand::Abort,
+        TelemetryCommand::EndFillDumpTest,
     ];
     let allowed = |state: &AppState, cmds: &[TelemetryCommand]| {
         cmds.iter()

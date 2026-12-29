@@ -26,10 +26,11 @@ async fn partial_reset_all_reports_each_board_and_a_retry_finishes_it() {
     let recoveries = crate::launch_lock::valve_board_recoveries_for_test(&fixture.http.state);
     assert_eq!(fixture.confirm(&ticket).await.status(), StatusCode::OK);
     let operation = fixture.terminal().await;
-    // Reset all boards resets the Valve Board: it ends the launch lock.
+    // The Valve Board refused this reset: its sequence was not ended, so
+    // the launch lock does not end either.
     assert_eq!(
         crate::launch_lock::valve_board_recoveries_for_test(&fixture.http.state),
-        recoveries + 1
+        recoveries
     );
     let applied = |f: &Fixture| {
         f.models
@@ -74,6 +75,11 @@ async fn partial_reset_all_reports_each_board_and_a_retry_finishes_it() {
     assert!(
         late.lock().unwrap().applied >= 1,
         "VB finished by the retry"
+    );
+    // Now the Valve Board was reset: that ends the launch lock.
+    assert_eq!(
+        crate::launch_lock::valve_board_recoveries_for_test(&fixture.http.state),
+        recoveries + 1
     );
 }
 /// cohortE-hitl-36ad0bc cycle 1: every board applied Reset all, but one

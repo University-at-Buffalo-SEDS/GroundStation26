@@ -18,19 +18,21 @@
 //!   cancelled;
 //! * when the Valve Board reports that its launch sequence has ended (after it
 //!   reported it running);
-//! * with a board recovery that resets the Valve Board (Reset all boards, or
-//!   a recovery of the Valve Board), once it is under way. A recovery without
-//!   the Valve Board (the flight computer reset, for one) does not end it: the
-//!   Valve Board's sequence may still run. Recovery is open during a launch:
+//! * when a board recovery has actually reset the Valve Board (Reset all
+//!   boards, or a recovery of the Valve Board). A recovery without it (the
+//!   flight computer reset, for one), one it refused or that never reached it,
+//!   a resync and an identity reconciliation do not end it: the Valve Board's
+//!   sequence may still run. Recovery is open during a launch:
 //!   Reset all boards at Launch once the station's work has drained, the FC
 //!   reset always;
 //! * in any case [`LONGEST_MS`] after the Launch was sent, so Vent and Dump are
 //!   never locked for good.
 //!
 //! The sequences that move valves ([`SEQUENCES`]: Start fill, Continue fill,
-//! the nitrogen test, the valve self test and Supercharge) are refused over
-//! the same window, with [`SEQUENCE_REASON`] (Rylan, 2026-12-28); Cancel fill
-//! and Pause fill stay open.
+//! the nitrogen test, the valve self test, Supercharge, and the fill and dump
+//! test's start and Dump opening) are refused over the same window, with
+//! [`SEQUENCE_REASON`] (Rylan, 2026-12-28); Cancel fill, Pause fill and ending
+//! the fill and dump test stay open.
 //!
 //! Only operator commands are refused. The station's automatic closes, Cancel
 //! fill, the plumbing retraction a Launch waits for and the Launch itself do
@@ -55,14 +57,17 @@ pub(crate) const LONGEST_MS: u64 = 20_000;
 const WAIT_MS: u64 = 2_000;
 
 /// The sequences that move valves, refused from the Launch press until the
-/// launch ends too (Rylan, 2026-12-28). Cancel fill, Pause fill and ABORT stay
-/// open.
-pub(crate) const SEQUENCES: [&str; 5] = [
+/// launch ends too (Rylan, 2026-12-28), and the fill and dump test's start and
+/// its Dump opening. Cancel fill, Pause fill, ending the fill and dump test and
+/// ABORT stay open.
+pub(crate) const SEQUENCES: [&str; 7] = [
     "StartFill",
     "ContinueFillSequence",
     "NitrogenTest",
     "ValveSelfTest",
     "Turbocharge",
+    "StartFillDumpTest",
+    "OpenDumpForTest",
 ];
 
 /// The commands by hand that the lock refuses (action-policy control names).
@@ -146,8 +151,8 @@ pub(crate) fn begin(state: &AppState) {
     lock.recovered.store(lock.recoveries.load(SeqCst), SeqCst);
 }
 
-/// A board recovery that resets the Valve Board is under way
-/// (`board_recovery::coordinator::run`): its launch sequence ends with it.
+/// A board recovery has reset the Valve Board (its result is "reset",
+/// `board_recovery::coordinator::run`): its launch sequence ended with it.
 pub(crate) fn valve_board_recovered(state: &AppState) {
     lock(state).recoveries.fetch_add(1, SeqCst);
 }

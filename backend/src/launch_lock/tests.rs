@@ -34,6 +34,8 @@ fn locked(state: &AppState) {
         C::NitrogenTest,
         C::ValveSelfTest,
         C::Turbocharge,
+        C::StartFillDumpTest,
+        C::OpenDumpForTest,
     ] {
         assert_eq!(
             command_refusal(state, &cmd),
@@ -48,6 +50,7 @@ fn locked(state: &AppState) {
         C::Launch,
         C::CancelFill,
         C::PauseFill,
+        C::EndFillDumpTest,
         C::RetractPlumbing,
     ] {
         assert_eq!(command_refusal(state, &cmd), None, "{cmd:?}");

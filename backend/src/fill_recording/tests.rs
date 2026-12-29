@@ -908,3 +908,57 @@ async fn a_recorded_fill_during_a_launch_is_refused_with_the_lock_reason() {
     let after = tokio::time::timeout(Duration::from_secs(10), start(state.clone(), origin())).await;
     assert!(!matches!(after, Ok(Err(Error::Locked))), "{after:?}");
 }
+
+/// Runs once for its station right before the recorded fill's last launch
+/// lock check (`gse::apply_recorded_fill`).
+type FillHook = (usize, Box<dyn FnOnce(&AppState) + Send>);
+static BEFORE_FILL_LOCK_CHECK: Mutex<Option<FillHook>> = Mutex::new(None);
+pub(crate) fn before_fill_lock_check(state: &Arc<AppState>) {
+    let mut slot = BEFORE_FILL_LOCK_CHECK.lock().unwrap();
+    if slot
+        .as_ref()
+        .is_some_and(|(owner, _)| *owner == Arc::as_ptr(state) as usize)
+        && let Some((_, hook)) = slot.take()
+    {
+        drop(slot);
+        hook(state);
+    }
+}
+
+/// A Launch pressed while a recorded fill is prepared (after the first
+/// checks): the check right before StartFill refuses it with the lock's reason
+/// and no fill output leaves.
+#[tokio::test]
+async fn a_launch_during_the_recorded_fill_preparation_stops_the_fill_before_it_starts() {
+    if crate::operator_queue::isolated_case(
+        module_path!(),
+        "a_launch_during_the_recorded_fill_preparation_stops_the_fill_before_it_starts",
+    ) {
+        return;
+    }
+    let f = Fixture::new(false).await;
+    *BEFORE_FILL_LOCK_CHECK.lock().unwrap() = Some((
+        Arc::as_ptr(&f.state) as usize,
+        Box::new(|state| drop(crate::launch_lock::sent(state))),
+    ));
+    let (status, body) = press(f.state.clone(), Some("fill-token")).await;
+    f.pump();
+    assert!(
+        BEFORE_FILL_LOCK_CHECK.lock().unwrap().is_none(),
+        "the fill reached its last check: {status} {body}"
+    );
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.contains(crate::launch_lock::SEQUENCE_REASON),
+        "{body}"
+    );
+    assert!(
+        f.sent.lock().unwrap().is_empty(),
+        "no fill output: {:?}",
+        f.sent.lock().unwrap()
+    );
+    assert_ne!(
+        f.state.gse.lock().unwrap().engine.status.phase,
+        gse_sequence::Phase::Filling
+    );
+}
