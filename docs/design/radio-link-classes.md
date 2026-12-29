@@ -1,7 +1,7 @@
 # Content-agnostic radio link (design note)
 
-Status: **design only, for Rylan's approval.** Revision 2 answers the
-independent review; the mapping table is at the end. Nothing here is implemented,
+Status: **design only, for Rylan's approval.** Revisions 2 and 3 answer the
+independent review and re-review; the mapping table is at the end. Nothing here is implemented,
 built or flashed. Every Launch-path change and every ABORT-timing change is
 listed in sections 9 and 10, each with before and after. Approved in scope by
 Rylan (msg540 C and B), then refined by msg541 (the driver only schedules
@@ -288,7 +288,16 @@ router, so each board declares its own. To keep VB, AB, FC and PB unchanged:
 
 - **ABORT at −2 and FLIGHT_STATE at −1** are declared only on the GS, RRLS,
   RF and gateway routers.
-- **VB, AB, FC and PB** keep today's classes.
+- **VB, AB, FC and PB** keep today's classes: ABORT and FLIGHT_COMMAND both
+  at −1 (VB `telemetry.c:610-611`, AB `567-568`, PB `224-225`, FC
+  `410-411`).
+  - There, "lower class first" changes nothing (both are −1), and ABORT and
+    Launch tie by queue order, as today.
+  - **"ABORT beats an old Launch" holds on GS, RRLS, RF and gateway only.**
+- **The urgent-band exemption from the priority-burst cap** (3.5) is a router
+  option, `urgent_burst_exempt`. It is enabled on the GS, RRLS, RF and
+  gateway only. All seven routers declare urgent classes, so an ungated
+  exemption would reach VB, AB, FC and PB too (open question 15).
 - **On every board**, the batch levels and ABORT protections that replace
   today's name rules (3.1) are declared so that they reproduce today's
   behaviour.
@@ -358,14 +367,42 @@ Rules inside SEDSnet:
     (`rx_item.rs:401-405`).
   - So byte-identical copies repeated for longer than about 512 station
     originations would be dropped at an RF that never got an earlier copy.
-  - `EachWindow` therefore re-originates: it takes a new origin and reliable
-    sequence, and retires the old pending state. It does so when the
-    sender's origin sequence has advanced by `reoriginate_after` (default
-    256, half the smallest embedded window), or when the reliable send
-    reports Exhausted, whichever comes first.
-  - Each re-origination is a new delivery. A board that already shows Aborted
-    treats a further ABORT as a no-op, as it does with today's manual
-    re-sends. Test 2(e) checks this on every board.
+  - **Recommended trigger: Exhausted only.** `EachWindow` re-originates when
+    the reliable send reports Exhausted, that is, once SEDSnet has given up.
+    That keeps the no-needless-repeats rule.
+    - It takes a new origin and reliable sequence, and retires the old
+      pending state.
+    - **It keeps the original header timestamp** (time_epoch + timestamp).
+      So `board_recovery_manual_time_retired` still retires a copy that
+      lands after a Reset, and boards can tell it is the same Abort.
+    - Every copy is then less than one reliable span (4.8 s at the station's
+      400 ms × 12) past its origination. The stale drop needs more than 512
+      station originations inside that span, which is over 100 per second.
+      The station counts its origination rate and logs loudly above 50 per
+      second.
+  - **Optional extra trigger** (open question 13): re-originate also after
+    `reoriginate_after` = 256 originations. That re-sends before SEDSnet has
+    given up, so it is **an exception to the no-needless-repeats rule** for
+    Rylan to decide. It is not needed at the station's rates.
+  - **A re-originated ABORT is a new delivery, and it is not a no-op on VB
+    and AB today** (re-review H3).
+    - VB `thread_comm_request_manual_abort_original_utc`
+      (`ValveBoard26 Core/Src/thread_comm.c:842-853`) calls
+      `thread_comm_latch_abort_locked(1, …)` every time. With
+      `new_manual_intent = 1` this bumps `g_thread_comm_recovery_epoch`
+      even when already latched (`:175-183`), resets the safety report,
+      re-runs `g_manual_stop_apply` and invalidates older queries and
+      tickets.
+    - AB does the same (`ActuatorBoard26 thread_comm.c:702-715`).
+    - Each re-origination would make readback or recovery requests that
+      carry `expected_abort_epoch` stale, which risks a livelock under loss.
+  - **Required VB/AB firmware change (A20):** when the board is already
+    latched by a manual ABORT with the **same original UTC timestamp**, a
+    re-delivered ABORT is acknowledged but does not bump the epoch, reset the
+    report, re-apply the stop or invalidate tickets. A manual ABORT with a
+    new timestamp (a real new press) behaves as today.
+    - Without A20, re-origination must stay off. A long blackout could then
+      lose the repeated ABORT at RF to the stale drop.
 - **Companions.** A companion is pulled right after its leader in the same pull
   batch when it fits. Its link class is raised to the leader's class for that
   write only. This is the ABORT + FLIGHT_STATE=15 pair (G9, G14).
@@ -855,8 +892,19 @@ that keeps every bound in sections 9–11 equal to the fixed plan's.
   - `next`: the next owner, per the sender's table;
   - `backlog`: log₂ of the bytes it has due.
 
-**Rule Y1, safety re-entry.**
+**Rule Y1, safety re-entry and reservation keeping.**
 
+- **Reservation keeping** (re-review H1). A non-Safety write that starts
+  before `open_X`, that is in an early-start extension, is admitted only if
+  it **ends by `L_X`**. The safety budget then still fits by `deadline_X`
+  after it.
+  - Without this, a station that started at about 24 ms could fill
+    24 → 200 ms with data. An ABORT queued at 25 ms would then wait for the
+    next opening (about 331 ms; first copy 391–405 ms), and a Launch likewise
+    (about 330 ms, against L1's 250 ms).
+  - From `open_X` onward, writes are admitted as in the fixed plan. A frame
+    queued at t ≥ `open_X` then waits at most until the next turn's opening,
+    which is ≤ P.
 - After its E or YIELD, X sends no Bulk or Normal frames this turn.
 - X **may still send Safety- and Control-class frames** that start by `L_X`
   and end by `deadline_X`, exactly as in the fixed plan. An ABORT or Launch
@@ -865,6 +913,14 @@ that keeps every bound in sections 9–11 equal to the fixed plan's.
 - The root has no re-entry. Its frames queued after its E wait for its next
   burst, at most one period. Today they also wait up to one period after its
   60 ms write window closes.
+  - **The knock-on for Launch.** An FC Launch receipt that arrives just after
+    RF's early E waits up to 250 ms + span. The Launch round trip then exceeds
+    the station's 400 ms retransmit more often, which means more absorbed and
+    re-receipted FLIGHT_COMMAND retransmits.
+  - **Option for Rylan** (open question 16): RF never sends E before its
+    60 ms write window ends. Receipts arriving in 0–60 ms then always go in
+    the same burst. The station's early start shrinks to "after RF's air
+    ends", which is earlier than 106 ms only when RF's last write was short.
 
 **Rule Y2, early start.** Y, the successor of X, may start before `open_Y`
 only when all of these hold:
@@ -929,9 +985,11 @@ Invariants for every node X in turn `seq`:
 - **A lost E or YIELD** costs only the early start.
 - **A late or duplicated yield** carries an old `seq` and is ignored.
 - **Safety bound.**
-  - A Safety frame queued at X at time t goes at once if t ≤ `L_X` in X's
-    window (Y1). Otherwise it goes in X's next window, whose start is never
-    later than its fixed opening.
+  - A Safety frame queued at X at time t, before `L_X` in X's window, goes
+    at once. At worst it waits until a running write ends, and Y1 makes that
+    ≤ `L_X` in an extension.
+  - Otherwise it goes in X's next window, whose start is never later than its
+    fixed opening.
   - This is exactly the fixed-plan behaviour, so every worst case and mean in
     section 11 is the fixed plan's.
 
@@ -1148,7 +1206,7 @@ FLIGHT_STATE write and the Launch FLIGHT_COMMAND, with their receipts.
 | L2 | Who orders Launch frames on the radio | GS driver content rules: `radio_lane_priority` → 255 for `RECOVERY_CONTROL_TYPES`, `urgent_control` first in the control lane, `is_radio_batch_command` batching, control-capacity loans (`radio_io.rs:66-200`, `comms.rs:229-340`) | SEDSnet order from declarations: FLIGHT_STATE and FLIGHT_COMMAND scheduling class −1, link class Control, IMMEDIATE; ABORT −2 goes first (keeps "ABORT beats old Launch") |
 | L3 | Station window placement | control frames go after an owed Abort until 126 ms, then in window order | the same rule, by class: an owed Safety frame goes first (it is pulled first); Launch frames follow in the same write if they fit (see the note below) |
 | L4 | RF RX de-dup of Launch frames | type-list filter on FLIGHT_COMMAND/FLIGHT_STATE: key (type, len, CRC32), 8 entries, 1 s, silently dropped (`telemetry.c:596-619`) | SEDSnet anti-replay by origin epoch and sequence (512 entries); a duplicate is **re-receipted** at most once per R ≤ 200 ms (3.4) and not delivered twice. This changes RF's responses |
-| L5 | RF TX of the FC's Launch receipts downlink | RF ACK contracts, borrowed ACK, 7:1 control streak (R6, R8, R9). A receipt that misses RF's 60 ms write window waits ≤ 200 ms | SEDSnet order (receipts class 0, IMMEDIATE) pulled into RF's burst. A receipt that misses the burst, or arrives after RF's early E (RF has no re-entry), waits ≤ 250 ms + span |
+| L5 | RF TX of the FC's Launch receipts downlink | RF ACK contracts, borrowed ACK, 7:1 control streak (R6, R8, R9). A receipt that misses RF's 60 ms write window waits ≤ 200 ms | SEDSnet order (receipts class 0, IMMEDIATE) pulled into RF's burst. A receipt that misses the burst, or arrives after RF's early E (RF has no re-entry), waits ≤ 250 ms + span. Knock-on: more Launch round trips over 400 ms, so more absorbed and re-receipted FLIGHT_COMMAND retransmits. Option: no RF E before 60 ms (OQ 16) |
 | L6 | RF retry suppression of Launch retransmits | byte compare against queued copies (R7) | SEDSnet does not queue a retransmit whose original has not been pulled (3.4) |
 | L7 | Bytes on the wire | `A5 5A len` + RR marker (1 B) + frame | `B5 5x len/flags` + frame (−1 B) |
 | L8 | Time sync used by the clock-step fix | RF watches priority-254 frames for the TX-complete stamp | RF watches the `timing_sensitive` hint; same stamp path (`seds_router_note_frame_sent`) |
@@ -1156,7 +1214,7 @@ FLIGHT_STATE write and the Launch FLIGHT_COMMAND, with their receipts.
 | L10 | Beacon | carries RF's FLIGHT_STATE | does not; nothing on the Launch path read it |
 | L11 | Batch exemption on **every board** (CAN, umbilical, radio) | by name and priority: ABORT, COMMAND, `*_COMMAND`, schema priority ≥ 128 are never batched (`config/shared.rs:73-76`, `batch_tx.rs:119`) | by declaration: each such type is declared IMMEDIATE in the SEDS schema; a type the application lists without its declaration fails the build (3.1). Intended: no behavioural change on VB/AB/FC/PB |
 | L12 | FLIGHT_STATE scheduling class | data, ordered by schema priority | −1 (urgent) on GS, RRLS, RF and gateway only; VB, AB, FC and PB unchanged. On those four routers, Launch FLIGHT_STATE goes ahead of network control and data |
-| L13 | Urgent band and the priority-burst cap (M4) | `MAX_PRIORITY_BURST` can serve an old low-priority item after 8 high-priority ones | the urgent band is exempt, on routers that declare urgent classes (GS, RRLS, RF, gateway) |
+| L13 | Urgent band and the priority-burst cap (M4) | `MAX_PRIORITY_BURST` can serve an old low-priority item after 8 high-priority ones, on all seven routers | the urgent band is exempt **only where the router option `urgent_burst_exempt` is on: GS, RRLS, RF, gateway**. VB, AB, FC and PB unchanged (all seven declare urgent classes, so it is gated per router) |
 
 Note to L3: a Launch frame is a reliable command, about 60–90 B (synthetic
 estimate). A full station write holds 297 B. A Launch queued with no Abort
@@ -1183,7 +1241,7 @@ class.
 | A2 | Station safety budget, window | pair 120 B; window 106 → 173 ms; latest open 126 | pair 248 B; window 106 → 200 ms; latest open 125 (139 for a real 183 B pair) |
 | A3 | RRLS slot | 88 B, 164 → 205 ms | 200 B, 191 → 255 ms |
 | A4 | Overrun | a real pair admitted after 112 ms runs past 173 ms into the RRLS slot; a real RRLS repeat runs 8.5 ms into RF's next burst | impossible: admission by actual size against the deadline; refused and logged if it would not fit |
-| A5 | Same-turn RRLS repeat | fails for a real-size pair (its air ends at 166.3 ms, after the RRLS opens at 164) | works (ends at 166.3 ms, RRLS opens at 191) |
+| A5 | Same-turn RRLS repeat | fails for a real-size pair (its air ends at 166.3 ms, after the RRLS opens at 164) | works for pairs whose air ends before about 185 ms (the RRLS opens at 191, less its receive and hand-off time); for example a real pair admitted at 106 ends at 166.3. A real pair admitted late (at 139 it ends at 199.3) is repeated the next turn, within the RRLS's 1 s hold |
 | A6 | Copy cadence | one per 200 ms window (5/s) | one per 250 ms window (4/s), same stop rules, run by the application (section 6) |
 | A7 | +110/+220 ms FLIGHT_STATE copies | land in the next one or two 200 ms windows | same offsets; land in the next one or two 250 ms windows (one copy per window) |
 | A8 | Heard-gap jitter (grid unlocked) | ABORT re-sends start 0–20 ms into the gap, or 0–40 ms free-running | every retransmitted frame (the `retransmission` hint), not only ABORT |
@@ -1196,8 +1254,9 @@ class.
 | A15 | Pair write | `send_abort_pair_tracked` checks types | companion pulled with its leader in one write |
 | A16 | First write never out of turn | yes | yes (unchanged) |
 | A17 | ABORT protections on **every board** | by name: never force-completed, exhaustion reported, routed to all known sides when unrouted (`forwarded_receipts.rs:355,376`, `reliable_timeouts.rs:292`, `routing_api.rs:298`) | declared properties in the SEDS schema; missing → build failure and a start-up fault that blocks arming (3.1). Intended: identical behaviour |
-| A18 | ABORT scheduling class | −1 on RF and gateway; default elsewhere | −2 on GS, RRLS, RF and gateway (ABORT before Launch); VB, AB, FC and PB unchanged |
-| A19 | Urgent band and the burst cap | as L13 | as L13 |
+| A18 | ABORT scheduling class | ABORT and FLIGHT_COMMAND −1 on RF, gateway, VB, AB, PB and FC (tie by queue order) | −2 on GS, RRLS, RF and gateway (ABORT before Launch there); VB, AB, PB and FC unchanged at −1, where ABORT and Launch still tie by queue order |
+| A19 | Urgent band and the burst cap | as L13 | as L13 (gated to GS, RRLS, RF, gateway) |
+| A20 | VB/AB handling of a re-delivered manual ABORT (needed for re-origination, 3.4) | every manual ABORT delivery re-latches with new intent: bumps the recovery epoch, resets the safety report, re-applies the stop, invalidates tickets (`ValveBoard26 thread_comm.c:842-853, 175-183`; `ActuatorBoard26 thread_comm.c:702-715`) | a delivery with the same original UTC timestamp as the current latch is acknowledged only; a new timestamp behaves as today. **This is an ABORT-path firmware change on VB and AB.** Without it, re-origination stays off |
 
 ---
 
@@ -1413,8 +1472,9 @@ boards use SEDSnet main).
      - (e) a companion follows its leader in one batch;
      - (f) a duplicate is re-receipted at most once per R, and R is checked
        against the side's shortest sender retransmit interval;
-     - (f2) an `EachWindow` repeat re-originates after 256 originations and
-       on Exhausted;
+     - (f2) an `EachWindow` repeat re-originates on Exhausted (and after 256
+       originations only if that option is enabled), keeping the original
+       header timestamp;
      - (f3) `validate_required_properties` reports a missing property;
      - (f4) an urgent frame is never held by the priority-burst cap;
      - (g) the FC feature set builds with no link code (size check);
@@ -1422,8 +1482,10 @@ boards use SEDSnet main).
    - Released by tag; check crates.io and PyPI.
 2. **GS + RRLS** (one branch).
    - **Fail-first first**, against today's code:
-     - (e) on every board, a second ABORT delivered after Aborted is a no-op
-       (needed by re-origination, 3.4);
+     - (e) on VB and AB, a second delivery of the same manual ABORT (same
+       original timestamp) leaves the recovery epoch, the report and the
+       tickets unchanged. This **fails today** (A20) and must pass after the
+       VB/AB change. A new timestamp must still bump the epoch;
      - (f) a schema that names ABORT without its required properties fails
        code generation (3.1);
      - (a) `abort_pair_fits…` with a 96 B reason must fail against the
@@ -1465,8 +1527,9 @@ boards use SEDSnet main).
    command launch diagnostic). Expected differences, each justified:
    - admission-to-air latency bounds widen by 50 ms (L1), and RF receipt
      waits by 50 ms (L5);
-   - no change at all on VB, AB, FC and PB from L11 and A17 (declarations
-     reproduce today); any difference there blocks landing;
+   - no change at all on VB, AB, FC and PB from L11, L13 and A17
+     (declarations reproduce today; the burst exemption is gated off), other
+     than A20 on VB and AB; any other difference there blocks landing;
    - FLIGHT_STATE ahead of network control on GS, RRLS, RF and gateway
      (L12);
    - any test asserting radio lane priorities by type (`radio_lane_priority`,
@@ -1502,7 +1565,8 @@ boards use SEDSnet main).
   A byte-identical repeat older than the window floor is dropped with no
   delivery and no receipt. Mitigation: re-origination (3.4). Tested with long
   blackouts plus normal traffic (section 12). The residual risk is a repeated
-  ABORT delivery, which boards treat as a no-op (test 2(e)).
+  ABORT delivery. Today that is **not** a no-op on VB and AB: it bumps the
+  recovery epoch. A20 is needed first (test 2(e)).
 - **Declaration completeness.** A type left out of the IMMEDIATE list would
   start batching on that board (L11). Mitigation: the build check and the
   deployment lint (3.1).
@@ -1546,13 +1610,24 @@ boards use SEDSnet main).
     envelope shrinks to mesh control? (Out of scope here.)
 12. Mixed RFD900x and LR2021 fleets: which bridge option (LR2021 plan,
     section 6)?
-13. Re-origination of long repeats every 256 station originations or on
-    Exhausted (3.4): this accepts repeated ABORT deliveries as no-ops. OK?
+13. Re-origination of long ABORT repeats (3.4).
+    - Approve the Exhausted-only trigger, together with the VB/AB firmware
+      change A20 (a re-delivered manual ABORT with the same original
+      timestamp does not bump the recovery epoch)?
+    - Also allow the 256-originations trigger? That would be an exception to
+      the no-needless-repeats rule.
+    - Or keep re-origination off, and accept a possible stale drop at RF
+      after very long blackouts?
 14. The loud-failure check for missing declarations: schema code generation
     plus a start-up fault plus the GS lint (3.1). Is that enough, or should
     the start-up check also block the board's SEDSnet traffic?
-15. Classes −2/−1 for ABORT/FLIGHT_STATE only on GS, RRLS, RF and gateway,
-    leaving VB, AB, FC and PB unchanged (L12, A18)?
+15. Classes −2/−1 for ABORT/FLIGHT_STATE, and the urgent-band burst
+    exemption, only on GS, RRLS, RF and gateway, leaving VB, AB, FC and PB
+    unchanged (L12, L13, A18)? Or make the burst exemption an all-board
+    change?
+16. RF's early hand-back: allow RF to send E before its 60 ms write window
+    ends (more station uplink), or not before 60 ms (Launch receipts never
+    wait a period because of it; L5)?
 
 ---
 
@@ -1660,3 +1735,12 @@ plan:       rf_next = P + 14 − 4;  st_open = 115 + 4 + 1 − 14;  rrls_dead = 
 | LOW AtOffsets in no_std | 3.4, 6 | A fixed `[u16; 4]` |
 | LOW repeat RAM | 3.7 | About 850 B including the retained frames |
 | LOW "absorbed as complete" | 3.4 | Counts as the window's write, not as reliable delivery |
+
+### Revision 3 (re-review)
+
+| Re-review item | Where it is addressed | Change |
+|---|---|---|
+| H1 an early-start extension could fill the reservation | 5.3 Y1 (reservation keeping), 5.4 safety bound, L5, OQ 16 | A non-Safety write starting before `open_X` must end by `L_X`; the knock-on for Launch receipts is noted, with the option of no RF E before 60 ms |
+| H3 a re-delivered ABORT bumps the epoch on VB/AB | 3.4, A20, test 2(e), Risks, OQ 13 | Exhausted-only trigger, keeping the original header timestamp; the VB/AB change A20 is required, otherwise re-origination stays off; the 256 trigger is listed as an exception to the no-needless-repeats rule |
+| H4 board class facts, burst exemption on all boards | 3.2, L13, A18, A19, launch gate, OQ 15 | A18's "before" column corrected (−1 on all boards); "ABORT beats old Launch" stated for GS/RRLS/RF/gateway only; the burst exemption is gated per router |
+| LOW A5 late pairs | A5 | Same-turn repeat only for pairs ending before about 185 ms; later pairs are repeated the next turn |
