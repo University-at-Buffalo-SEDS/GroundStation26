@@ -195,6 +195,18 @@ impl Capacity {
             }
             .slot_write_impossible(bytes as u64, safety, wall, virtual_ms)
         })
+}
+    /// Whose safety slot a write admitted at `wall` went in, and the ms into
+    /// the turn it was checked at (None off the locked grid). For the
+    /// writers' over-budget check (slot_grid::note_safety_write), which is
+    /// diagnostic only.
+    pub(crate) fn safety_slot_at(
+        &self,
+        wall: Instant,
+        virtual_ms: Option<u64>,
+    ) -> Option<(super::super::slot_grid::SlotOwner, u64)> {
+        let (_, phase, window) = self.gate()?.slot_window(wall, virtual_ms)?;
+        Some((window.owner, phase))
     }
     /// This link writes in slots and the grid is locked now (any frame kind).
     pub(crate) fn turn_slots_locked(&self, wall: Instant, virtual_ms: Option<u64>) -> bool {

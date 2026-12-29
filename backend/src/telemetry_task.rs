@@ -5,6 +5,8 @@ mod abort_fence_refusal_tests;
 #[cfg(test)]
 mod abort_frame_size_tests;
 #[cfg(test)]
+mod abort_slot_budget_tests;
+#[cfg(test)]
 mod fc_seed_ingest_tests;
 #[cfg(test)]
 mod flight_command_order_tests;

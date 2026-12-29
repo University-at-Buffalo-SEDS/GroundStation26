@@ -177,6 +177,52 @@ fn abort_pair_fits_the_station_window_and_the_abort_fits_the_rrls_slot() {
 }
 
 #[test]
+fn over_budget_safety_writes_are_counted_and_logged_rate_limited() {
+    // Within budget: nothing.
+    assert_eq!(over_budget(SlotOwner::Station, ABORT_PAIR_BYTES), None);
+    assert_eq!(over_budget(SlotOwner::Rrls, RRLS_SLOT_BYTES), None);
+    assert!(!note_safety_write(
+        SlotOwner::Rrls,
+        RRLS_OPEN_MS,
+        RRLS_SLOT_BYTES,
+        1
+    ));
+    // Over it: each owner by its own budget, and every write is counted.
+    assert_eq!(
+        over_budget(SlotOwner::Station, ABORT_PAIR_BYTES + 1),
+        Some(ABORT_PAIR_BYTES)
+    );
+    assert_eq!(
+        over_budget(SlotOwner::Rrls, RRLS_SLOT_BYTES + 1),
+        Some(RRLS_SLOT_BYTES)
+    );
+    let before = over_budget_writes();
+    assert!(note_safety_write(
+        SlotOwner::Station,
+        ABORT_LATEST_OPEN_MS,
+        ABORT_PAIR_BYTES + 80,
+        5
+    ));
+    assert!(note_safety_write(
+        SlotOwner::Rrls,
+        RRLS_OPEN_MS,
+        RRLS_SLOT_BYTES + 40,
+        6
+    ));
+    assert!(over_budget_writes() >= before + 2);
+    // The log: the first line, then at most one per OVER_BUDGET_LOG_EVERY_MS.
+    assert!(over_budget_log_due_after(0, 0));
+    assert!(!over_budget_log_due_after(
+        1_001,
+        1_000 + OVER_BUDGET_LOG_EVERY_MS - 1
+    ));
+    assert!(over_budget_log_due_after(
+        1_001,
+        1_000 + OVER_BUDGET_LOG_EVERY_MS
+    ));
+}
+
+#[test]
 fn beacon_parses_and_rejects_others() {
     assert_eq!(
         parse_beacon(&[0x52, 0x42, 1, 7, 3, 15]),

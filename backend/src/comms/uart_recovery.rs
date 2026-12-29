@@ -27,6 +27,9 @@ impl UartComms {
         let link_header = self.raw_uart_frame_wait.framing.header_bytes();
         let mut serviced_frames = 0;
         let mut progress = BackgroundProgress::default();
+        // Safety-slot writes made, checked against their budget once the
+        // writer's lock is released (diagnostic only).
+        let mut safety_writes = Vec::new();
         while serviced_frames
             < if mode_only || primary_background || budget_only {
                 1
@@ -582,6 +585,24 @@ impl UartComms {
                 io_result?;
                 Ok(())
             })();
+            // On the locked grid a bypassing mesh write is an Abort in the
+            // safety slot, admitted by the slot's budget, not its length.
+            if result.is_ok()
+                && let Some((owner, phase)) = write_state
+                    .radio_capacity
+                    .as_ref()
+                    .filter(|cap| {
+                        cap.turn_bypassed() && cap.turn_slots_locked(capacity_wall, capacity_clock)
+                    })
+                    .and_then(|cap| cap.safety_slot_at(capacity_wall, capacity_clock))
+            {
+                safety_writes.push((
+                    owner,
+                    phase,
+                    slot_bytes as u64,
+                    slot_grid::local_ms(capacity_wall, capacity_clock),
+                ));
+            }
             if let Some(cap) = write_state.radio_capacity.as_mut() {
                 cap.set_turn_bypass(false);
             }
@@ -606,6 +627,9 @@ impl UartComms {
                 .finish_bounded_transmission(transmission, result.is_ok());
             result?;
             serviced_frames += frame_count;
+        }
+        for (owner, phase, bytes, local) in safety_writes {
+            slot_grid::note_safety_write(owner, phase, bytes, local);
         }
         Ok(progress)
     }

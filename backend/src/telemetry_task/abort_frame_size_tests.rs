@@ -16,6 +16,25 @@ type Wire = Arc<Mutex<VecDeque<Vec<u8>>>>;
 /// The canonical ABORT frames the station put on the radio after `queue`,
 /// and the ABORT payloads the FC received.
 fn radio_abort(queue: impl FnOnce(&Arc<Router>)) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let (frames, received) = radio_capture("GS", |_, _| {}, queue);
+    let abort = crate::telemetry_schema::data_type("ABORT");
+    let frames = frames
+        .into_iter()
+        .filter(|frame| {
+            sedsnet::wire_format::peek_frame_info(frame).is_ok_and(|info| info.envelope.ty == abort)
+        })
+        .collect();
+    (frames, received)
+}
+
+/// Every frame a station router with sender `sender` put on the radio side
+/// toward the FC after `queue` (after `setup` saw both routers, before
+/// discovery), and the ABORT payloads the FC received.
+pub(super) fn radio_capture(
+    sender: &str,
+    setup: impl FnOnce(&Arc<Router>, &Router),
+    queue: impl FnOnce(&Arc<Router>),
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let _tuning = crate::RUNTIME_TUNING_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -26,7 +45,7 @@ fn radio_abort(queue: impl FnOnce(&Arc<Router>)) -> (Vec<Vec<u8>>, Vec<Vec<u8>>)
     let now = Arc::new(AtomicU64::new(1_000));
     let (gs_clock, fc_clock) = (now.clone(), now.clone());
     let gs = Arc::new(Router::new_with_clock(
-        RouterConfig::new([]).with_sender("GS"),
+        RouterConfig::new([]).with_sender(sender),
         Box::new(move || gs_clock.load(Ordering::Relaxed)),
     ));
     let received: Arc<Mutex<Vec<Vec<u8>>>> = Default::default();
@@ -66,16 +85,14 @@ fn radio_abort(queue: impl FnOnce(&Arc<Router>)) -> (Vec<Vec<u8>>, Vec<Vec<u8>>)
         },
         opts,
     );
-    let mut abort_frames = Vec::new();
+    setup(&gs, &fc);
+    let mut sent = Vec::new();
     let mut pump = |watch: bool| {
         for _ in 0..8 {
             let frames: Vec<_> = to_fc.lock().unwrap().drain(..).collect();
             for frame in frames {
-                if watch
-                    && sedsnet::wire_format::peek_frame_info(&frame)
-                        .is_ok_and(|info| info.envelope.ty == abort)
-                {
-                    abort_frames.push(frame.clone());
+                if watch {
+                    sent.push(frame.clone());
                 }
                 let _ = fc.rx_packed_from_side(&frame, fc_side);
                 let _ = fc.process_all_queues();
@@ -103,7 +120,7 @@ fn radio_abort(queue: impl FnOnce(&Arc<Router>)) -> (Vec<Vec<u8>>, Vec<Vec<u8>>)
     }
     sedsnet::config::set_runtime_tuning_config(previous).unwrap();
     let received = received.lock().unwrap().clone();
-    (abort_frames, received)
+    (sent, received)
 }
 
 /// A chunked ABORT would show up as SDT chunks, not as a canonical ABORT

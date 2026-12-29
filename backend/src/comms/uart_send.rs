@@ -753,6 +753,31 @@ impl UartComms {
                 }
             }
         }
+        // On the locked grid a bypassing write is an Abort-critical write in
+        // the safety slot, admitted by the slot's budget, not its length:
+        // its length is checked once it is written and the writer's lock is
+        // released (diagnostic only: nothing sent, or when, changes).
+        let safety_slot = (bypass
+            && slots_locked
+            && accepted > 0
+            && matches!(self.protocol, SerialProtocol::RawUart))
+        .then(|| {
+            write_state
+                .radio_capacity
+                .as_ref()
+                .and_then(|cap| cap.safety_slot_at(capacity_wall, capacity_clock))
+        })
+        .flatten();
+        drop(write_state);
+        if let Some((owner, phase)) = safety_slot {
+            slot_grid::note_safety_write(
+                owner,
+                phase,
+                (len + RAW_UART_FRAME_HEADER_SIZE + follower_framed.as_ref().map_or(0, Vec::len))
+                    as u64,
+                slot_grid::local_ms(capacity_wall, capacity_clock),
+            );
+        }
         io_result
             .map(|()| {
                 let overhead =

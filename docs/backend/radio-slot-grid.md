@@ -12,7 +12,8 @@ Code: `backend/src/comms/mac_policy.rs` (the radio-independent MAC policy: turn
 plan and link metric), `backend/src/comms/slot_grid.rs` (the RFD backend:
 windows, write cursor, clock, lock, beacon), `backend/src/comms/rfd_capacity.rs`
 (`TurnGate::slot_gate`), Abort handling in `backend/src/comms/air_turn.rs`.
-Tests: `slot_grid_tests.rs`, `mac_policy.rs`. RF side: RFBoard26
+Tests: `slot_grid_tests.rs`, `mac_policy.rs`,
+`telemetry_task/abort_slot_budget_tests.rs` (the Abort's real size). RF side: RFBoard26
 `docs/rfd900-air-budget.md`, `Core/Inc/radio_turn_grid.h`.
 
 ## The turn
@@ -66,6 +67,81 @@ the grid's error budgets (`Grid`). `window_guards_hold` and
 modem model with random host latency and setup jitter) check it. The Abort
 pair is 112 B (ABORT 79 B + FLIGHT_STATE 33 B with envelope and UART header),
 checked by `abort_pair_fits_the_station_window_and_the_abort_fits_the_rrls_slot`.
+That check packs a 27 B reason without the router's origin field and with
+small varints; the real worst case is larger (next section).
+
+### Abort size against the budgets (known gap)
+
+Admission into a safety slot (`TurnGate::safety_slot_open`, and the Abort
+bypass in `uart_send.rs` / `uart_recovery.rs`) checks the budget constants
+(`abort_bytes`: `ABORT_PAIR_BYTES` = 120 B for the GS, `RRLS_SLOT_BYTES` =
+88 B for the RRLS), not the length of the write, and the write goes out whole.
+`telemetry_task/abort_slot_budget_tests.rs` measures every ABORT form through
+a real router with the GS's AV-bay radio side options (origin stamped,
+reliable header as that side configures it), sent by the GS and by the RRLS:
+the operator's untimed and known-UTC Stop, both automatic reasons
+("Safety Task Abort Command Issued", "Tank overpressure abort"), a reason at
+the 96 B cap (`MAX_ABORT_PAYLOAD_BYTES`, including a cut inside a multi-byte
+character) and the command path; and the Aborted FLIGHT_STATE (15). The
+per-packet fields are then taken at their widest: u64 timestamp, time epoch
+65534, nonce 65535, a stamped origin, and all 8 other SEDS nodes frozen as
+end-to-end recipients in the wire contract (8 B each; the test bay has one
+peer, the FC). The reliable header stays as the radio side sends it: the
+contract declares it, but the side runs no hop sequencing, so it is the flags
+byte alone. Each frame is wrapped as the writer wraps it: RR envelope
+(self-checked +1 B, CRC form +5 B) and UART header (+4 B).
+
+Recorded 2026-12-29 (SEDSnet 11.0.0); write = RR envelope + UART header,
+"worst" with the widest fields above. GS and RRLS senders give the same write
+sizes (an RRLS's automatic ABORT carries sender GS and goes out with its
+origin unstamped, 2 B shorter on the wire).
+
+| Frame | SDK frame (B) | Payload (B) | Write, measured: self-checked / CRC (B) | Write, worst: self-checked / CRC (B) |
+| --- | --- | --- | --- | --- |
+| Manual Stop, untimed | 81 | 21 | 86 / 90 | 155 / 159 |
+| Manual Stop, known UTC (i64::MAX ms, epoch 65534) | 91–93 | 22 | 96–98 / 100–102 | 156 / 160 |
+| Automatic, "Safety Task Abort Command Issued" | 114–116 | 51 | 119–121 / 123–125 | 185 / 189 |
+| Automatic, "Tank overpressure abort" | 105–107 | 42 | 110–112 / 114–116 | 176 / 180 |
+| Automatic, reason cut at the 96 B cap | 159–161 | 96 | 164–166 / 168–170 | 230 / 234 |
+| Automatic, cap cut inside a 4-byte character (93 B) | 156–158 | 93 | 161–163 / 165–167 | 227 / 231 |
+| Command path ("Manual Abort Command Issued", no contract, unstamped) | 78 | 27 | 83 / 87 | 93 / 97 |
+| FLIGHT_STATE = 15 (i64::MAX ms, epoch 65534) | 51 | 1 | 56 / 60 | 114 / 118 |
+
+Against the budgets (write span = `slot_grid::write_span_us`, the formula
+`mac_policy` plans with):
+
+| Write | Bytes | Budget | Span | Checked at | Air ends by | Deadline |
+| --- | --- | --- | --- | --- | --- | --- |
+| Worst ABORT (RRLS repeat) | 234 | 88 (`RRLS_SLOT_BYTES`) | 71.1 ms | 164 ms | 235.1 ms | 205 ms |
+| Largest measured ABORT | 170 | 88 | 57.5 ms | 164 ms | 221.5 ms | 205 ms |
+| Worst Abort pair | 352 | 120 (`ABORT_PAIR_BYTES`) | 105.6 ms | 126 ms (`ABORT_LATEST_OPEN_MS`) | 231.6 ms | 173 ms |
+| Largest measured pair (CRC) | 230 | 120 | 70.2 ms | 126 ms | 196.2 ms | 173 ms |
+| Budgets themselves | 88 / 120 | | 40.1 / 46.9 ms | 164 / 126 ms | 204.1 / 172.9 ms | 205 / 173 ms |
+
+Even the smallest real ABORT write (83 B, the command path) is only just
+inside the RRLS's 88 B; every contract-carrying ABORT is over it, and every
+real pair is over 120 B. Under the current plan an over-budget Abort written
+at the latest check runs past its deadline into the next node's air.
+
+`abort_worst_case_is_recorded` asserts these worst-case values, so any change
+to the frame (either way) fails it until the record (the test's constants and
+this section) is updated. `abort_worst_case_fits_the_slot_budgets` is the
+assertion the turn-plan redesign turns on: worst-case ABORT ≤
+`RRLS_SLOT_BYTES` and worst-case pair ≤ `ABORT_PAIR_BYTES`, each ending on air
+by its deadline when checked at its latest Abort check (RRLS from 164 ms by
+205 ms, GS pair from `ABORT_LATEST_OPEN_MS` by 173 ms). It is `#[ignore]`d
+until then (`cargo test abort_worst_case_fits -- --ignored` shows the gap).
+
+At run time the writers check every safety-slot write's actual length (the
+whole UART write) against `abort_bytes(owner)` after it is written and the
+writer's lock is released (`slot_grid::note_safety_write`). A longer write is
+counted (`slot_grid::over_budget_writes`) and logged at error level with its
+size, budget, owner, write span and whether its air still ends by the
+window's deadline; the first one and then at most one line per 10 s
+(`OVER_BUDGET_LOG_EVERY_MS`), with the running count. It is diagnostic only:
+what is written, and when, is unchanged. The count is not yet a field of the
+radio link statistics route (that would change the served contract); the log
+line carries it.
 
 A write larger than the whole window (a 512 B settings message) may start at
 the window's opening into an idle modem with no Abort owed; it runs past the

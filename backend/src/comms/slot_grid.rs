@@ -860,6 +860,67 @@ pub(crate) fn note_size_refusal(owner: SlotOwner, bytes: u64, largest: u64) {
         "radio slot grid: dropped a {bytes} B write of the {owner:?}: its window carries at most {largest} B"
     );
 }
+// --- Abort size against its budget (diagnostic only) --------------------------
+
+/// Safety-slot writes longer than the budget the slot admitted them by
+/// (`abort_bytes`), since the process started.
+static OVER_BUDGET_WRITES: AtomicU64 = AtomicU64::new(0);
+/// Local ms (+1) of the last over-budget log line; 0 = none yet.
+static OVER_BUDGET_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
+/// At most one over-budget log line per this long (every write is counted).
+pub(crate) const OVER_BUDGET_LOG_EVERY_MS: u64 = 10_000;
+/// The budget a safety-slot write of `bytes` by `owner` exceeds, if any.
+pub(crate) fn over_budget(owner: SlotOwner, bytes: u64) -> Option<u64> {
+    let budget = abort_bytes(owner);
+    if bytes > budget { Some(budget) } else { None }
+}
+/// Safety-slot writes over budget so far.
+pub(crate) fn over_budget_writes() -> u64 {
+    OVER_BUDGET_WRITES.load(Ordering::Acquire)
+}
+/// Whether an over-budget write at local ms `local` is logged, the last line
+/// having gone at `last` (+1; 0 = none): the first one, then at most one per
+/// OVER_BUDGET_LOG_EVERY_MS.
+pub(crate) const fn over_budget_log_due_after(last: u64, local: u64) -> bool {
+    last == 0 || local.saturating_sub(last - 1) >= OVER_BUDGET_LOG_EVERY_MS
+}
+fn over_budget_log_due(local: u64) -> bool {
+    let last = OVER_BUDGET_LOGGED_AT.load(Ordering::Acquire);
+    over_budget_log_due_after(last, local)
+        && OVER_BUDGET_LOGGED_AT
+            .compare_exchange(last, local + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+/// An Abort-critical write of `bytes` (the whole UART write: every RR frame
+/// and its UART header) admitted in `owner`'s safety slot, checked at
+/// `phase_ms` of the turn (local ms `local`). Admission sized it by
+/// `abort_bytes(owner)`, not by its length: a longer write is counted and
+/// logged loudly (rate-limited) with its write span against the window's
+/// deadline. Diagnostic only: nothing about what is sent, or when, changes.
+/// Returns whether the write was over budget.
+pub(crate) fn note_safety_write(owner: SlotOwner, phase_ms: u64, bytes: u64, local: u64) -> bool {
+    let Some(budget) = over_budget(owner, bytes) else {
+        return false;
+    };
+    let count = OVER_BUDGET_WRITES.fetch_add(1, Ordering::AcqRel) + 1;
+    if over_budget_log_due(local) {
+        let deadline_ms = shared_deadline_ms(owner);
+        let span_us = write_span_us(bytes);
+        let end_us = phase_ms * 1000 + span_us;
+        log::error!(
+            "radio safety slot: {owner:?} Abort write of {bytes} B exceeds its {budget} B budget; \
+             write span {span_us} us, checked at {phase_ms} ms of the turn its air ends by \
+             {end_us} us (deadline {deadline_ms} ms, {}); {count} over-budget safety-slot \
+             write(s) since start (docs/backend/radio-slot-grid.md)",
+            if end_us <= deadline_ms * 1000 {
+                "in time"
+            } else {
+                "LATE"
+            }
+        );
+    }
+    true
+}
 
 // --- Link metric and status ---------------------------------------------------
 
