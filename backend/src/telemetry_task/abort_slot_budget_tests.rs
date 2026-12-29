@@ -43,10 +43,11 @@ const RECORDED_WORST_PAIR_BYTES: u64 = 352;
 /// ABORT freezes FC, VB, AB and DAQ (SEDSnet keeps the best endpoint-overlap
 /// cohort across every side; see the doc), its FLIGHT_STATE=15 one owner per
 /// announcing segment router: RF, GB and an RRLS heard on the radio side.
-/// SDK frame bytes (measured varints, widest varints), recorded 2026-12-29.
+/// SDK frame bytes (measured varints with the nonce pinned, widest
+/// varints), recorded 2026-12-29.
 const PAD_ABORT_RECIPIENTS: usize = 4;
 const PAD_STATE_OWNERS: usize = 3;
-const RECORDED_PAD_ABORT_FRAME: (u64, u64) = (184, 193);
+const RECORDED_PAD_ABORT_FRAME: (u64, u64) = (185, 193);
 const RECORDED_PAD_STATE_FRAME: (u64, u64) = (67, 69);
 /// The radio side's largest unchunked frame (`RADIO_SIDE_MAX_FRAME_BYTES`).
 const RADIO_FRAME_LIMIT: u64 = crate::RADIO_SIDE_MAX_FRAME_BYTES as u64;
@@ -58,6 +59,15 @@ const MAX_RECIPIENTS: usize = crate::types::SEDS_NODE_TABLE.len() - 1;
 const UART_HEADER: usize = 4;
 const RR_SELF_CHECKED: usize = crate::rrls::RR_SELF_CHECKED_OVERHEAD;
 const RR_CRC: usize = crate::rrls::RR_CRC_OVERHEAD;
+/// The width the "measured" figures count a packet's nonce at: a sequenced
+/// nonce (SEDSnet 11 `next_packet_nonce`, 1..=16383) is 2 B for 128 and up.
+/// The nonce comes from one process-wide counter, so its real width depends
+/// on how many packets the process made before (test order, other tests,
+/// timing): 1 B for 1..=127, 2 B above, absent (0) for a fresh timestamp.
+/// Taking it as measured made the pad record 1 B larger on one machine than
+/// another; pinned, the measured figures are the same everywhere. The
+/// widest figures take it at 3 B (a u16) and do not depend on it.
+const SEQUENCED_NONCE_BYTES: usize = 2;
 
 fn uleb_len(data: &[u8], at: &mut usize) -> usize {
     let start = *at;
@@ -86,6 +96,8 @@ struct Shape {
     timestamp: usize,
     epoch: Option<usize>,
     nonce: Option<usize>,
+    /// The nonce's value as sent (for the report only).
+    nonce_value: Option<u64>,
     /// Reliable header: (sequence, ACK) varint widths (0 = absent).
     reliable: Option<(usize, usize)>,
     /// Wire contract: body length and the target senders it freezes (the
@@ -139,7 +151,9 @@ impl Shape {
         if flags & 0x11 != 0 {
             uleb(data, &mut at);
         }
+        let nonce_at = at;
         let nonce = (flags & 0x08 != 0).then(|| uleb_len(data, &mut at));
+        let nonce_value = nonce.map(|_| uleb(data, &mut nonce_at.clone()));
         let mut ack_only = false;
         let reliable = (flags & 0x02 != 0 || reliable_by_contract).then(|| {
             let rflags = data[at];
@@ -169,10 +183,19 @@ impl Shape {
             timestamp,
             epoch,
             nonce,
+            nonce_value,
             reliable,
             contract,
             origin,
         }
+    }
+    /// The frame as measured, its nonce counted at `SEQUENCED_NONCE_BYTES`
+    /// (present or not) so the figure does not depend on the process-wide
+    /// nonce counter. Every other varint is as the frame carries it (the
+    /// wall-clock timestamp of an automatic ABORT is 6 B for any clock from
+    /// 1971 to 2109).
+    fn pinned_len(&self) -> usize {
+        self.len - self.nonce.unwrap_or(0) + SEQUENCED_NONCE_BYTES
     }
     /// The frame with a u64 timestamp, a time epoch of 65534 and a nonce of
     /// 65535 (both present), a stamped origin (an unstamped field is 2 B
@@ -182,9 +205,9 @@ impl Shape {
         self.worst_with(MAX_RECIPIENTS)
     }
     /// The measured frame with `recipients` frozen in its contract (when it
-    /// carries one); its varints as measured.
+    /// carries one); its varints as measured, the nonce pinned (`pinned_len`).
     fn with_recipients(&self, recipients: usize) -> usize {
-        self.len
+        self.pinned_len()
             + self.contract.map_or(0, |(_, targets)| {
                 recipients.saturating_sub(targets) * 8 + usize::from(targets == 0)
             })
@@ -213,9 +236,10 @@ struct Measured {
     shape: Shape,
 }
 impl Measured {
-    /// RR envelope (self-checked, CRC) + UART header, measured and worst.
+    /// RR envelope (self-checked, CRC) + UART header, measured (nonce
+    /// pinned) and worst.
     fn writes(&self) -> [usize; 4] {
-        let (m, w) = (self.shape.len, self.shape.worst());
+        let (m, w) = (self.shape.pinned_len(), self.shape.worst());
         [
             m + RR_SELF_CHECKED + UART_HEADER,
             m + RR_CRC + UART_HEADER,
@@ -391,13 +415,14 @@ fn report() -> (u64, u64, u64) {
     for m in aborts.iter().chain(&states) {
         let [ms, mc, ws, wc] = m.writes();
         eprintln!(
-            "{:<58} {:>5} {:>4} | {ms:>3} / {mc:>3}, {ws:>3} / {wc:>3} | ts {} B, epoch {:?}, nonce {:?}, reliable {:?}, contract {:?}, origin {:?}",
+            "{:<58} {:>5} {:>4} | {ms:>3} / {mc:>3}, {ws:>3} / {wc:>3} | ts {} B, epoch {:?}, nonce {:?} (value {:?}), reliable {:?}, contract {:?}, origin {:?}",
             m.case,
-            m.shape.len,
+            m.shape.pinned_len(),
             m.shape.payload,
             m.shape.timestamp,
             m.shape.epoch,
             m.shape.nonce,
+            m.shape.nonce_value,
             m.shape.reliable,
             m.shape.contract,
             m.shape.origin
@@ -477,6 +502,14 @@ fn abort_pad_case_is_recorded() {
         ABORT_LATEST_OPEN_MS * 1000 + write_span_us(pair_measured),
         ABORT_LATEST_OPEN_MS * 1000 + write_span_us(pair_widest),
     );
+    let state_two = largest(&states, &|s| s.with_recipients(PAD_STATE_OWNERS - 1));
+    let pair_two = pair(abort.0, state_two);
+    let repeat = abort.0 + (RR_SELF_CHECKED + UART_HEADER) as u64;
+    eprintln!(
+        "pad: pair with 2 FLIGHT_STATE owners {pair_two} B ends at {} us; RRLS repeat {repeat} B from {RRLS_OPEN_MS} ms ends at {} us (deadline {RRLS_DEADLINE_MS} ms)",
+        ABORT_LATEST_OPEN_MS * 1000 + write_span_us(pair_two),
+        RRLS_OPEN_MS * 1000 + write_span_us(repeat),
+    );
     assert!(
         abort.0 <= RADIO_FRAME_LIMIT,
         "the pad ABORT fits one radio frame"
@@ -486,6 +519,37 @@ fn abort_pad_case_is_recorded() {
         (RECORDED_PAD_ABORT_FRAME, RECORDED_PAD_STATE_FRAME),
         "the pad case changed: update the record here and in docs/backend/radio-slot-grid.md"
     );
+}
+
+/// The measured figures do not depend on the process-wide nonce counter: the
+/// same frame with no nonce, a 1 B, a 2 B or a 3 B one measures the same once
+/// pinned, and its widest figure is the same too.
+#[test]
+fn measured_figures_do_not_depend_on_the_nonce() {
+    crate::telemetry_schema::initialize().unwrap();
+    let ty = crate::telemetry_schema::data_type("FLIGHT_STATE");
+    let shape = |nonce: u16| {
+        let packet = Packet::new(
+            ty,
+            &[crate::telemetry_schema::endpoint("FLIGHT_STATE")],
+            "GS",
+            1_798_000_000_000,
+            Arc::from(&[crate::types::NetworkFlightState::Aborted as u8][..]),
+        )
+        .unwrap()
+        .with_nonce(nonce);
+        Shape::of(&sedsnet::wire_format::pack_packet(&packet))
+    };
+    let base = shape(0);
+    assert_eq!(base.nonce, None);
+    for (nonce, width) in [(5u16, 1usize), (500, 2), (16_383, 2), (u16::MAX, 3)] {
+        let s = shape(nonce);
+        assert_eq!((s.nonce, s.nonce_value), (Some(width), Some(u64::from(nonce))));
+        assert_eq!(s.len, base.len + width, "nonce {nonce}");
+        assert_eq!(s.pinned_len(), base.pinned_len(), "nonce {nonce}");
+        assert_eq!(s.worst(), base.worst(), "nonce {nonce}");
+        assert_eq!(s.with_recipients(4), base.with_recipients(4), "nonce {nonce}");
+    }
 }
 
 #[test]

@@ -96,10 +96,20 @@ Recorded 2026-12-29 (SEDSnet 11.0.0); write = RR envelope + UART header,
 sizes (an RRLS's automatic ABORT carries sender GS and goes out with its
 origin unstamped, 2 B shorter on the wire).
 
+"Measured" counts the packet nonce at 2 B whatever the frame carried. SEDSnet
+takes a packet's nonce from one process-wide counter (1..=16383; none when
+the timestamp is newer than every packet the process made before), so its
+width in a test depends on how many packets the process made first (test
+order, other tests, timing): 1 B for 1..=127, 2 B above, absent for a fresh
+stamp. Measured as carried, the same frame came out 1 B smaller on one machine
+than on another. The worst figures take the nonce at 3 B and never depended
+on it. Every other measured varint is as sent (the wall-clock timestamp of an
+automatic ABORT is 6 B for any clock from 1971 to 2109).
+
 | Frame | SDK frame (B) | Payload (B) | Write, measured: self-checked / CRC (B) | Write, worst: self-checked / CRC (B) |
 | --- | --- | --- | --- | --- |
 | Manual Stop, untimed | 81 | 21 | 86 / 90 | 155 / 159 |
-| Manual Stop, known UTC (i64::MAX ms, epoch 65534) | 91–93 | 22 | 96–98 / 100–102 | 156 / 160 |
+| Manual Stop, known UTC (i64::MAX ms, epoch 65534) | 93 | 22 | 98 / 102 | 156 / 160 |
 | Automatic, "Safety Task Abort Command Issued" | 114–116 | 51 | 119–121 / 123–125 | 185 / 189 |
 | Automatic, "Tank overpressure abort" | 105–107 | 42 | 110–112 / 114–116 | 176 / 180 |
 | Automatic, reason cut at the 96 B cap | 159–161 | 96 | 164–166 / 168–170 | 230 / 234 |
@@ -143,15 +153,17 @@ radio side).
 | Case | ABORT recipients | ABORT frame (B) | FLIGHT_STATE owners | FLIGHT_STATE frame (B) |
 | --- | --- | --- | --- | --- |
 | In flight (umbilical routes expired) | 1 (FC) | 161 (169 widest varints) | 1–2 | 51–59 (53–61) |
-| Pad, umbilical up (design case) | 4 (FC, VB, AB, DAQ) | 184 (193 widest varints) | 2–3 | 59–67 (up to 69) |
+| Pad, umbilical up (design case) | 4 (FC, VB, AB, DAQ) | 185 (193 widest varints) | 2–3 | 59–67 (up to 69) |
 
-The pad pair is 253–272 B on link version 1 (self-checked envelope + UART
-header each; 255–274 B as link version 2 counts it, 1 B RR marker + 5 B
+The pad pair is 254–272 B on link version 1 (self-checked envelope + UART
+header each; 256–274 B as link version 2 counts it, 1 B RR marker + 5 B
 header each). The widest pad ABORT (193 B) is over the radio side's 192 B
 frame limit (`RADIO_SIDE_MAX_FRAME_BYTES`), where SEDSnet would send it in
-chunks; with measured varints it fits with 8 B to spare.
+chunks; with measured varints it fits with 7 B to spare.
 `abort_pad_case_is_recorded` records these figures (the measured frames with
-the contract widened to 4 ABORT recipients and 3 FLIGHT_STATE owners).
+the contract widened to 4 ABORT recipients and 3 FLIGHT_STATE owners, the
+nonce pinned at 2 B as above), so they hold on every machine and in any test
+order.
 
 What an over-budget Abort does today (link version 1): admission checks the
 budget, not the length, so the write is sent whole and never held; written at
@@ -160,11 +172,11 @@ the latest check it ends past the deadline:
 | Case | Pair (B) | Ends, written at 126 ms | Past the 173 ms deadline | RRLS repeat (B) | Ends, written at 164 ms (deadline 205) |
 | --- | --- | --- | --- | --- | --- |
 | In flight | 222–230 | 194.5–196.2 ms | 21–23 ms | 166 | 220.7 ms |
-| Pad, umbilical up | 253–261 | 210.6–212.3 ms | 38–39 ms | 189 | 225.5 ms |
+| Pad, umbilical up | 254–262 | 210.8–212.5 ms | 38–40 ms | 190 | 225.7 ms |
 | Pad, widest varints | 272 | 214.6 ms | 42 ms | 198 | 227.4 ms |
 
 A pair checked earlier ends on time if its check is no later than about
-103 ms (in flight) or 87 ms (pad). The run-time check below logs each late
+103 ms (in flight) or 86 ms (pad). The run-time check below logs each late
 one.
 
 `abort_worst_case_is_recorded` asserts the all-8 worst-case values, so any change
