@@ -74,6 +74,15 @@ impl Rig {
             command: Box::new(command),
         }
     }
+    /// `tests::pump_test_link`, but the command worker services the same
+    /// station router at the same time: a pass it finds busy is retried.
+    fn pump(&self) {
+        let station = self.state.topology_router.get().unwrap();
+        for _ in 0..20 {
+            let _ = self.peer.process_all_queues_with_timeout(0);
+            let _ = station.process_all_queues_with_timeout(0);
+        }
+    }
     fn filled(&self) -> bool {
         self.state.gse.lock().unwrap().mass_lock.filled()
     }
@@ -182,7 +191,7 @@ async fn sequences_the_launch_lock_refuses_leave_filled_as_it_was() {
         }
         for _ in 0..5 {
             tick(&state, true);
-            super::tests::pump_test_link(&state, &rig.peer);
+            rig.pump();
         }
         assert_eq!(rig.filled(), initially, "filled stays {initially}");
         {
@@ -251,7 +260,7 @@ async fn the_limit_closes_nitrous_through_the_launch_lock_as_without_it() {
             let input = state.gse.lock().unwrap().input(true, true);
             mass_lock::tick(&state, input);
             until(|| {
-                super::tests::pump_test_link(&state, &rig.peer);
+                rig.pump();
                 rig.nitrous_closes() > 0 || rig.notified("not sent")
             })
             .await;
