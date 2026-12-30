@@ -251,7 +251,10 @@ async fn untimed_header_stays_zero_once_a_satisfied_recovery_removed_the_marker(
     completed_manual_cohort(&fixture).await;
     let state = fixture.state();
     let boundary = untimed_cohort_boundary(&state);
-    untimed_reserve_ceiling(&state, boundary + 600_000);
+    // A later prepare waits until the station's network UTC is past the
+    // retained ceiling (every later Reset boundary lands above any stamp),
+    // so keep it within that wait: the press at the ceiling still stamps.
+    untimed_reserve_ceiling(&state, boundary + 1_000);
     let clock = Arc::new(std::sync::atomic::AtomicU64::new(10_000));
     let router = untimed_timesync_router(boundary.epoch, boundary.ms + 1_000, &clock);
     assert!(crate::manual_abort_utc::untimed_header_sample(&state, &router).is_some());
