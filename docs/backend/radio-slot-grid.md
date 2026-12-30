@@ -79,7 +79,7 @@ bypass in `uart_send.rs` / `uart_recovery.rs`) checks the budget constants
 `telemetry_task/abort_slot_budget_tests.rs` measures every ABORT form through
 a real router with the GS's AV-bay radio side options (origin stamped,
 reliable header as that side configures it), sent by the GS and by the RRLS:
-the operator's untimed and known-UTC Stop, both automatic reasons
+the operator's untimed Stop (header 0 and with its A20 header stamp) and known-UTC Stop, both automatic reasons
 ("Safety Task Abort Command Issued", "Tank overpressure abort"), a reason at
 the 96 B cap (`MAX_ABORT_PAYLOAD_BYTES`, including a cut inside a multi-byte
 character) and the command path; and the Aborted FLIGHT_STATE (15). The
@@ -108,7 +108,8 @@ automatic ABORT is 6 B for any clock from 1971 to 2109).
 
 | Frame | SDK frame (B) | Payload (B) | Write, measured: self-checked / CRC (B) | Write, worst: self-checked / CRC (B) |
 | --- | --- | --- | --- | --- |
-| Manual Stop, untimed | 81 | 21 | 86 / 90 | 155 / 159 |
+| Manual Stop, untimed, header 0 (no cohort proof, or an RRLS) | 81 | 21 | 86 / 90 | 155 / 159 |
+| Manual Stop, untimed, header stamped (A20; key limit 2^47 − 1 ms, epoch 65534) | 90 | 21 | 95 / 99 | 155 / 159 |
 | Manual Stop, known UTC (i64::MAX ms, epoch 65534) | 93 | 22 | 98 / 102 | 156 / 160 |
 | Automatic, "Safety Task Abort Command Issued" | 114–116 | 51 | 119–121 / 123–125 | 185 / 189 |
 | Automatic, "Tank overpressure abort" | 105–107 | 42 | 110–112 / 114–116 | 176 / 180 |
@@ -116,6 +117,8 @@ automatic ABORT is 6 B for any clock from 1971 to 2109).
 | Automatic, cap cut inside a 4-byte character (93 B) | 156–158 | 93 | 161–163 / 165–167 | 227 / 231 |
 | Command path ("Manual Abort Command Issued", no contract, unstamped) | 78 | 27 | 83 / 87 | 93 / 97 |
 | FLIGHT_STATE = 15 (i64::MAX ms, epoch 65534) | 51 | 1 | 56 / 60 | 114 / 118 |
+
+The untimed Stop's A20 header stamp ([abort-confirmation.md](../abort-confirmation.md)) makes its frame up to 9 B larger than with header 0 (timestamp 1 B to 7 B, time epoch 0 B to 3 B), and about 5 B with today's UTC and a small epoch. It stays smaller than the known-UTC Stop. The worst figures do not change: they already count a u64 timestamp and the largest epoch. Neither do the largest ABORT, the pair or the pad records below, which an automatic reason at the 96 B cap sets.
 
 Against the budgets (write span = `slot_grid::write_span_us`, the formula
 `mac_policy` plans with):

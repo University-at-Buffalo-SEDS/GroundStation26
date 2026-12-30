@@ -336,8 +336,15 @@ fn all_aborts() -> Vec<Measured> {
     for sender in ["GS", "RRLS"] {
         for (case, wire) in [
             (
-                "manual, untimed",
-                crate::manual_abort_intent::WirePolicy::Untimed,
+                "manual, untimed, header 0 (no cohort proof)",
+                crate::manual_abort_intent::WirePolicy::UNTIMED,
+            ),
+            (
+                "manual, untimed, header stamped (A20; largest epoch and key)",
+                crate::manual_abort_intent::WirePolicy::Untimed(crate::network_stamp::Stamp::new(
+                    sedsnet::packet::MAX_TIME_EPOCH,
+                    crate::network_stamp::MAX_KEYED_MS - 1,
+                )),
             ),
             (
                 "manual, known UTC (far future, largest epoch)",
