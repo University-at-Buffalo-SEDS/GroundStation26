@@ -215,7 +215,10 @@ async fn zero_case(case: &str) {
     } else {
         test_app_state(db_tx.clone()).await
     };
-    let mut cfg = loadcell::LoadcellCalibrationFile::default();
+    // These packets are the amplified-input forms (KG50 = AMP2,
+    // DAQ_LOADCELL_CHAMBER = AMP1), which give a KG50/KG1000 row only while
+    // that input is selected. New files default to P6/P5.
+    let mut cfg = loadcell::LoadcellCalibrationFile::amp_inputs_for_test();
     cfg.ch1.m = Some(1.0);
     cfg.ch1.b = Some(0.0);
     cfg.ch1_zero_raw = None;
