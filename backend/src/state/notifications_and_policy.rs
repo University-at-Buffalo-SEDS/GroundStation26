@@ -147,10 +147,13 @@ impl AppState {
             {
                 control.progress = crate::actuator_plumbing::retract_progress(self);
             }
+            crate::sequences::offer_abort(&mut local);
             return local;
         }
         if crate::rrls::takeover_active() {
-            return rrls_takeover_policy(local);
+            let mut takeover = rrls_takeover_policy(local);
+            crate::sequences::offer_abort(&mut takeover);
+            return takeover;
         }
         let mut mirrored =
             crate::primary_mirror::action_policy(self).unwrap_or_else(|| ActionPolicyMsg {
@@ -192,6 +195,9 @@ impl AppState {
         // The primary projects its own devices; this RRLS adds those that
         // report here, and refuses forwarding their blocked commands.
         crate::proximity_lock::project_policy(self, &mut mirrored);
+        // A stale or absent primary observation must not grey ABORT: the
+        // RRLS keeps its own stop and forwards it (command_proxy::submit).
+        crate::sequences::offer_abort(&mut mirrored);
         mirrored
     }
     /// Returns the latest fill-target snapshot used by the dashboard.

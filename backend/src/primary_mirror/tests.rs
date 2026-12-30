@@ -942,3 +942,45 @@ async fn a_control_needing_a_confirmation_is_mirrored_disabled() {
     assert!(mirrored_enabled(&control("Nitrogen", false)));
     assert!(!mirrored_enabled(&control("Nitrogen", true)));
 }
+
+/// ABORT is always offered on an RRLS (Rylan, 2026-12-29), whatever the
+/// primary's observation says, and when it is stale or absent: the RRLS keeps
+/// its own stop and forwards the Abort (command_proxy::submit). Also in a
+/// takeover.
+#[tokio::test]
+async fn an_rrls_always_offers_abort() {
+    if in_rrls_child("an_rrls_always_offers_abort") {
+        return;
+    }
+    use crate::sequences::abort_offered_tests::assert_abort_offered;
+    let rrls = crate::state::tests::test_app_state().await;
+    // No primary observation at all.
+    assert!(action_policy(&rrls).is_none());
+    assert_abort_offered(&rrls.action_policy_snapshot(), "no observation");
+    // A fresh observation that enables nothing, keys and software off.
+    let mut value = with_netvar();
+    value.enabled = 0;
+    value.flags = 0;
+    assert!(accept_control_observation(&rrls, &value.encode(), 10));
+    let raw = action_policy(&rrls).unwrap();
+    assert!(raw.controls.iter().any(|c| c.cmd == "Abort" && !c.enabled));
+    assert_abort_offered(&rrls.action_policy_snapshot(), "fresh, nothing enabled");
+    // A stale observation that enabled everything.
+    value.enabled = u64::MAX;
+    value.flags = 3;
+    assert!(accept_control_observation(
+        &rrls,
+        &value.encode(),
+        POLICY_FRESH_MS + 100
+    ));
+    let stale = rrls.action_policy_snapshot();
+    assert!(!stale.key_enabled && !stale.software_buttons_enabled);
+    assert_abort_offered(&stale, "stale");
+    // Takeover.
+    crate::rrls::set_takeover_for_test(true);
+    let takeover = rrls.action_policy_snapshot();
+    crate::rrls::set_takeover_for_test(false);
+    assert_abort_offered(&takeover, "takeover");
+    invalidate_control_observation(&rrls);
+    assert_abort_offered(&rrls.action_policy_snapshot(), "invalidated");
+}

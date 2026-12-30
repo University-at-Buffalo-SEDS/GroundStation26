@@ -765,6 +765,23 @@ Full description: [station-parameters.md](backend/station-parameters.md).
   stream's audio frames (`/api/media-assets/program/audio`) keep their
   shape; only their levels change.
 
+## ABORT always offered
+
+Field in [frontend/api.md](frontend/api.md) (`GET /api/action_policy`).
+
+- In every served action policy (HTTP and the `ActionPolicy` WebSocket message) the `Abort`
+  control is present, `enabled: true`, with no `disabled_reason`, `attempt_message` or
+  `confirm`, whatever the phase, mode, locks, interlocks, boards, key/software switches or
+  link. Applied last to the primary's policy, an RRLS takeover and an RRLS mirror of the
+  primary (stale or absent included) (`sequences::offer_abort`).
+- The station never refuses a manual Abort from an account allowed to send it: the primary
+  retains it before any policy gate (202 "manual Abort intent retained"), an RRLS keeps its
+  own stop and forwards it to the primary. Clients never grey ABORT and hide it only for
+  accounts whose `allowed_commands` exclude it (Rylan, 2026-12-29).
+- Test: `backend/src/sequences/abort_offered_tests.rs` (phases, fill steps, switches, modes,
+  launch lock, fill safety locks, board aborts, missing boards, HITL interlocks, HTFP) and
+  `primary_mirror/tests.rs` `an_rrls_always_offers_abort`.
+
 ## HITL valve warning on an RRLS
 
 Full description: [backend/rrls.md](backend/rrls.md) ("Requests through the primary station");

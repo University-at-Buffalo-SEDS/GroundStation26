@@ -185,6 +185,36 @@ pub(crate) fn explain_disabled_policy(policy: &mut ActionPolicyMsg) {
         );
     }
 }
+/// ABORT is always offered (Rylan, 2026-12-29): never greyed, never given a
+/// reason, an attempt message or a confirmation, for any account allowed to
+/// send it, whatever the phase, locks, interlocks, boards or link. The
+/// station admits a manual Abort under every policy (`web::commands`,
+/// `command_proxy::submit`), so the policy must not say otherwise. Applied
+/// last to every served policy, the primary's own, an RRLS takeover and an
+/// RRLS mirror of the primary (stale or absent included). Clients hide it
+/// only for accounts that may never send it (`allowed_commands`).
+pub(crate) fn offer_abort(policy: &mut ActionPolicyMsg) {
+    if !policy.controls.iter().any(|c| c.cmd == "Abort") {
+        policy.controls.push(ActionControl {
+            attempt_message: None,
+            confirm: None,
+            disabled_reason: None,
+            requested: None,
+            network_note: None,
+            progress: None,
+            cmd: "Abort".into(),
+            enabled: true,
+            blink: BlinkMode::None,
+            actuated: None,
+        });
+    }
+    for control in policy.controls.iter_mut().filter(|c| c.cmd == "Abort") {
+        control.enabled = true;
+        control.disabled_reason = None;
+        control.attempt_message = None;
+        control.confirm = None;
+    }
+}
 pub(crate) fn is_station_utility_command(cmd: &str) -> bool {
     matches!(
         cmd,
@@ -698,6 +728,9 @@ mod generation_lifecycle_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod abort_offered_tests;
 
 #[cfg(test)]
 mod automatic_phase_tests;

@@ -785,6 +785,15 @@ Expected response:
 Frontend expectations:
 
 - The frontend uses this to disable or allow action buttons, not merely to decorate the UI.
+- `Abort` is always offered: its control is present with `enabled: true` and never carries
+  `disabled_reason`, `attempt_message` or `confirm`, in every phase, mode, lock (launch lock,
+  fill mass limit, launch sequence only, an active Valve Board sequence, the proximity lock),
+  with keys or software controls off (`key_enabled`/`software_buttons_enabled` false), with
+  boards reporting Abort or missing, the station Abort latched, the HITL interlocks off, and on
+  an RRLS (primary observation fresh, stale or absent, and in takeover). The station admits a
+  manual Abort from every account allowed to send it (`allowed_commands`); clients never grey
+  it and hide it only for accounts that may never send it (Rylan, 2026-12-29;
+  `sequences::offer_abort`, test `sequences/abort_offered_tests.rs`).
 - `controls[].confirm` (absent when none): `{id, title, message, button}`. While
   present, a press shows that dialog first and, if confirmed, sends
   `{"cmd": cmd, "confirm": id}` over the WebSocket (or `{"command": cmd, "confirm": id}`
