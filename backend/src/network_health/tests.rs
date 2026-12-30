@@ -244,6 +244,16 @@ fn service_faults_share_word_six_without_changing_the_watchdog_mask() {
         decode_diagnostics(&words).unwrap().service_faults,
         ["Service 7 unavailable"]
     );
+    // Bit 4 (word 6 bit 20): GW/DAQ/AB/VB/PB TELEMETRY_SERVICE_SAFETY 0x10.
+    words[6] = 3 | (0x10 << 16);
+    let d = decode_diagnostics(&words).unwrap();
+    assert_eq!(d.watchdog_missing_mask, 3);
+    assert_eq!(
+        d.service_faults,
+        ["Safety message types not registered as urgent (retrying)"]
+    );
+    assert!(super::safety_types_not_urgent(1 << 20));
+    assert!(!super::safety_types_not_urgent(0xFFEF_FFFF));
     let json = serde_json::to_value(
         decode_diagnostics(&[
             1, 0, 0, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

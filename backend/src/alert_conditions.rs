@@ -4,7 +4,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const HISTORY_PER_SEVERITY: usize = 500;
-pub const MAX_KEYS: usize = 19;
+/// Every key the registry can hold ([`Key::all`]): board_offline and
+/// board_abort for each board, the three station keys, and
+/// safety_types_not_urgent for the boards that report it. The served snapshot
+/// lists at most this many `evaluated` and `awaiting_evidence` keys and
+/// `HISTORY_PER_SEVERITY * 2 + MAX_KEYS` records; the contract fixture
+/// `alerts/condition-limits` gives both to the clients, whose limits follow.
+pub const MAX_KEYS: usize = BoardKey::ALL.len() * 2 + 3 + SAFETY_DECLARATION_BOARDS.len();
+/// Boards whose BOARD_HEALTH word 6 bit 20 means the safety types were not
+/// declared urgent (TELEMETRY_SERVICE_SAFETY 0x10 in GW, DAQ, AB, VB and PB
+/// firmware). RF and FC do not report it, so they have no such key.
+pub const SAFETY_DECLARATION_BOARDS: [BoardKey; 5] = [
+    BoardKey::Pb,
+    BoardKey::Gb,
+    BoardKey::Ab,
+    BoardKey::Vb,
+    BoardKey::Daq,
+];
 const MAX_PENDING_JOURNAL: usize = 64;
 const MAX_BOOTSTRAP_TRANSITIONS: usize = 64;
 const MAX_BOOTSTRAP_DETAIL_BYTES: usize = 32 * 1024;
@@ -69,6 +85,16 @@ pub enum BoardKey {
     Daq,
 }
 impl BoardKey {
+    pub const ALL: [BoardKey; 8] = [
+        Self::Gs,
+        Self::Rf,
+        Self::Fc,
+        Self::Pb,
+        Self::Gb,
+        Self::Ab,
+        Self::Vb,
+        Self::Daq,
+    ];
     pub fn from_sender(sender: &str) -> Option<Self> {
         Some(match sender {
             "GS" => Self::Gs,
@@ -104,12 +130,18 @@ pub enum Key {
     /// The station does not trust the Valve Board tank pressure, so its
     /// overpressure protection only closes the supplies.
     TankOverpressureProtectionDegraded,
+    /// The board reports BOARD_HEALTH service fault bit 4: its router refused
+    /// to declare the safety types urgent and it retries. Information only.
+    SafetyTypesNotUrgent(BoardKey),
 }
 impl Key {
     pub fn wire(self) -> String {
         match self {
             Self::BoardOffline(board) => format!("board_offline:{}", board.sender()),
             Self::BoardAbort(board) => format!("board_abort:{}", board.sender()),
+            Self::SafetyTypesNotUrgent(board) => {
+                format!("safety_types_not_urgent:{}", board.sender())
+            }
             Self::GatewayLowVoltage => "gateway_low_voltage:GB".into(),
             Self::StationHeartbeatEnqueue => "station_heartbeat_enqueue".into(),
             Self::TankOverpressureProtectionDegraded => {
@@ -124,6 +156,11 @@ impl Key {
         if let Some(source) = key.strip_prefix("board_abort:") {
             return BoardKey::from_sender(source).map(Self::BoardAbort);
         }
+        if let Some(source) = key.strip_prefix("safety_types_not_urgent:") {
+            return BoardKey::from_sender(source)
+                .filter(|board| SAFETY_DECLARATION_BOARDS.contains(board))
+                .map(Self::SafetyTypesNotUrgent);
+        }
         match key {
             "gateway_low_voltage:GB" => Some(Self::GatewayLowVoltage),
             "station_heartbeat_enqueue" => Some(Self::StationHeartbeatEnqueue),
@@ -132,6 +169,20 @@ impl Key {
             }
             _ => None,
         }
+    }
+    /// Every key [`Key::from_wire`] accepts ([`MAX_KEYS`] of them).
+    pub fn all() -> Vec<Key> {
+        let mut keys: Vec<Key> = BoardKey::ALL
+            .iter()
+            .flat_map(|b| [Self::BoardOffline(*b), Self::BoardAbort(*b)])
+            .collect();
+        keys.extend([
+            Self::GatewayLowVoltage,
+            Self::StationHeartbeatEnqueue,
+            Self::TankOverpressureProtectionDegraded,
+        ]);
+        keys.extend(SAFETY_DECLARATION_BOARDS.map(Self::SafetyTypesNotUrgent));
+        keys
     }
     fn severity(self) -> Severity {
         if matches!(
@@ -145,7 +196,9 @@ impl Key {
     }
     fn source(self) -> &'static str {
         match self {
-            Self::BoardOffline(board) | Self::BoardAbort(board) => board.sender(),
+            Self::BoardOffline(board)
+            | Self::BoardAbort(board)
+            | Self::SafetyTypesNotUrgent(board) => board.sender(),
             Self::GatewayLowVoltage => "GB",
             Self::StationHeartbeatEnqueue => "station",
             Self::TankOverpressureProtectionDegraded => "VB",
@@ -268,7 +321,9 @@ impl Snapshot {
     pub fn without_boards(mut self, boards: &[BoardKey]) -> Self {
         let excluded = |key: &str| {
             Key::from_wire(key).is_some_and(|key| match key {
-                Key::BoardOffline(board) | Key::BoardAbort(board) => boards.contains(&board),
+                Key::BoardOffline(board)
+                | Key::BoardAbort(board)
+                | Key::SafetyTypesNotUrgent(board) => boards.contains(&board),
                 _ => false,
             })
         };

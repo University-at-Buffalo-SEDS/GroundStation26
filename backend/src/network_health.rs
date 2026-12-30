@@ -43,6 +43,9 @@ struct Record {
     fill: bool,
     announcements: HashMap<String, u64>,
     clock: Option<(i64, Instant)>,
+    /// Header stamp and uptime (ms) of the last BOARD_HEALTH that drove the
+    /// safety-declaration condition (`admit_safety_fault_report`).
+    safety_fault_order: Option<(crate::network_stamp::Stamp, u64)>,
 }
 fn elapsed(now: Instant, then: Instant) -> u64 {
     now.saturating_duration_since(then)
@@ -192,15 +195,35 @@ fn decode_current_sense(word: u32) -> CurrentSenseStatus {
         mismatch_latched: named((word >> 16) & 7, 3),
     }
 }
-/// Optional router services that failed to start on RF/PB firmware
-/// (telemetry.c TELEMETRY_SERVICE_*). The board keeps routing and retries
-/// them every 5 s; the operator sees which feature is unavailable.
+/// Service fault bit 4 (BOARD_HEALTH word 6 bit 20), `TELEMETRY_SERVICE_SAFETY`
+/// 0x10 in GW, DAQ, AB, VB and PB telemetry.c: the board's SEDSnet router
+/// refused to declare its safety types (ABORT and the commands, through
+/// seds-corelib SAFETY) urgent. The board keeps running and retries every 5 s.
+pub(crate) const SERVICE_FAULT_SAFETY_NOT_URGENT: u32 = 1 << 4;
+pub(crate) const SAFETY_NOT_URGENT_LABEL: &str =
+    "Safety message types not registered as urgent (retrying)";
+
+/// Uptime drop that marks a reboot for [`Tracker::admit_safety_fault_report`]:
+/// longer than any late delivery, so a late report of the same boot never
+/// passes for a new boot.
+pub(crate) const SAFETY_FAULT_REBOOT_MS: u64 = 10_000;
+
+/// Whether a BOARD_HEALTH word 6 reports [`SERVICE_FAULT_SAFETY_NOT_URGENT`].
+pub(crate) fn safety_types_not_urgent(word6: u32) -> bool {
+    (word6 >> 16) & SERVICE_FAULT_SAFETY_NOT_URGENT != 0
+}
+
+/// Optional router services that failed to start (telemetry.c
+/// TELEMETRY_SERVICE_*; bits 0..3 on RF/PB, bit 4 on GW/DAQ/AB/VB/PB). The
+/// board keeps routing and retries them every 5 s; the operator sees which
+/// feature is unavailable.
 pub(crate) fn service_fault_labels(mask: u32) -> Vec<String> {
-    const LABELS: [&str; 4] = [
+    const LABELS: [&str; 5] = [
         "Time sync setup failed",
         "OTA storage unavailable",
         "AV-bay underglow unavailable",
         "Flight-state cache unavailable",
+        SAFETY_NOT_URGENT_LABEL,
     ];
     (0..8)
         .filter(|bit| mask & (1 << bit) != 0)
@@ -310,6 +333,7 @@ impl Tracker {
                     fill: false,
                     announcements: HashMap::new(),
                     clock: None,
+                    safety_fault_order: None,
                 },
             );
         }
@@ -351,6 +375,33 @@ impl Tracker {
     }
     /// Recording-only source metadata; actual acceptance stays in the unchanged
     /// shared decoder/admission path, including old callers with unknown clocks.
+    /// Whether an accepted BOARD_HEALTH from `sender` may drive its
+    /// safety-declaration condition: its header stamp is not older than the
+    /// last report that did, so a late "set" cannot reopen a cleared row. A
+    /// reboot (uptime more than [`SAFETY_FAULT_REBOOT_MS`] below the last one,
+    /// whatever its boot clock says) starts the order again.
+    pub(crate) fn admit_safety_fault_report(
+        &mut self,
+        sender: &str,
+        stamp: crate::network_stamp::Stamp,
+        words: &[u32],
+    ) -> bool {
+        let Some(record) = self.boards.get_mut(canonical_sender_id(sender.trim())) else {
+            return false;
+        };
+        if words.len() != 24 || words[4] == 0 {
+            return false;
+        }
+        let ticks = u128::from(words[2]) | (u128::from(words[3]) << 32);
+        let uptime_ms = (ticks * 1000 / u128::from(words[4])).min(u128::from(u64::MAX)) as u64;
+        let admit = record.safety_fault_order.is_none_or(|(last, last_uptime)| {
+            stamp >= last || uptime_ms.saturating_add(SAFETY_FAULT_REBOOT_MS) < last_uptime
+        });
+        if admit {
+            record.safety_fault_order = Some((stamp, uptime_ms));
+        }
+        admit
+    }
     pub(crate) fn observe_diagnostics_with_source(
         &mut self,
         sender: &str,

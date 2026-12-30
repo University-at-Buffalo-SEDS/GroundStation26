@@ -363,3 +363,45 @@ fn a_state_or_message_change_moves_updated_at_and_a_repeat_does_not() {
         ("earlier:2", 400, 2)
     );
 }
+
+/// A restored safety-declaration warning (to-do 996): while its board has not
+/// been heard since the restart it is neither listed nor awaited (the view is
+/// complete); once the board is heard its own BOARD_HEALTH decides it.
+#[test]
+fn restored_safety_declaration_row_waits_for_its_board_without_blocking_the_view() {
+    let key = Key::SafetyTypesNotUrgent(BoardKey::Daq);
+    let mut registry = Registry::new("now".into(), []);
+    registry.restore(vec![earlier_row(key, 1)]).unwrap();
+    let full = registry.snapshot();
+    assert_eq!(full.awaiting_evidence, [key.wire()]);
+    assert!(!full.complete);
+    let shown = registry.display_snapshot();
+    assert!(shown.records.is_empty(), "{:?}", keys(&shown));
+    assert!(shown.awaiting_evidence.is_empty());
+    assert!(shown.complete);
+    assert_eq!(registry.current_state(key), Some(ConditionState::Unknown));
+
+    // Another board heard does not unhide it.
+    let mut presence = Presence::default();
+    presence.heard.insert(BoardKey::Vb);
+    registry.set_presence(presence.clone());
+    assert!(registry.display_snapshot().records.is_empty());
+
+    // Its board heard: listed (still unknown) until its report decides.
+    presence.heard.insert(BoardKey::Daq);
+    presence.connected.insert(BoardKey::Daq);
+    registry.set_presence(presence);
+    let shown = registry.display_snapshot();
+    assert_eq!(keys(&shown), [key.wire().as_str()]);
+    assert!(!shown.complete);
+    registry.observe(key, ConditionState::Resolved, "DAQ clear".into(), 50);
+    let shown = registry.display_snapshot();
+    // (`complete` also waits for the journal write, not done in this test.)
+    assert!(shown.awaiting_evidence.is_empty());
+    assert!(
+        shown
+            .records
+            .iter()
+            .all(|r| r.key == key.wire() && r.state == ConditionState::Resolved)
+    );
+}

@@ -991,6 +991,7 @@ async fn contract_fixtures_match_the_backend() {
     launch_clock(&app, &state, &mut out).await;
     action_policy(&app, &state, &mut out).await;
     alerts(&app, &state, &mut out).await;
+    alert_condition_limits(&mut out);
     radio_tx_budget(&mut out);
     link_health(&mut out);
     replay_view_profiles(&mut out);

@@ -277,6 +277,35 @@ pub(super) async fn handle_packet_inner(
                 );
             if accepted {
                 recording_diagnostics::raw_health(state, db_tx, &pkt, &sender_id);
+                // Information only: a warning row, no command, abort or state.
+                // Only boards that report the bit; a late report is not used.
+                if let Some(board) = crate::alert_conditions::BoardKey::from_sender(
+                    crate::types::canonical_sender_id(sender_id.trim()),
+                )
+                .filter(|b| crate::alert_conditions::SAFETY_DECLARATION_BOARDS.contains(b))
+                    && let Some(word6) = words.get(6)
+                    && state
+                        .network_health
+                        .lock()
+                        .unwrap()
+                        .admit_safety_fault_report(
+                            &sender_id,
+                            crate::network_stamp::Stamp::of(&pkt),
+                            &words,
+                        )
+                {
+                    let evidence = crate::alert_condition_producers::safety_types_not_urgent(
+                        board,
+                        crate::network_health::safety_types_not_urgent(*word6),
+                    );
+                    let _ = crate::alert_condition_runtime::observe(
+                        state,
+                        evidence.key,
+                        evidence.state,
+                        evidence.message,
+                        get_current_timestamp_ms() as i64,
+                    );
+                }
                 if crate::types::canonical_sender_id(sender_id.trim()) == "RF"
                     && let Some(notice) = crate::comms::rfd_modem::observe_rf_board_health(&words)
                 {

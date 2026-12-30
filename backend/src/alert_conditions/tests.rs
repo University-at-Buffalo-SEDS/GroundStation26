@@ -56,6 +56,8 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
         Key::BoardAbort(BoardKey::Vb),
         Key::BoardOffline(BoardKey::Gb),
         Key::GatewayLowVoltage,
+        Key::SafetyTypesNotUrgent(BoardKey::Pb),
+        Key::SafetyTypesNotUrgent(BoardKey::Daq),
     ];
     let snapshot = Snapshot {
         active_display_occurrence_ids: vec![],
@@ -83,11 +85,41 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
         [
             "board_abort:VB",
             "board_offline:GB",
-            "gateway_low_voltage:GB"
+            "gateway_low_voltage:GB",
+            "safety_types_not_urgent:DAQ"
         ]
     );
-    assert_eq!(snapshot.evaluated.len(), 3);
+    assert_eq!(snapshot.evaluated.len(), 4);
     assert!(snapshot.awaiting_evidence.is_empty());
+}
+/// One warning per board, keyed and sourced by board; a clear resolves only
+/// that board's row and never opens one.
+#[test]
+fn safety_declaration_rows_are_per_board_warnings() {
+    let vb = Key::SafetyTypesNotUrgent(BoardKey::Vb);
+    let ab = Key::SafetyTypesNotUrgent(BoardKey::Ab);
+    assert_eq!(vb.wire(), "safety_types_not_urgent:VB");
+    assert_eq!(
+        Key::from_wire("safety_types_not_urgent:GB"),
+        Some(Key::SafetyTypesNotUrgent(BoardKey::Gb))
+    );
+    assert_eq!(Key::from_wire("safety_types_not_urgent:XX"), None);
+    assert_eq!((vb.severity(), vb.source()), (Severity::Warning, "VB"));
+    let mut r = registry();
+    r.observe(ab, ConditionState::Resolved, "AB clear".into(), 5);
+    assert!(r.snapshot().records.is_empty(), "a clear opens no row");
+    r.observe(vb, ConditionState::Active, "VB set".into(), 10);
+    r.observe(ab, ConditionState::Active, "AB set".into(), 11);
+    r.observe(vb, ConditionState::Resolved, "VB clear".into(), 20);
+    let view = r.snapshot();
+    let row = |key: Key| view.records.iter().find(|x| x.key == key.wire()).unwrap();
+    assert_eq!(row(vb).state, ConditionState::Resolved);
+    assert_eq!(row(ab).state, ConditionState::Active);
+    assert_ne!(row(vb).occurrence_id, row(ab).occurrence_id);
+    assert_eq!(
+        view.active_display_occurrence_ids,
+        [row(ab).occurrence_id.clone()]
+    );
 }
 fn registry() -> Registry {
     let mut r = Registry::new("station-epoch".into(), [Key::GatewayLowVoltage]);
@@ -612,4 +644,27 @@ fn journal_rows_without_a_version_load_as_change_zero() {
     assert_eq!(registry.snapshot().records[0].change, 0);
     let json = serde_json::to_value(&registry.snapshot().records[0]).unwrap();
     assert_eq!(json["change"], 0, "served");
+}
+/// MAX_KEYS is exactly the key space `from_wire` accepts, so the served
+/// `evaluated`/`awaiting_evidence` lists can never exceed it.
+#[test]
+fn max_keys_is_the_accepted_key_space() {
+    let all = Key::all();
+    assert_eq!(all.len(), MAX_KEYS);
+    assert_eq!(MAX_KEYS, 24);
+    let unique: BTreeSet<_> = all.iter().map(|k| k.wire()).collect();
+    assert_eq!(unique.len(), MAX_KEYS);
+    for key in &all {
+        assert_eq!(Key::from_wire(&key.wire()), Some(*key));
+    }
+    let mut accepted = 0;
+    for prefix in ["board_offline:", "board_abort:", "safety_types_not_urgent:"] {
+        for board in BoardKey::ALL {
+            if let Some(key) = Key::from_wire(&format!("{prefix}{}", board.sender())) {
+                assert!(all.contains(&key));
+                accepted += 1;
+            }
+        }
+    }
+    assert_eq!(accepted + 3, MAX_KEYS);
 }

@@ -32,6 +32,32 @@ pub fn board_liveness(
         None
     }
 }
+/// A board's BOARD_HEALTH safety-declaration fault (service fault bit 4, see
+/// `network_health::SERVICE_FAULT_SAFETY_NOT_URGENT`): a warning while it is
+/// set, resolved when a report shows it clear. Information only: it sends no
+/// command, never raises, blocks or delays ABORT, and changes no station state.
+pub fn safety_types_not_urgent(board: BoardKey, set: bool) -> Evidence {
+    Evidence {
+        key: Key::SafetyTypesNotUrgent(board),
+        state: if set {
+            ConditionState::Active
+        } else {
+            ConditionState::Resolved
+        },
+        message: if set {
+            format!(
+                "{}: {}",
+                board.sender(),
+                crate::network_health::SAFETY_NOT_URGENT_LABEL
+            )
+        } else {
+            format!(
+                "{}: safety message types registered as urgent",
+                board.sender()
+            )
+        },
+    }
+}
 /// A successful Router::tx only proves enqueue admission. It does not prove a
 /// physical radio transmission, remote heartbeat receipt, or link recovery.
 pub fn heartbeat_enqueue(accepted: bool) -> Evidence {

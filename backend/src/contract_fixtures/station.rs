@@ -396,6 +396,21 @@ pub(super) async fn alerts(app: &axum::Router, state: &Arc<AppState>, out: &mut 
 }
 /// `/api/network_diagnostics` `radio_tx_budget`: the radio writer budget's own
 /// diagnostics, as the route embeds them.
+/// The bounds of the condition snapshot (`GET /api/alert_conditions`, the
+/// `AlertConditions` frame): at most `max_keys` entries in `evaluated` and in
+/// `awaiting_evidence`, at most `max_records` records. Clients refuse a larger
+/// snapshot, so their limits are tested against this fixture.
+pub(super) fn alert_condition_limits(out: &mut Fixtures) {
+    use crate::alert_conditions::{HISTORY_PER_SEVERITY, MAX_KEYS};
+    out.add(
+        "alerts/condition-limits",
+        json!({
+            "max_keys": MAX_KEYS,
+            "history_per_severity": HISTORY_PER_SEVERITY,
+            "max_records": HISTORY_PER_SEVERITY * 2 + MAX_KEYS,
+        }),
+    );
+}
 pub(super) fn radio_tx_budget(out: &mut Fixtures) {
     let budget = crate::telemetry_task::TxQueueBudget::new(4096);
     let mut diagnostics = budget.diagnostics();

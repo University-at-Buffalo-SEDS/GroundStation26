@@ -86,7 +86,11 @@ impl Registry {
     ///   fresh reading from that board. A restored row that mattered before the
     ///   restart (`while_needed`: active while the board was connected or
     ///   needed, e.g. a pressurised tank) stays listed until the Valve Board has
-    ///   been heard this run.
+    ///   been heard this run;
+    /// - a `safety_types_not_urgent:<B>` row restored from an earlier run (state
+    ///   unknown) while B has not been heard since this start: only B's own
+    ///   BOARD_HEALTH can confirm or clear it, and B's absence is the
+    ///   board_offline row's to show.
     ///
     /// Never for a resolved row, a needed board, a connected Valve Board (its
     /// stale or untrusted data is the normal error) or any other condition.
@@ -101,6 +105,9 @@ impl Registry {
                 record.authority != self.authority
                     && !presence.heard.contains(&board)
                     && !presence.needed.contains(&board)
+            }
+            (Key::SafetyTypesNotUrgent(board), ConditionState::Unknown) => {
+                record.authority != self.authority && !presence.heard.contains(&board)
             }
             (Key::TankOverpressureProtectionDegraded, state) => {
                 let vb = BoardKey::Vb;

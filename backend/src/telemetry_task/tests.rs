@@ -250,6 +250,10 @@ mod recording_diagnostic_capture {
     use super::*;
     include!("recording_diagnostic_tests.rs");
 }
+mod safety_declaration_alerts {
+    use super::*;
+    include!("safety_declaration_tests.rs");
+}
 
 mod igt_ingress_tests {
     use super::*;
