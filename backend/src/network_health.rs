@@ -196,7 +196,7 @@ fn decode_current_sense(word: u32) -> CurrentSenseStatus {
     }
 }
 /// Service fault bit 4 (BOARD_HEALTH word 6 bit 20), `TELEMETRY_SERVICE_SAFETY`
-/// 0x10 in GW, DAQ, AB, VB and PB telemetry.c: the board's SEDSnet router
+/// 0x10 in GW, DAQ, AB, VB, PB, RF and FC firmware: the board's SEDSnet router
 /// refused to declare its safety types (ABORT and the commands, through
 /// seds-corelib SAFETY) urgent. The board keeps running and retries every 5 s.
 pub(crate) const SERVICE_FAULT_SAFETY_NOT_URGENT: u32 = 1 << 4;
@@ -214,7 +214,7 @@ pub(crate) fn safety_types_not_urgent(word6: u32) -> bool {
 }
 
 /// Optional router services that failed to start (telemetry.c
-/// TELEMETRY_SERVICE_*; bits 0..3 on RF/PB, bit 4 on GW/DAQ/AB/VB/PB). The
+/// TELEMETRY_SERVICE_*; bits 0..3 on RF/PB, bit 4 on GW/DAQ/AB/VB/PB/RF/FC). The
 /// board keeps routing and retries them every 5 s; the operator sees which
 /// feature is unavailable.
 pub(crate) fn service_fault_labels(mask: u32) -> Vec<String> {

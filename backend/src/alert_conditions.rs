@@ -12,9 +12,12 @@ pub const HISTORY_PER_SEVERITY: usize = 500;
 /// `alerts/condition-limits` gives both to the clients, whose limits follow.
 pub const MAX_KEYS: usize = BoardKey::ALL.len() * 2 + 3 + SAFETY_DECLARATION_BOARDS.len();
 /// Boards whose BOARD_HEALTH word 6 bit 20 means the safety types were not
-/// declared urgent (TELEMETRY_SERVICE_SAFETY 0x10 in GW, DAQ, AB, VB and PB
-/// firmware). RF and FC do not report it, so they have no such key.
-pub const SAFETY_DECLARATION_BOARDS: [BoardKey; 5] = [
+/// declared urgent (TELEMETRY_SERVICE_SAFETY 0x10 in GW, DAQ, AB, VB, PB, RF
+/// and FC firmware; an FC before its SEDSnet 11.1 build never sets it). Every
+/// board but GS (the station itself) has the key.
+pub const SAFETY_DECLARATION_BOARDS: [BoardKey; 7] = [
+    BoardKey::Rf,
+    BoardKey::Fc,
     BoardKey::Pb,
     BoardKey::Gb,
     BoardKey::Ab,

@@ -1,6 +1,6 @@
 // BOARD_HEALTH word 6 bit 20 (service fault 0x10: the board's router refused
 // its urgent safety-type declaration) through the actual ingress: one warning
-// row per board that reports the bit (GB, DAQ, AB, VB, PB), resolved when that
+// row per board that reports the bit (GB, DAQ, AB, VB, PB, RF, FC), resolved when that
 // board reports it clear. Information only.
 use crate::alert_conditions::{BoardKey, ConditionState, Key, Record, Severity};
 
@@ -127,28 +127,52 @@ async fn safety_declaration_fault_raises_and_clears_one_warning_per_board() {
     );
 }
 
-/// RF and FC never report the bit (their word 6 bits 16..23 mean other
-/// things or nothing), so they never get the key, and their reports never
-/// add one to `evaluated`.
+/// RF and FC report the bit like the other boards (TELEMETRY_SERVICE_SAFETY
+/// 0x10; RF next to its own service bits 0..3, FC from its SEDSnet 11.1
+/// build): one warning per board, cleared by that board's next clear report.
+/// Normal mode: a test fire leaves both rows out (below).
 #[tokio::test]
-async fn rf_and_fc_reports_never_touch_the_safety_declaration_key() {
+async fn rf_and_fc_safety_declaration_faults_raise_and_clear_their_warnings() {
+    let _mode = crate::runtime_mode::test_support::thread_mode(crate::station_mode::Mode::Normal);
     let (db_tx, _db_rx) = mpsc::channel(64);
     let state = test_app_state(db_tx.clone()).await;
     crate::alert_condition_runtime::restore_empty_for_test(&state);
-    health(&state, &db_tx, "RF", SET, 2_000, 1).await;
-    health(&state, &db_tx, "FC", SET, 3_000, 1).await;
-    let snapshot = state.alert_conditions.snapshot();
-    assert!(safety_rows(&state).is_empty());
-    assert!(
-        !snapshot
-            .evaluated
-            .iter()
-            .any(|k| k.key.starts_with("safety_types_not_urgent:")),
-        "{:?}",
-        snapshot.evaluated
+    for board in [BoardKey::Rf, BoardKey::Fc] {
+        assert_eq!(
+            Key::from_wire(&format!("safety_types_not_urgent:{}", board.sender())),
+            Some(Key::SafetyTypesNotUrgent(board))
+        );
+    }
+    assert_eq!(Key::from_wire("safety_types_not_urgent:GS"), None, "the station");
+    health(&state, &db_tx, "RF", 0x01 << 16, 2_000, 1).await;
+    health(&state, &db_tx, "FC", 0, 2_000, 1).await;
+    assert!(safety_rows(&state).is_empty(), "bits 0..3 or a clear open no row");
+
+    health(&state, &db_tx, "RF", SET | (0x01 << 16), 3_000, 2).await;
+    let rf = row(&state, BoardKey::Rf).expect("RF warning");
+    assert_eq!(
+        (rf.state, rf.severity, rf.source.as_str()),
+        (ConditionState::Active, Severity::Warning, "RF")
     );
-    assert_eq!(Key::from_wire("safety_types_not_urgent:RF"), None);
-    assert_eq!(Key::from_wire("safety_types_not_urgent:FC"), None);
+    assert_eq!(
+        rf.message,
+        "RF: Safety message types not registered as urgent (retrying)"
+    );
+    assert!(row(&state, BoardKey::Fc).is_none(), "per board");
+
+    health(&state, &db_tx, "FC", SET, 3_000, 2).await;
+    let fc = row(&state, BoardKey::Fc).expect("FC warning");
+    assert_eq!(
+        (fc.state, fc.severity, fc.source.as_str()),
+        (ConditionState::Active, Severity::Warning, "FC")
+    );
+    assert_eq!(safety_rows(&state).len(), 2);
+
+    health(&state, &db_tx, "RF", 0, 4_000, 3).await;
+    assert_eq!(row(&state, BoardKey::Rf).unwrap().state, ConditionState::Resolved);
+    assert_eq!(row(&state, BoardKey::Fc).unwrap().state, ConditionState::Active);
+    health(&state, &db_tx, "FC", 0, 4_000, 3).await;
+    assert_eq!(row(&state, BoardKey::Fc).unwrap().state, ConditionState::Resolved);
 }
 
 /// A late "set" (header stamp older than the last report used) cannot reopen
@@ -183,7 +207,7 @@ async fn a_late_set_report_does_not_reopen_the_row_but_a_reboot_counts() {
 }
 
 /// Test fire: the fill-side boards' rows are raised and cleared as in every
-/// mode; PB (AV bay) is left out of the test-fire view.
+/// mode; PB, RF and FC (AV bay) are left out of the test-fire view.
 #[tokio::test]
 async fn test_fire_ingress_keeps_fill_side_rows_and_leaves_out_the_av_bay() {
     let _mode =
@@ -193,8 +217,12 @@ async fn test_fire_ingress_keeps_fill_side_rows_and_leaves_out_the_av_bay() {
     crate::alert_condition_runtime::restore_empty_for_test(&state);
     health(&state, &db_tx, "VB", SET, 2_000, 1).await;
     health(&state, &db_tx, "PB", SET, 2_000, 1).await;
+    health(&state, &db_tx, "RF", SET, 2_000, 1).await;
+    health(&state, &db_tx, "FC", SET, 2_000, 1).await;
     assert_eq!(row(&state, BoardKey::Vb).unwrap().state, ConditionState::Active);
     assert!(row(&state, BoardKey::Pb).is_none(), "AV bay left out in a test fire");
+    assert!(row(&state, BoardKey::Rf).is_none(), "AV bay left out in a test fire");
+    assert!(row(&state, BoardKey::Fc).is_none(), "AV bay left out in a test fire");
     health(&state, &db_tx, "VB", 0, 3_000, 2).await;
     assert_eq!(row(&state, BoardKey::Vb).unwrap().state, ConditionState::Resolved);
 }

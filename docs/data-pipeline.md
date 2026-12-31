@@ -112,17 +112,18 @@ Captures, CSV export and report windows all use `timestamp_ms` (Section 5).
 `BOARD_HEALTH` word 6 bits 16..23 list optional router services a board
 failed to start and retries every 5 s (`network_health::service_fault_labels`,
 shown as labels in the board's health). Bits 0..3 are RF/PB services. Bit 4
-(word 6 bit 20, `TELEMETRY_SERVICE_SAFETY` 0x10 on GB, DAQ, AB, VB and PB)
+(word 6 bit 20, `TELEMETRY_SERVICE_SAFETY` 0x10 on GB, DAQ, AB, VB, PB, RF and FC)
 means the board's SEDSnet router refused its urgent safety-type declaration
 (seds-corelib SAFETY): "Safety message types not registered as urgent
-(retrying)". For those five boards it also drives the
+(retrying)". For each board it also drives the
 `safety_types_not_urgent:<B>` warning condition
 (`alert_condition_producers::safety_types_not_urgent`), resolved by the
 board's next report with the bit clear. A report whose header stamp is older
 than the last one used for that board is not used (a late "set" cannot reopen
 the row), except after a reboot (uptime more than 10 s lower). The row keeps
 its last state while the board is offline; the `board_offline:<B>` condition
-covers that. Information only: no command, ABORT or state change (see
+covers that. The PB, RF and FC rows are left out in test-fire mode (AV bay).
+Information only: no command, ABORT or state change (see
 backend-contract.md, "Safety types not registered as urgent").
 
 ### 2.2 DAQ (fill CAN, then gateway, then Pico-Fi)

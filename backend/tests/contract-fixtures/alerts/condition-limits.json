@@ -1,5 +1,5 @@
 {
   "history_per_severity": 500,
-  "max_keys": 24,
-  "max_records": 1024
+  "max_keys": 26,
+  "max_records": 1026
 }

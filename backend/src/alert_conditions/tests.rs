@@ -57,6 +57,8 @@ fn test_fire_view_drops_av_bay_conditions_and_keeps_the_rest() {
         Key::BoardOffline(BoardKey::Gb),
         Key::GatewayLowVoltage,
         Key::SafetyTypesNotUrgent(BoardKey::Pb),
+        Key::SafetyTypesNotUrgent(BoardKey::Rf),
+        Key::SafetyTypesNotUrgent(BoardKey::Fc),
         Key::SafetyTypesNotUrgent(BoardKey::Daq),
     ];
     let snapshot = Snapshot {
@@ -651,7 +653,7 @@ fn journal_rows_without_a_version_load_as_change_zero() {
 fn max_keys_is_the_accepted_key_space() {
     let all = Key::all();
     assert_eq!(all.len(), MAX_KEYS);
-    assert_eq!(MAX_KEYS, 24);
+    assert_eq!(MAX_KEYS, 26);
     let unique: BTreeSet<_> = all.iter().map(|k| k.wire()).collect();
     assert_eq!(unique.len(), MAX_KEYS);
     for key in &all {
