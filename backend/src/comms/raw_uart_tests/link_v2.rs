@@ -19,6 +19,7 @@ impl Drop for V2 {
         slot_grid::lock_grid_for_test(None);
     }
 }
+#[cfg(target_os = "linux")]
 fn flight_state_frame() -> Vec<u8> {
     crate::telemetry_schema::initialize().unwrap();
     serialize::pack_packet(
@@ -36,6 +37,7 @@ fn flight_state_frame() -> Vec<u8> {
 /// Runs the test `name` alone in a child process (true here: go on), so
 /// parallel tests cannot move the process-wide grid, relay and air state
 /// under it; in the parent, checks the child passed (false: return).
+#[cfg(target_os = "linux")]
 fn in_child(name: &str) -> bool {
     const CHILD: &str = "GS_LINK_V2_WRITER_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -60,6 +62,7 @@ fn in_child(name: &str) -> bool {
 }
 /// Retries `send` (the writer refuses with WouldBlock while its turn gate or
 /// pacing holds) until it returns something else.
+#[cfg(target_os = "linux")]
 fn send_until_decided(
     mut send: impl FnMut() -> Result<(), Box<dyn Error + Send + Sync>>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -208,6 +211,7 @@ fn the_radio_link_uses_v2_framing_with_or_without_the_rrls_mesh() {
 
 /// An ABORT of `counted` bytes as the writer counts it on v2 (its SEDSnet
 /// frame, the 1 B RR marker and the 5 B header); `ts` keeps packet IDs apart.
+#[cfg(target_os = "linux")]
 fn abort_of_counted_size(counted: usize, ts: u64) -> Vec<u8> {
     crate::telemetry_schema::initialize().unwrap();
     let pack = |reason: &[u8]| {

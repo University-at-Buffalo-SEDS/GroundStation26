@@ -555,7 +555,7 @@ impl Mesh {
         self.finish_bounded_transmission(transmission, sent)
             .map(|(first, _)| first)
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn dropped_frames_for_test(&self) -> u64 {
         self.dropped
     }

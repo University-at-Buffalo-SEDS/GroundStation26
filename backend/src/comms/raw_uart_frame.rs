@@ -413,6 +413,7 @@ pub(super) fn take_v2_framed_payload_with_clock(
     }
 }
 /// A command pair is never held for a turn when it carries an ABORT.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn command_pair_bypasses_turn(frames: &[(u8, &[u8])]) -> bool {
     frames.iter().any(|(_, payload)| is_abort_frame(payload))
 }

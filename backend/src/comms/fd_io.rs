@@ -11,6 +11,7 @@ pub(super) fn frame_rx_ns(read_ns: u64, trailing_bytes: usize, baud: u32) -> u64
     let after = (trailing_bytes as u64).saturating_mul(10_000_000_000) / u64::from(baud);
     read_ns.saturating_sub(after)
 }
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn queue_uart_router_payload(
     router: &Router,
     side_id: RouterSideId,

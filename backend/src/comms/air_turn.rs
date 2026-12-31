@@ -53,7 +53,7 @@ pub(super) fn heard_frame_source(payload: &[u8]) -> Option<rfd_capacity::HeardSo
         Some(rfd_capacity::HeardSource::AvBay)
     }
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn note_heard_frame(payload: &[u8]) {
     note_heard_frame_of(payload, true);
 }

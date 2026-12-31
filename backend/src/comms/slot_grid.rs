@@ -852,7 +852,7 @@ pub(crate) fn note_late_abort_write(owner: SlotOwner, bytes: u64, largest: u64) 
 }
 static LATE_ABORT_WRITES: AtomicU64 = AtomicU64::new(0);
 /// Abort-critical writes sent late (`note_late_abort_write`).
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn late_abort_writes_for_test() -> u64 {
     LATE_ABORT_WRITES.load(Ordering::Acquire)
 }
