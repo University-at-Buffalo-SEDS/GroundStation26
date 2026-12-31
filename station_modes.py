@@ -155,8 +155,9 @@ class FirmwareSimBay:
         run.mkdir(parents=True)
         command = [sys.executable, str(self.repo_root / "tools" / "firmware_sim.py"), "run", "--out", str(run), "--mode", self.mode]
         print(f"Starting the firmware simulation bay: {' '.join(command)}", flush=True)
-        log = (run / "supervisor-bay.log").open("ab")
-        self.process = self.popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        # The child keeps its own copy of the descriptor; this one closes once the bay has started.
+        with (run / "supervisor-bay.log").open("ab") as log:
+            self.process = self.popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + self.timeout_s
         endpoints = run / "endpoints.json"
         while time.monotonic() < deadline:

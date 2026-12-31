@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ class ExportTelemetryCsvTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'gs.db'
             out = Path(tmp) / 'out.csv'
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute('CREATE TABLE telemetry (timestamp_ms INTEGER, data_type TEXT, sender_id TEXT, values_json TEXT)')
                 conn.executemany('INSERT INTO telemetry VALUES (?,?,?,?)', [
                     (1, 'GPS_DATA', 'RF', '[0,0,0]'),
