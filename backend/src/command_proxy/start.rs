@@ -293,17 +293,7 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                                     received_at,
                                 );
                             }
-                            match outcome {
-                                Outcome::Queued => {
-                                    finish_pending(request, "accepted_by_primary", true, None)
-                                }
-                                _ => finish_pending(
-                                    request,
-                                    "rejected_by_primary",
-                                    false,
-                                    Some(format!("Primary refused request: {outcome:?}")),
-                                ),
-                            }
+                            finish_result(request, &outcome, ResumeAt::current(view, now));
                         }
                     }
                     Ok(Received::Pending) => {}
@@ -502,31 +492,9 @@ pub(crate) fn start(state: Arc<crate::state::AppState>) -> Option<tokio::task::J
                                 && now - last >= request_resend_delay(&pending.id, pending.attempts)
                         })
                     {
-                        let required = match pending.operation {
-                            Operation::Command(_) => crate::auth::Permission::SendCommands,
-                            Operation::NetworkUtc(_) => crate::auth::Permission::SetSystemTime,
-                        };
-                        let authorized = state
-                            .auth
-                            .authorize_token(&state.auth_db, Some(&pending.token), required)
-                            .await
-                            .ok()
-                            .is_some_and(|principal| {
-                                !principal.anonymous
-                                    && principal.username.as_deref().is_some_and(|name| {
-                                        name.eq_ignore_ascii_case(&pending.actor)
-                                    })
-                                    && match &pending.operation {
-                                        Operation::Command(name) => {
-                                            principal.allows_command_name(name)
-                                        }
-                                        Operation::NetworkUtc(_) => {
-                                            principal.permissions.set_system_time
-                                        }
-                                    }
-                            });
+                        let authorized = copy_authorized(&state, &pending).await;
                         if !authorized {
-                            finish_revoked(&pending);
+                            finish_revoked_at(&pending, ResumeAt::current(view, now));
                             continue;
                         }
                         {
@@ -736,4 +704,38 @@ pub(super) fn supported_commands_mask_for_peer(launch_origin_supported: bool) ->
         }
     }
     mask
+}
+/// Whether the next radio copy of `pending` may go out. A named request
+/// re-checks its operator's session before every copy (a revoked session ends
+/// a request not yet handed to the radio). An anonymous Abort was admitted
+/// under this station's anonymous rule and is never re-checked: the primary
+/// applies its own anonymous rule, and a changed setting or an unreadable
+/// users.json must not drop an admitted manual stop.
+pub(super) async fn copy_authorized(state: &crate::state::AppState, pending: &Pending) -> bool {
+    if pending.actor == wire::ANONYMOUS_ACTOR
+        && matches!(&pending.operation, Operation::Command(name) if name == "Abort")
+    {
+        log::debug!("Anonymous Abort copy to the primary: admitted earlier, not re-checked");
+        return true;
+    }
+    let required = match pending.operation {
+        Operation::Command(_) => crate::auth::Permission::SendCommands,
+        Operation::NetworkUtc(_) => crate::auth::Permission::SetSystemTime,
+    };
+    state
+        .auth
+        .authorize_token(&state.auth_db, Some(&pending.token), required)
+        .await
+        .ok()
+        .is_some_and(|principal| {
+            !principal.anonymous
+                && principal
+                    .username
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&pending.actor))
+                && match &pending.operation {
+                    Operation::Command(name) => principal.allows_command_name(name),
+                    Operation::NetworkUtc(_) => principal.permissions.set_system_time,
+                }
+        })
 }

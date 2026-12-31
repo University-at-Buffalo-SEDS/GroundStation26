@@ -787,6 +787,23 @@ Field in [frontend/api.md](frontend/api.md) (`GET /api/action_policy`).
   retains it before any policy gate (202 "manual Abort intent retained"), an RRLS keeps its
   own stop and forwards it to the primary. Clients never grey ABORT and hide it only for
   accounts whose `allowed_commands` exclude it (Rylan, 2026-12-29).
+- Anonymous Abort on an RRLS (Rylan, 2026-12-30): when the station's anonymous command access
+  allows `Abort` (`anonymous.send_commands` and `anonymous_command_access`, the primary's own
+  setting and rule), an RRLS admits an anonymous or unnamed session's Abort (202) as the
+  primary does, keeps its stop and forwards it under the reserved actor `(anonymous)`; the
+  primary runs it only under its own anonymous access. Admission, a refusal (RRLS, at most
+  one warning per 10 s with a count) and a primary refusal (with its reason) raise operator
+  warnings (information only). An admitted anonymous Abort's forward is never re-checked. A
+  named and an anonymous Abort are never sent at the same time: the named one is sent and the
+  anonymous one is held, resuming (restamped, full reply window) if the named request's
+  authorization ends or the primary refuses it (Denied). The primary may then see a second
+  manual ABORT press, which is harmless (it adds an intent epoch). Anonymous command
+  permission off: 401 before admission, no warning. Permission on but Abort not allowed: 403
+  and the warning. Unnamed session: 403. Other anonymous commands are unchanged.
+  The username `(anonymous)` is reserved in any case: `POST /api/admin/users/create` and the
+  account save refuse it (400), and a `users.json` entry with it is skipped at load. Full description:
+  [backend/rrls.md](backend/rrls.md) ("Anonymous Abort"); tests
+  `backend/src/command_proxy/anonymous_abort_tests.rs`.
 - Test: `backend/src/sequences/abort_offered_tests.rs` (phases, fill steps, switches, modes,
   launch lock, fill safety locks, board aborts, missing boards, HITL interlocks, HTFP) and
   `primary_mirror/tests.rs` `an_rrls_always_offers_abort`.

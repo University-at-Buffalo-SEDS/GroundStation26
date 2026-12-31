@@ -742,6 +742,8 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(test)]
+mod anonymous_abort_tests;
+#[cfg(test)]
 mod handler_tests;
 #[cfg(test)]
 mod proxy_freshness_tests;

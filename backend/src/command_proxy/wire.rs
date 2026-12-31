@@ -10,6 +10,10 @@ const MAGIC: &[u8] = b"CP\x01";
 const DOMAIN: &[u8] = b"gs26-rrls-command-proxy-v1\0";
 pub(super) const MAX_WIRE: usize = 256;
 pub(super) const MAX_ACTOR: usize = 64;
+/// The actor of a manual Abort an RRLS admitted from an anonymous or unnamed
+/// session. The primary resolves it to its own anonymous principal, for
+/// Abort only; it never names an account.
+pub(crate) const ANONYMOUS_ACTOR: &str = crate::auth::ANONYMOUS_ACTOR;
 pub(super) const MAX_COMMAND: usize = 48;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {

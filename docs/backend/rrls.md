@@ -441,6 +441,59 @@ no sequence active and no abort delivery pending, and network time must be
 synchronized. It never clears board aborts or the launch lock. An older primary
 does not advertise it and the RRLS refuses the request.
 
+**Anonymous Abort.** When a station's `users.json` lets anonymous sessions send
+commands (`anonymous.send_commands`) and its `anonymous_command_access` allows
+`Abort` (an empty list allows every command), an anonymous or unnamed session's
+manual Abort is admitted on the RRLS exactly as on the primary (Rylan,
+2026-12-30). It is the same setting and the same rule
+(`AuthManager::anonymous_principal`); there is no RRLS-only switch. The RRLS
+keeps its own stop at once, raises an operator warning ("RRLS admitted an
+Abort from an anonymous session") and forwards the request to the primary
+under the reserved actor `(anonymous)` with no credential. The primary
+resolves that actor to its own anonymous principal, for Abort only, so it
+runs the Abort when its own anonymous access allows Abort and refuses it
+otherwise, with a warning that gives the reason ("Primary refused an Abort
+the RRLS sent for an anonymous session: ..."; for example its anonymous
+access does not allow Abort, or users.json could not be loaded); its
+request log names the actor `(anonymous)`. Any other operation under that
+actor is refused. Once admitted, an anonymous Abort's radio copies are
+never re-checked: a changed setting or an unreadable `users.json` cannot
+drop the forward.
+
+A named operator's Abort and an anonymous one are never sent at the same
+time. A named Abort pressed while an anonymous one is pending replaces it
+as a new request under the named account (the anonymous one is shown
+`superseded_by_abort` and held); an anonymous press while a named Abort is
+pending is held the same way. The held anonymous Abort resumes as a new
+request, sealed with the link's current sequence and time so it gets the
+full reply window, when the named request's authorization ends before the
+primary answers (session expired or revoked, account changed, `users.json`
+unreadable: the unchanged named re-check before each copy) or when the
+primary refuses the named request (Denied; the primary applies its own
+anonymous rule to the resumed one). Ending the named request, taking the
+held one and resuming it happen under one lock, and an Abort always wins
+over any other request found pending. Any other end of the named request
+(accepted, stale, unavailable, unknown) discards the held one. The primary
+may therefore see a second manual ABORT press after a sent named copy;
+that is harmless, it only adds an intent epoch.
+
+With anonymous command permission off (`anonymous.send_commands` false) an
+anonymous Abort is refused with 401 before any of this, and no warning is
+raised. With command permission on but Abort left out of
+`anonymous_command_access`, it is refused with 403 and a warning ("RRLS
+refused an Abort from an anonymous session: ..."), at most once every 10 s
+with the number of refusals since the last one (the log has each refusal).
+An unnamed session is refused with 403 under the same rule. Every other
+command from an anonymous or unnamed session is still refused on the RRLS.
+The warnings are information only.
+
+The name `(anonymous)` is reserved in any letter case: the administration
+page refuses it when an account is created or saved, and a `users.json`
+entry with that name is skipped at load (an error is logged at most once a
+minute, saying whether it was the only administrator; edit `users.json` to
+rename it; the rest of the file loads, and the next account save removes
+the entry).
+
 Launch, GroundStation Launch and phase steps requested from RRLS are admitted by
 the same primary code as a local Launch: a present board reporting Abort blocks
 it, the launch lock still needs its release (Reset all boards, or every

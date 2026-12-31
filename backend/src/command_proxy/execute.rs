@@ -57,6 +57,16 @@ pub(super) async fn execute_primary(
     };
     lease.run(execute_primary_inner(state, request)).await
 }
+/// Authenticate and alarm: a refused anonymous Abort from the RRLS is logged
+/// and reported to the operators with its reason (information only).
+fn deny_anonymous_abort(state: &crate::state::AppState, reason: &str) -> Outcome {
+    log::warn!("Primary refused an anonymous Abort from the RRLS: {reason}");
+    crate::web::emit_warning(
+        state,
+        format!("Primary refused an Abort the RRLS sent for an anonymous session: {reason}."),
+    );
+    Outcome::Denied
+}
 pub(super) async fn execute_primary_inner(
     state: std::sync::Arc<crate::state::AppState>,
     request: &VerifiedRequest,
@@ -94,12 +104,40 @@ pub(super) async fn execute_primary_inner(
     };
     let actor = request.actor.clone();
     let auth = state.auth.clone();
+    let notice = state.clone();
+    // An RRLS forwards an anonymous or unnamed operator's manual Abort under
+    // ANONYMOUS_ACTOR: this station's own anonymous principal decides it, as
+    // for a tokenless Abort here. No other operation takes that actor.
+    let anonymous_abort = actor == wire::ANONYMOUS_ACTOR
+        && matches!(&request.operation, Operation::Command(name) if name == "Abort");
+    if actor == wire::ANONYMOUS_ACTOR && !anonymous_abort {
+        return Outcome::Denied;
+    }
     let principal = match tokio::task::spawn_blocking(move || {
-        auth.paired_proxy_actor(&actor, permission)
+        if anonymous_abort {
+            auth.anonymous_principal(permission)
+        } else {
+            auth.paired_proxy_actor(&actor, permission)
+        }
     })
     .await
     {
         Ok(Ok(principal)) => principal,
+        Ok(Err(crate::auth::AuthFailure::Internal(error))) if anonymous_abort => {
+            return deny_anonymous_abort(&notice, &error);
+        }
+        Ok(Err(_)) if anonymous_abort => {
+            return deny_anonymous_abort(
+                &notice,
+                "anonymous access on this station has no command permission",
+            );
+        }
+        Err(error) if anonymous_abort => {
+            return deny_anonymous_abort(
+                &notice,
+                &format!("the account check did not complete ({error})"),
+            );
+        }
         _ => return Outcome::Denied,
     };
     // User/config I/O ran outside locks; recheck the live contract immediately
@@ -119,6 +157,12 @@ pub(super) async fn execute_primary_inner(
     let status = match &request.operation {
         Operation::Command(name) => {
             if local_operation(name) || !principal.allows_command_name(permission_name(name)) {
+                if anonymous_abort {
+                    return deny_anonymous_abort(
+                        &notice,
+                        "this station's anonymous command access does not allow Abort",
+                    );
+                }
                 return Outcome::Denied;
             }
             if let Some(origin) = clear_abort_origin {
@@ -193,6 +237,10 @@ pub(super) async fn execute_primary_inner(
     match status.as_u16() {
         200..=299 => Outcome::Queued,
         400 => Outcome::Invalid,
+        401 | 403 if anonymous_abort => deny_anonymous_abort(
+            &notice,
+            &format!("its dispatch refused it (HTTP {})", status.as_u16()),
+        ),
         401 | 403 => Outcome::Denied,
         409 => Outcome::Stale,
         _ => Outcome::Unavailable,
@@ -274,6 +322,12 @@ pub(super) fn result_answers(pending: &Pending, request: [u8; 16], digest: &[u8;
 pub(super) struct Broker {
     pub(super) status: Status,
     pub(super) pending: Option<Pending>,
+    /// An anonymous manual Abort held while a named operator's Abort is the
+    /// pending request (pressed before or after it). It resumes only if the
+    /// named request's authorization ends before the primary answers
+    /// (`finish_revoked`); any other end of the named request discards it.
+    /// Never sent while held, so the two never both go out.
+    pub(super) abort_fallback: Option<Pending>,
     pub(super) readiness_request:
         Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>,
     pub(super) readiness_last: Option<std::time::Instant>,
@@ -342,14 +396,26 @@ pub(super) fn finish_pending(
     error: Option<String>,
 ) {
     let mut broker = broker().lock().unwrap();
+    end_pending(&mut broker, id, phase, accepted, error);
+}
+/// Ends the pending request `id` (if it is the pending one) and returns the
+/// anonymous Abort held behind it, if any; `None` when `id` is not pending.
+fn end_pending(
+    broker: &mut Broker,
+    id: [u8; 16],
+    phase: &'static str,
+    accepted: bool,
+    error: Option<String>,
+) -> Option<Option<Pending>> {
     if broker
         .pending
         .as_ref()
         .is_none_or(|pending| pending.id != id)
     {
-        return;
+        return None;
     }
     let pending = broker.pending.take().unwrap();
+    let held = broker.abort_fallback.take();
     broker.status.pending = None;
     broker.status.last = Some(RequestStatus {
         request_id: hex(&id),
@@ -359,6 +425,111 @@ pub(super) fn finish_pending(
         device_confirmed: false,
         error,
     });
+    Some(held)
+}
+/// Where a resumed held Abort is sealed: the primary link's transport and
+/// clock, so it gets the full reply window from the moment it resumes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ResumeAt {
+    pub(super) session: u32,
+    pub(super) sequence: u32,
+    pub(super) created_at: u64,
+}
+impl ResumeAt {
+    pub(super) fn current(view: Transport, now: u64) -> Self {
+        Self {
+            session: view.session,
+            sequence: view.sequence,
+            created_at: now,
+        }
+    }
+    #[cfg(test)]
+    fn of(pending: &Pending) -> Self {
+        Self {
+            session: pending.session,
+            sequence: pending.sequence,
+            created_at: pending.created_at,
+        }
+    }
+}
+/// Ends `id` like `finish_pending`, and in the same broker lock lets the
+/// anonymous Abort held behind it take over (a new request at `at`).
+fn finish_pending_resuming(
+    id: [u8; 16],
+    phase: &'static str,
+    accepted: bool,
+    error: Option<String>,
+    at: ResumeAt,
+) {
+    let mut broker = broker().lock().unwrap();
+    if let Some(Some(held)) = end_pending(&mut broker, id, phase, accepted, error) {
+        resume_held_abort(&mut broker, held, at);
+    }
+}
+/// Installs a held anonymous Abort as the pending request. An Abort always
+/// wins: a non-Abort request found pending is superseded, never the Abort.
+pub(super) fn resume_held_abort(broker: &mut Broker, held: Pending, at: ResumeAt) {
+    if let Some(other) = broker.pending.take() {
+        if other.operation == held.operation {
+            // An Abort is already pending: keep it, holding this one again
+            // behind a named one (a second anonymous one adds nothing).
+            if other.actor != wire::ANONYMOUS_ACTOR {
+                broker.abort_fallback = Some(held);
+            }
+            broker.pending = Some(other);
+            return;
+        }
+        broker.status.last = Some(RequestStatus {
+            request_id: hex(&other.id),
+            operation: operation_name(&other.operation),
+            phase: "superseded_by_abort",
+            primary_accepted: false,
+            device_confirmed: false,
+            error: Some("An operator Abort replaced this request before the primary answered; it may still have run.".into()),
+        });
+    }
+    let id = nonce();
+    log::warn!("Named operator Abort forward ended; the held anonymous Abort resumes");
+    broker.pending = Some(Pending {
+        id,
+        session: at.session,
+        sequence: at.sequence,
+        created_at: at.created_at,
+        wire: None,
+        copy_digests: Vec::new(),
+        last_sent: None,
+        attempts: 0,
+        ..held
+    });
+    broker.status.pending = Some(RequestStatus {
+        request_id: hex(&id),
+        operation: "Abort".into(),
+        phase: "pending_primary",
+        primary_accepted: false,
+        device_confirmed: false,
+        error: None,
+    });
+}
+/// The primary's signed result for the pending request `request`. A refused
+/// named Abort lets a held anonymous one take over: the primary applies its
+/// own anonymous rule to it.
+pub(super) fn finish_result(request: [u8; 16], outcome: &Outcome, at: ResumeAt) {
+    match outcome {
+        Outcome::Queued => finish_pending(request, "accepted_by_primary", true, None),
+        Outcome::Denied => finish_pending_resuming(
+            request,
+            "rejected_by_primary",
+            false,
+            Some(format!("Primary refused request: {outcome:?}")),
+            at,
+        ),
+        _ => finish_pending(
+            request,
+            "rejected_by_primary",
+            false,
+            Some(format!("Primary refused request: {outcome:?}")),
+        ),
+    }
 }
 /// The primary's signed result for a request this RRLS already reported as
 /// unconfirmed arrived late (its id and contract digest matched): report the
@@ -386,9 +557,15 @@ pub(super) fn upgrade_late_result(
         last.error = Some(format!("Primary refused request: {outcome:?}"));
     }
 }
+#[cfg(test)]
 pub(super) fn finish_revoked(pending: &Pending) {
+    finish_revoked_at(pending, ResumeAt::of(pending));
+}
+/// A request whose operator authorization ended before the next copy. A
+/// held anonymous Abort takes over in the same broker lock, sealed at `at`.
+pub(super) fn finish_revoked_at(pending: &Pending, at: ResumeAt) {
     let sent = pending.attempts != 0;
-    finish_pending(
+    finish_pending_resuming(
         pending.id,
         if sent { "unknown" } else { "denied" },
         false,
@@ -397,6 +574,7 @@ pub(super) fn finish_revoked(pending: &Pending) {
         } else {
             "Operator session permission expired or was revoked before any request was sent."
         }.into()),
+        at,
     );
 }
 pub(crate) async fn submit(

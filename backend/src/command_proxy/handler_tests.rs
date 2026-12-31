@@ -3,7 +3,7 @@ use crate::{
     auth::{AuthManager, Permission},
     types::TelemetryCommand,
 };
-fn child(name: &str, role: &str) -> bool {
+pub(super) fn child(name: &str, role: &str) -> bool {
     if std::env::var_os("GS_PROXY_HANDLER_CHILD").is_some() {
         return true;
     }
@@ -43,7 +43,7 @@ pub(super) fn configure() -> crate::rrls::Shared {
 pub(super) fn user(auth: &AuthManager, send: bool, time: bool, disabled: bool, commands: &[&str]) {
     std::fs::write(auth.path(),serde_json::to_vec(&serde_json::json!({"version":1,"users":[{"username":"operator","password":{"salt_b64":"","hash_b64":""},"permissions":{"view_data":true,"send_commands":send,"set_system_time":time},"command_access":{"allowed_commands":commands},"disabled":disabled}]})).unwrap()).unwrap();
 }
-fn clients(p: &Pairing, r: &Pairing, view: Transport) -> (Runtime, Runtime, Transport) {
+pub(super) fn clients(p: &Pairing, r: &Pairing, view: Transport) -> (Runtime, Runtime, Transport) {
     let rv = Transport {
         sequence: view.sequence.wrapping_sub(1),
         ..view

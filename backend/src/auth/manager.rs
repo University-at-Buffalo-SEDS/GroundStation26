@@ -78,6 +78,40 @@ impl AuthManager {
         config.anonymous = config.anonymous.normalized();
         config.anonymous_command_access = config.anonymous_command_access.normalized();
         config.anonymous_calibration_access = config.anonymous_calibration_access.normalized();
+        // The anonymous actor's name is reserved: such an entry is skipped,
+        // never matched to a session or a forwarded request.
+        let (skipped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut config.users)
+            .into_iter()
+            .partition(|user| super::reserved_username(&user.username));
+        config.users = kept;
+        // Every request reads the file: say it at most once a minute.
+        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        if !skipped.is_empty()
+            && LAST.lock().is_ok_and(|mut last| {
+                let due = last.is_none_or(|at| at.elapsed().as_secs() >= 60);
+                if due {
+                    *last = Some(std::time::Instant::now());
+                }
+                due
+            })
+        {
+            let names: Vec<&str> = skipped.iter().map(|user| user.username.as_str()).collect();
+            let only_admin = skipped
+                .iter()
+                .any(|user| user.roles.contains(&StreamRole::Admin) && !user.disabled)
+                && !config
+                    .users
+                    .iter()
+                    .any(|user| user.roles.contains(&StreamRole::Admin) && !user.disabled);
+            log::error!(
+                "users.json: skipped the account(s) {names:?}: that name is reserved for anonymous Abort requests; edit users.json to rename it; the next account save removes it.{}",
+                if only_admin {
+                    " It was the only administrator: no administrator account is left until it is renamed."
+                } else {
+                    ""
+                }
+            );
+        }
         for user in &mut config.users {
             user.permissions = user.permissions.normalized();
             user.command_access = user.command_access.clone().normalized();
@@ -400,6 +434,15 @@ impl AuthManager {
             return Ok(principal);
         }
 
+        self.anonymous_principal(required)
+    }
+
+    /// The anonymous principal this station's `users.json` grants (its
+    /// `anonymous` permissions and `anonymous_command_access`), or
+    /// `Unauthorized` when anonymous access lacks `required`. Every
+    /// tokenless request resolves here; the RRLS manual Abort proxy uses the
+    /// same rule for an anonymous or unnamed operator's Abort.
+    pub fn anonymous_principal(&self, required: Permission) -> Result<AuthPrincipal, AuthFailure> {
         let config = self
             .load_users_file()
             .map_err(|e| AuthFailure::Internal(format!("failed to load users.json: {e}")))?;
@@ -428,6 +471,19 @@ impl AuthManager {
             command_access: config.anonymous_command_access,
             calibration_access: config.anonymous_calibration_access,
         })
+    }
+
+    /// Why this station's anonymous access may not send `Abort`, or `None`
+    /// when it may: anonymous command permission and an
+    /// `anonymous_command_access` that allows it, exactly as a tokenless Abort
+    /// on the primary is admitted.
+    pub fn anonymous_abort_refusal(&self) -> Option<String> {
+        match self.anonymous_principal(Permission::SendCommands) {
+            Ok(principal) if principal.allows_command_name("Abort") => None,
+            Ok(_) => Some("this station's anonymous command access does not allow Abort".into()),
+            Err(AuthFailure::Internal(error)) => Some(error),
+            Err(_) => Some("anonymous access on this station has no command permission".into()),
+        }
     }
 
     pub async fn session_status(

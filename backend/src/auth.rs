@@ -15,6 +15,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const USERS_FILE_VERSION: u32 = 1;
 const DEFAULT_SESSION_TTL_SECONDS: u64 = 60 * 60 * 24 * 14;
 const LOGIN_CHALLENGE_TTL_MS: i64 = 60_000;
+/// The actor an RRLS forwards an anonymous or unnamed session's manual Abort
+/// under. Reserved: no account may take this name (any letter case).
+pub const ANONYMOUS_ACTOR: &str = "(anonymous)";
+/// Whether `name` is the reserved anonymous actor, in any letter case.
+pub fn reserved_username(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(ANONYMOUS_ACTOR)
+}
 const LOGIN_CHALLENGE_BYTES: usize = 32;
 #[allow(dead_code)]
 const DEFAULT_PBKDF2_ITERATIONS: u32 = 120_000;

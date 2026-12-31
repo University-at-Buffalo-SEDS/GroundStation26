@@ -166,6 +166,13 @@ async fn save_user_inner(
         Err(error) => return error,
     };
     account.username = account.username.trim().to_string();
+    if auth::reserved_username(&account.username) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "The name (anonymous) is reserved for anonymous Abort requests; choose another username",
+        )
+            .into_response();
+    }
     if account.username.is_empty()
         || account.username.len() > 64
         || account.username.chars().any(char::is_control)
@@ -867,6 +874,40 @@ mod tests {
             state.auth.load_users_file().unwrap().users[0]
                 .roles
                 .contains(&StreamRole::Admin)
+        );
+    }
+    #[tokio::test]
+    async fn the_reserved_anonymous_name_is_refused_at_create_and_save() {
+        let (_root, state, headers) = fixture("admin").await;
+        for name in ["(anonymous)", " (ANONYMOUS) ", "(Anonymous)"] {
+            let account = || {
+                let mut account =
+                    Account::from(state.auth.load_users_file().unwrap().users.remove(1));
+                account.username = name.into();
+                account.password = Some("reserved temporary passphrase".into());
+                account
+            };
+            assert_eq!(
+                create_user(State(state.clone()), headers.clone(), Json(account()))
+                    .await
+                    .status(),
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                save_user(State(state.clone()), headers.clone(), Json(account()))
+                    .await
+                    .status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert!(
+            state
+                .auth
+                .load_users_file()
+                .unwrap()
+                .users
+                .iter()
+                .all(|user| !crate::auth::reserved_username(&user.username))
         );
     }
 }
