@@ -227,6 +227,7 @@ const ENVELOPE_HEAD: usize = 3 + 1 + 3 * 8 + 4 + 4 + 16 + 16;
 const ABORT_COMMAND: &str = "Abort";
 /// The largest sealed Abort request: the head, mode, the longest actor, the
 /// command and the signature (205 B with MAX_ACTOR 64).
+#[cfg(test)]
 pub(crate) const MAX_ABORT_REQUEST_WIRE: usize =
     ENVELOPE_HEAD + 2 + MAX_ACTOR + 2 + ABORT_COMMAND.len() + 64;
 /// A sealed Request whose operation is the manual Abort, judged from its

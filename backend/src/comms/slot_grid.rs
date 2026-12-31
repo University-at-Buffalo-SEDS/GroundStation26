@@ -602,6 +602,7 @@ pub(crate) fn heard_beacon(payload: &[u8], command: bool) -> Option<Beacon> {
     }
 }
 /// A version 2 beacon's bytes (tests and the simulator's RF model).
+#[cfg(test)]
 pub(crate) fn beacon_v2_bytes(turn_seq: u8, flags: u8, heard_nodes: u8) -> Vec<u8> {
     let mut v = vec![
         BEACON_MAGIC[0],
@@ -754,6 +755,7 @@ fn grid_now_locked(local: u64) -> Option<(u64, u64)> {
         .then(|| turn_phase(net))
 }
 /// Called for every heard frame command payload and every AV-bay frame.
+#[cfg(test)]
 pub(crate) fn note_heard(payload: &[u8], av_bay: bool, local: u64) {
     note_heard_link(payload, av_bay, local, true);
 }
@@ -875,6 +877,7 @@ pub(crate) fn over_budget(owner: SlotOwner, bytes: u64) -> Option<u64> {
     if bytes > budget { Some(budget) } else { None }
 }
 /// Safety-slot writes over budget so far.
+#[cfg(test)]
 pub(crate) fn over_budget_writes() -> u64 {
     OVER_BUDGET_WRITES.load(Ordering::Acquire)
 }

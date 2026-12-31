@@ -9,6 +9,7 @@ use crate::flight_review::zip::Zip;
 use std::fmt::Write as _;
 
 /// The ZIP's files, in order.
+#[cfg(test)]
 pub(crate) const FILES: &[&str] = &[
     "README.txt",
     "report.json",

@@ -34,7 +34,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) use super::store::{read_saved, settings_path, write_saved};
+#[cfg(test)]
+pub(crate) use super::store::settings_path;
+pub(crate) use super::store::{read_saved, write_saved};
 
 fn error(status: StatusCode, text: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({"error": text.into()}))).into_response()

@@ -57,6 +57,7 @@ const MIN_FLOOR_DB: f32 = ABSOLUTE_GATE_DB - OVER_FLOOR_DB;
 /// Voice frames averaged before the level is smoothed.
 const WARMUP: u16 = 10;
 /// Gain limits, ±18 dB.
+#[cfg(test)]
 pub(super) const MAX_GAIN: f32 = 7.943_282;
 const MAX_GAIN_DB: f32 = 18.0;
 /// Level smoothing per voice frame: 0.4 s attack, 3 s release
@@ -313,6 +314,7 @@ impl Normalizer {
     }
 
     /// Speakers with a state (tests and the documentation's bound).
+    #[cfg(test)]
     pub(super) fn tracked(&self) -> usize {
         self.slots.iter().filter(|s| s.is_some()).count()
     }

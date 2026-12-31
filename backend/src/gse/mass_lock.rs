@@ -451,6 +451,7 @@ impl MassLock {
 
     /// Switches the limit off for this fill, with or without a live reading
     /// (the switch is for a cell that acts up). False when it was on already.
+    #[cfg(test)]
     pub(crate) fn ignore(&mut self, by: Option<String>, at_ms: u64, now: u64) -> bool {
         self.ignore_scoped(by, at_ms, now, false)
     }

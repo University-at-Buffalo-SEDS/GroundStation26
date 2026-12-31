@@ -50,7 +50,9 @@ const OPUS_BITRATE: i32 = 24_000;
 /// Sender id of audio received over the RRLS radio bridge.
 const RADIO_SPEAKER: u32 = 0xffff_fffe;
 /// The refusal of recorded voice chat to a deafened account (`recording_bundle`).
+#[cfg(test)]
 pub(crate) use stream_cut::CUT_BUNDLE_TEXT as STREAM_CUT_BUNDLE_TEXT;
+#[cfg(test)]
 pub(crate) use stream_cut::NOT_READY_BUNDLE_TEXT as STREAM_CUT_NOT_READY_BUNDLE_TEXT;
 pub(crate) const STREAM_DEAFENED_BUNDLE_TEXT: &str =
     "Deafened by an admin: recorded voice chat is not available to this account";

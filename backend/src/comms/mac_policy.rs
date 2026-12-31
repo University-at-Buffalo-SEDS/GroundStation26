@@ -174,6 +174,7 @@ impl LinkMetric {
     };
     /// A probe with sequence `seq` (mod 256) heard: the turns since the last
     /// one were missed.
+    #[cfg(test)]
     pub(crate) fn note_probe(&mut self, seq: u8) {
         self.note_probe_over(seq, LINK_METRIC_EWMA_TURNS);
     }

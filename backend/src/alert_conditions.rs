@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const HISTORY_PER_SEVERITY: usize = 500;
-/// Every key the registry can hold ([`Key::all`]): board_offline and
+/// Every key the registry can hold (`Key::all`, test builds): board_offline and
 /// board_abort for each board, the three station keys, and
 /// safety_types_not_urgent for the boards that report it. The served snapshot
 /// lists at most this many `evaluated` and `awaiting_evidence` keys and
@@ -174,6 +174,7 @@ impl Key {
         }
     }
     /// Every key [`Key::from_wire`] accepts ([`MAX_KEYS`] of them).
+    #[cfg(test)]
     pub fn all() -> Vec<Key> {
         let mut keys: Vec<Key> = BoardKey::ALL
             .iter()

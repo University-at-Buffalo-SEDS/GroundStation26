@@ -162,6 +162,7 @@ pub(super) fn abort_fence_block(state: &AppState, cmd: &TelemetryCommand) -> Opt
     ))
 }
 /// Validates and forwards a frontend command into the backend command channel.
+#[cfg(test)]
 pub(super) async fn send_command(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

@@ -83,6 +83,7 @@ fn summary(run: &Run) -> serde_json::Value {
 }
 
 /// The saved record: the summary plus the plot series.
+#[cfg(test)]
 pub(super) fn record(run: &Run) -> serde_json::Value {
     snapshot(run).into_record()
 }

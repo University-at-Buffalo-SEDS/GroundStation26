@@ -38,6 +38,7 @@ pub struct Live {
 impl Live {
     /// Asks for the burn of these conditions and returns at once. The same
     /// conditions as the newest result or the run going: nothing happens.
+    #[cfg(test)]
     pub fn request_with(
         &self,
         q: BurnQuery,
@@ -47,7 +48,7 @@ impl Live {
         self.request_for(q, "", now_ms, run);
     }
 
-    /// [`Live::request_with`] for a motor setup (provider, motor file, grain):
+    /// `Live::request_with` for a motor setup (provider, motor file, grain):
     /// the same conditions with another setup are computed again.
     pub fn request_for(
         &self,
@@ -96,7 +97,7 @@ impl Live {
 
 static LIVE: LazyLock<Live> = LazyLock::new(Live::default);
 
-/// The station's live burn for these conditions (see [`Live::request_with`]).
+/// The station's live burn for these conditions (see `Live::request_with`).
 pub fn request(q: BurnQuery, now_ms: i64) {
     // The setup is part of the request: a new grain, motor file (version) or
     // provider computes the same conditions again.

@@ -21,7 +21,9 @@ use anyhow::{Result, ensure};
 use std::collections::VecDeque;
 pub(crate) use wire::Operation;
 use wire::{Envelope, Message, Outcome};
-pub(crate) use wire::{MAX_ABORT_REQUEST_WIRE, is_abort_request_unchecked};
+#[cfg(test)]
+pub(crate) use wire::MAX_ABORT_REQUEST_WIRE;
+pub(crate) use wire::is_abort_request_unchecked;
 
 const MAX_RESULTS: usize = 64;
 const SEQUENCE_WINDOW: u32 = 4;
