@@ -380,6 +380,12 @@ those hardware commands locally. A normal RRLS build can request commands suppor
 by a HITL primary without running local HITL behavior.
 
 Both stations check the operator's current enabled account and permissions. The
+RRLS checks them when it admits a request and again before each radio copy,
+except for a manual Abort: once admitted (named or anonymous), its copies are
+never re-checked, so a session that expires or is revoked, an account change
+or an unreadable `users.json` cannot drop an admitted stop (Rylan: anonymous
+2026-12-30, named 2026-12-31). The primary authorizes every request it
+receives, Abort included, against its own accounts. The
 primary also checks its current mode and interlocks before admitting a command.
 Network UTC changes use the primary's existing time-setting policy. Local bearer
 tokens are never sent over the radio. Only one request can be pending; radio retries
@@ -466,14 +472,22 @@ as a new request under the named account (the anonymous one is shown
 `superseded_by_abort` and held); an anonymous press while a named Abort is
 pending is held the same way. The held anonymous Abort resumes as a new
 request, sealed with the link's current sequence and time so it gets the
-full reply window, when the named request's authorization ends before the
-primary answers (session expired or revoked, account changed, `users.json`
-unreadable: the unchanged named re-check before each copy) or when the
-primary refuses the named request (Denied; the primary applies its own
-anonymous rule to the resumed one). Ending the named request, taking the
-held one and resuming it happen under one lock, and an Abort always wins
-over any other request found pending. Any other end of the named request
-(accepted, stale, unavailable, unknown) discards the held one. The primary
+full reply window, when the primary refuses the named request (Denied; the
+primary applies its own anonymous rule to the resumed one). A revoked or
+expired named session no longer ends the named Abort (its copies are not
+re-checked), so the anonymous one stays held behind it. Ending the named
+request, taking the held one and resuming it happen under one lock, and an
+Abort always wins over any other request found pending. Any other end of
+the named request (accepted, stale, unavailable, unknown) discards the held
+one. The held press already did its own local stop and radio egress when it
+was admitted; only its forward to the primary is held. `GET
+/api/rrls/control` shows it in `held` (phase `held_behind_named_abort`).
+When it is discarded without the named Abort being accepted (for example
+the named Abort's outcome is unknown after a lost reply or a connection
+change), `held` turns to phase `discarded` with a text saying the press was
+not sent and to check the primary and press ABORT again, and the named
+request's own text in `last` says the same. A new request clears that
+notice; after an accepted named Abort `held` is simply absent. The primary
 may therefore see a second manual ABORT press after a sent named copy;
 that is harmless, it only adds an intent epoch.
 

@@ -218,6 +218,8 @@ pub(super) async fn submit_with_origins_inner(
             .into_response();
     }
     let id = nonce();
+    // A new request clears a notice about an earlier discarded held Abort.
+    broker.status.held = None;
     broker.pending = Some(Pending {
         id,
         actor: actor.into(),
@@ -329,7 +331,7 @@ fn admit_manual_abort(
             };
             if already {
                 // An anonymous press while a named Abort is pending is held:
-                // it takes over if the named request's authorization ends.
+                // it takes over if the primary refuses the named one.
                 if actor == wire::ANONYMOUS_ACTOR
                     && broker.abort_fallback.is_none()
                     && broker
@@ -337,7 +339,9 @@ fn admit_manual_abort(
                         .as_ref()
                         .is_some_and(|pending| pending.actor != wire::ANONYMOUS_ACTOR)
                 {
-                    broker.abort_fallback = Some(fresh(actor, token));
+                    let held = fresh(actor, token);
+                    broker.status.held = Some(held_status(&held));
+                    broker.abort_fallback = Some(held);
                 }
             } else {
                 let previous = broker.pending.take();
@@ -348,6 +352,7 @@ fn admit_manual_abort(
                         previous.actor == wire::ANONYMOUS_ACTOR && previous.operation == operation
                     })
                     .cloned();
+                broker.status.held = broker.abort_fallback.as_ref().map(held_status);
                 if let Some(previous) = previous {
                     broker.status.last = Some(RequestStatus {
                         request_id: hex(&previous.id),
@@ -356,7 +361,7 @@ fn admit_manual_abort(
                         primary_accepted: false,
                         device_confirmed: false,
                         error: Some(if broker.abort_fallback.is_some() {
-                            "A named operator's Abort replaced this anonymous Abort; it is held and resumes if the named request's authorization ends.".into()
+                            "A named operator's Abort replaced this anonymous Abort; it is held and resumes if the primary refuses the named one.".into()
                         } else {
                             "An operator Abort replaced this request before the primary answered; it may still have run.".into()
                         }),

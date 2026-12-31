@@ -272,10 +272,16 @@ pub struct Status {
     pub takeover: bool,
     #[serde(default)]
     pub takeover_commands: Vec<String>,
+    /// An anonymous Abort held behind a named operator's Abort (phase
+    /// `held_behind_named_abort`), or the last one discarded unsent because
+    /// the named Abort ended without the primary refusing it (`discarded`).
+    /// Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<RequestStatus>,
 }
 impl Default for Status {
     fn default() -> Self {
-        Self{supported:true,paired:false,connected:false,available:false,primary_mode:None,supported_commands:Vec::new(),pending:None,last:None,reason:"Paired primary control has not initialized; standalone hardware authority is unavailable.".into(),takeover:false,takeover_commands:Vec::new()}
+        Self{supported:true,paired:false,connected:false,available:false,primary_mode:None,supported_commands:Vec::new(),pending:None,last:None,reason:"Paired primary control has not initialized; standalone hardware authority is unavailable.".into(),takeover:false,takeover_commands:Vec::new(),held:None}
     }
 }
 // This includes the original local credential only in process memory. It is
@@ -324,9 +330,10 @@ pub(super) struct Broker {
     pub(super) pending: Option<Pending>,
     /// An anonymous manual Abort held while a named operator's Abort is the
     /// pending request (pressed before or after it). It resumes only if the
-    /// named request's authorization ends before the primary answers
-    /// (`finish_revoked`); any other end of the named request discards it.
-    /// Never sent while held, so the two never both go out.
+    /// primary refuses the named Abort (`finish_result`, Denied); any other
+    /// end of the named request discards it. A named Abort's copies are never
+    /// re-checked here (`copy_authorized`), so `finish_revoked_at` does not
+    /// end one. Never sent while held, so the two are never sent at once.
     pub(super) abort_fallback: Option<Pending>,
     pub(super) readiness_request:
         Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>,
@@ -396,16 +403,31 @@ pub(super) fn finish_pending(
     error: Option<String>,
 ) {
     let mut broker = broker().lock().unwrap();
-    end_pending(&mut broker, id, phase, accepted, error);
+    end_pending(&mut broker, id, phase, accepted, error, false);
+}
+/// The status of an anonymous Abort held behind a named one.
+pub(super) fn held_status(held: &Pending) -> RequestStatus {
+    RequestStatus {
+        request_id: hex(&held.id),
+        operation: operation_name(&held.operation),
+        phase: "held_behind_named_abort",
+        primary_accepted: false,
+        device_confirmed: false,
+        error: Some("Held behind a named operator's Abort and not sent; it resumes if the primary refuses the named one.".into()),
+    }
 }
 /// Ends the pending request `id` (if it is the pending one) and returns the
 /// anonymous Abort held behind it, if any; `None` when `id` is not pending.
+/// Unless the caller resumes it, a held Abort is discarded here: after an
+/// accepted named Abort silently, otherwise visibly (`status.held` and the
+/// named request's own text say the anonymous press was not sent).
 fn end_pending(
     broker: &mut Broker,
     id: [u8; 16],
     phase: &'static str,
     accepted: bool,
-    error: Option<String>,
+    mut error: Option<String>,
+    resuming: bool,
 ) -> Option<Option<Pending>> {
     if broker
         .pending
@@ -416,6 +438,30 @@ fn end_pending(
     }
     let pending = broker.pending.take().unwrap();
     let held = broker.abort_fallback.take();
+    broker.status.held = None;
+    if let Some(held) = held.as_ref().filter(|_| !resuming && !accepted) {
+        let why = if phase == "unknown" {
+            "the named operator's Abort ended with an unknown outcome".to_string()
+        } else {
+            format!("the named operator's Abort ended ({phase})")
+        };
+        log::warn!("Discarded the anonymous Abort held behind a named one: {why}");
+        broker.status.held = Some(RequestStatus {
+            phase: "discarded",
+            error: Some(format!(
+                "Discarded: {why}, so this anonymous ABORT press was not sent. Check the primary's state and press ABORT again if needed."
+            )),
+            ..held_status(held)
+        });
+        error = Some(
+            format!(
+                "{} An anonymous ABORT press held behind it was discarded and not sent; check the primary's state and press ABORT again if needed.",
+                error.unwrap_or_default()
+            )
+            .trim_start()
+            .to_string(),
+        );
+    }
     broker.status.pending = None;
     broker.status.last = Some(RequestStatus {
         request_id: hex(&id),
@@ -462,7 +508,7 @@ fn finish_pending_resuming(
     at: ResumeAt,
 ) {
     let mut broker = broker().lock().unwrap();
-    if let Some(Some(held)) = end_pending(&mut broker, id, phase, accepted, error) {
+    if let Some(Some(held)) = end_pending(&mut broker, id, phase, accepted, error, true) {
         resume_held_abort(&mut broker, held, at);
     }
 }
@@ -474,6 +520,7 @@ pub(super) fn resume_held_abort(broker: &mut Broker, held: Pending, at: ResumeAt
             // An Abort is already pending: keep it, holding this one again
             // behind a named one (a second anonymous one adds nothing).
             if other.actor != wire::ANONYMOUS_ACTOR {
+                broker.status.held = Some(held_status(&held));
                 broker.abort_fallback = Some(held);
             }
             broker.pending = Some(other);
@@ -561,8 +608,9 @@ pub(super) fn upgrade_late_result(
 pub(super) fn finish_revoked(pending: &Pending) {
     finish_revoked_at(pending, ResumeAt::of(pending));
 }
-/// A request whose operator authorization ended before the next copy. A
-/// held anonymous Abort takes over in the same broker lock, sealed at `at`.
+/// A request whose operator authorization ended before the next copy (never
+/// a manual Abort: those are not re-checked). Should a held anonymous Abort
+/// be behind it, it takes over in the same broker lock, sealed at `at`.
 pub(super) fn finish_revoked_at(pending: &Pending, at: ResumeAt) {
     let sent = pending.attempts != 0;
     finish_pending_resuming(

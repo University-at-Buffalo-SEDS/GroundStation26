@@ -705,17 +705,17 @@ pub(super) fn supported_commands_mask_for_peer(launch_origin_supported: bool) ->
     }
     mask
 }
-/// Whether the next radio copy of `pending` may go out. A named request
-/// re-checks its operator's session before every copy (a revoked session ends
-/// a request not yet handed to the radio). An anonymous Abort was admitted
-/// under this station's anonymous rule and is never re-checked: the primary
-/// applies its own anonymous rule, and a changed setting or an unreadable
-/// users.json must not drop an admitted manual stop.
+/// Whether the next radio copy of `pending` may go out. A manual Abort,
+/// named or anonymous, was admitted under this station's rules and is never
+/// re-checked (Rylan: anonymous 2026-12-30, named 2026-12-31): a revoked or expired session, a changed
+/// setting or an unreadable users.json must not drop an admitted manual stop.
+/// The primary still authorizes every Abort it receives (its own account or
+/// anonymous rule). Any other named request re-checks its operator's session
+/// before every copy (a revoked session ends a request not yet handed to the
+/// radio).
 pub(super) async fn copy_authorized(state: &crate::state::AppState, pending: &Pending) -> bool {
-    if pending.actor == wire::ANONYMOUS_ACTOR
-        && matches!(&pending.operation, Operation::Command(name) if name == "Abort")
-    {
-        log::debug!("Anonymous Abort copy to the primary: admitted earlier, not re-checked");
+    if matches!(&pending.operation, Operation::Command(name) if name == "Abort") {
+        log::debug!("Manual Abort copy to the primary: admitted earlier, not re-checked");
         return true;
     }
     let required = match pending.operation {

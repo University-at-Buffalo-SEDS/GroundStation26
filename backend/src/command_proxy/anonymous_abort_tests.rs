@@ -411,14 +411,19 @@ async fn an_admitted_anonymous_abort_is_never_dropped_and_a_named_abort_replaces
     // users.json unreadable after admission (mid-write, parse error): still.
     std::fs::write(state.auth.path(), b"{ not json").unwrap();
     assert!(super::start::copy_authorized(&state, &anonymous).await);
-    // Unchanged named-path behaviour, for comparison: a named request's
-    // copies re-check its session, which fails while users.json is unreadable.
+    // A named Abort's copies are not re-checked either (row 1011); any other
+    // named request still re-checks its session, which fails here.
     let named_copy = Pending {
         actor: "operator".into(),
         token: "fixture-token".into(),
         ..anonymous.clone()
     };
-    assert!(!super::start::copy_authorized(&state, &named_copy).await);
+    assert!(super::start::copy_authorized(&state, &named_copy).await);
+    let named_toggle = Pending {
+        operation: Operation::Command("ToggleAvBayUnderglow".into()),
+        ..named_copy.clone()
+    };
+    assert!(!super::start::copy_authorized(&state, &named_toggle).await);
     // A refused anonymous Abort is reported too.
     accounts(&state, false, &[]);
     assert_eq!(
@@ -592,10 +597,52 @@ async fn anonymous_resumed(state: &crate::state::AppState, named: [u8; 16]) {
     );
 }
 
+/// Accounts where the named operator can no longer send Abort: disabled, or
+/// its allow-list without Abort.
+fn operator_revoked(state: &crate::state::AppState, disabled: bool) {
+    std::fs::write(
+        state.auth.path(),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "anonymous": {"view_data": true, "send_commands": true},
+            "users": [{
+                "username": "operator",
+                "password": {"salt_b64": "", "hash_b64": ""},
+                "permissions": {"view_data": true, "send_commands": true},
+                "command_access": {"allowed_commands": if disabled { vec!["Abort"] } else { vec!["ToggleAvBayUnderglow"] }},
+                "disabled": disabled
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// Every revocation after admission: the named Abort is still the pending
+/// request after each copy step, and its copies are always authorized.
+async fn named_abort_survives_revocation(state: &crate::state::AppState, named: [u8; 16]) {
+    for step in 0..4 {
+        match step {
+            0 => revoke_session(state).await,
+            1 => operator_revoked(state, true),
+            2 => operator_revoked(state, false),
+            _ => std::fs::write(state.auth.path(), b"{ not json").unwrap(),
+        }
+        let pending = broker().lock().unwrap().pending.clone().unwrap();
+        assert!(super::start::copy_authorized(state, &pending).await);
+        copy_step(state).await;
+        assert_eq!(
+            broker().lock().unwrap().pending.as_ref().unwrap().id,
+            named,
+            "the named Abort keeps every copy (step {step})"
+        );
+    }
+}
+
 #[tokio::test]
-async fn a_revoked_named_abort_hands_the_forward_back_to_the_held_anonymous_one() {
+async fn a_named_abort_revoked_after_admission_keeps_every_copy() {
     if !child(
-        "command_proxy::anonymous_abort_tests::a_revoked_named_abort_hands_the_forward_back_to_the_held_anonymous_one",
+        "command_proxy::anonymous_abort_tests::a_named_abort_revoked_after_admission_keeps_every_copy",
         "rrls",
     ) {
         return;
@@ -603,11 +650,6 @@ async fn a_revoked_named_abort_hands_the_forward_back_to_the_held_anonymous_one(
     let (_root, state) = listening_rrls().await;
     accounts(&state, true, &[]);
     let named = named_session(&state).await;
-    // Anonymous first, then the named operator supersedes it.
-    assert_eq!(
-        submit(&state, &unnamed(), None, abort()).await.status(),
-        StatusCode::ACCEPTED
-    );
     assert_eq!(
         submit(&state, &named, Some("fixture-token"), abort())
             .await
@@ -616,91 +658,175 @@ async fn a_revoked_named_abort_hands_the_forward_back_to_the_held_anonymous_one(
     );
     let first = broker().lock().unwrap().pending.clone().unwrap();
     assert_eq!(first.actor, "operator");
-    assert!(broker().lock().unwrap().abort_fallback.is_some());
-    copy_step(&state).await;
-    assert_eq!(
-        broker().lock().unwrap().pending.as_ref().unwrap().id,
-        first.id
-    );
-    // The session is revoked mid-flight: the named forward ends, the
-    // anonymous one takes over.
-    revoke_session(&state).await;
-    copy_step(&state).await;
-    assert_eq!(status().last.unwrap().request_id, hex(&first.id));
-    anonymous_resumed(&state, first.id).await;
-    let resumed = broker().lock().unwrap().pending.as_ref().unwrap().id;
-    finish_pending(resumed, "accepted_by_primary", true, None);
+    named_abort_survives_revocation(&state, first.id).await;
+    assert!(broker().lock().unwrap().abort_fallback.is_none());
+    finish_pending(first.id, "accepted_by_primary", true, None);
     assert!(broker().lock().unwrap().pending.is_none());
-
-    // The reverse order: named pending, then an anonymous press is held.
+    // A named request other than Abort is still re-checked and ends.
+    accounts(&state, true, &[]);
     let named = named_session(&state).await;
     assert_eq!(
-        submit(&state, &named, Some("fixture-token"), abort())
-            .await
-            .status(),
+        submit(
+            &state,
+            &named,
+            Some("fixture-token"),
+            Operation::Command("ToggleAvBayUnderglow".into())
+        )
+        .await
+        .status(),
         StatusCode::ACCEPTED
     );
-    let second = broker().lock().unwrap().pending.clone().unwrap();
-    assert_eq!(
-        submit(&state, &unnamed(), None, abort()).await.status(),
-        StatusCode::ACCEPTED
-    );
-    {
-        let broker = broker().lock().unwrap();
-        assert_eq!(
-            broker.pending.as_ref().unwrap().id,
-            second.id,
-            "named stays"
-        );
-        assert_eq!(
-            broker.abort_fallback.as_ref().unwrap().actor,
-            wire::ANONYMOUS_ACTOR
-        );
-    }
     revoke_session(&state).await;
     copy_step(&state).await;
-    anonymous_resumed(&state, second.id).await;
-    let resumed = broker().lock().unwrap().pending.as_ref().unwrap().id;
-    finish_pending(resumed, "accepted_by_primary", true, None);
-
-    // A named request that ends any other way discards the held one.
-    let named = named_session(&state).await;
-    let _ = submit(&state, &unnamed(), None, abort()).await;
-    let _ = submit(&state, &named, Some("fixture-token"), abort()).await;
-    let third = broker().lock().unwrap().pending.clone().unwrap();
-    assert!(broker().lock().unwrap().abort_fallback.is_some());
-    finish_pending(third.id, "accepted_by_primary", true, None);
-    let broker = broker().lock().unwrap();
-    assert!(broker.pending.is_none() && broker.abort_fallback.is_none());
-    drop(broker);
+    assert!(broker().lock().unwrap().pending.is_none());
+    assert_eq!(status().last.unwrap().phase, "denied");
     state.request_shutdown();
 }
 
 #[tokio::test]
-async fn an_unreadable_users_file_with_both_pressed_still_forwards_the_abort() {
+async fn a_named_abort_refused_at_admission_is_still_refused() {
     if !child(
-        "command_proxy::anonymous_abort_tests::an_unreadable_users_file_with_both_pressed_still_forwards_the_abort",
+        "command_proxy::anonymous_abort_tests::a_named_abort_refused_at_admission_is_still_refused",
         "rrls",
     ) {
         return;
     }
     let (_root, state) = listening_rrls().await;
+    accounts(&state, false, &[]);
+    let named = named_session(&state).await;
+    for revoke in 0..3 {
+        match revoke {
+            0 => revoke_session(&state).await,
+            1 => operator_revoked(&state, true),
+            _ => operator_revoked(&state, false),
+        }
+        assert_eq!(
+            submit(&state, &named, Some("fixture-token"), abort())
+                .await
+                .status(),
+            StatusCode::FORBIDDEN,
+            "refused at admission (case {revoke})"
+        );
+        if revoke == 0 {
+            accounts(&state, false, &[]);
+            named_session(&state).await;
+        }
+    }
+    assert!(state.manual_abort_intent.pending_epoch().is_none());
+    assert!(broker().lock().unwrap().pending.is_none());
+    state.request_shutdown();
+}
+
+#[tokio::test]
+async fn a_held_anonymous_abort_stays_held_while_the_named_one_keeps_going() {
+    if !child(
+        "command_proxy::anonymous_abort_tests::a_held_anonymous_abort_stays_held_while_the_named_one_keeps_going",
+        "rrls",
+    ) {
+        return;
+    }
+    let (_root, state) = listening_rrls().await;
+    // Anonymous first, then the named operator supersedes it; and the
+    // reverse order. Revocation never ends the named Abort, so the held
+    // anonymous one stays held, never sent alongside it.
+    for anonymous_first in [true, false] {
+        accounts(&state, true, &[]);
+        let named = named_session(&state).await;
+        if anonymous_first {
+            let _ = submit(&state, &unnamed(), None, abort()).await;
+        }
+        let _ = submit(&state, &named, Some("fixture-token"), abort()).await;
+        if !anonymous_first {
+            let _ = submit(&state, &unnamed(), None, abort()).await;
+        }
+        let pending = broker().lock().unwrap().pending.clone().unwrap();
+        assert_eq!(pending.actor, "operator");
+        named_abort_survives_revocation(&state, pending.id).await;
+        assert_eq!(
+            broker()
+                .lock()
+                .unwrap()
+                .abort_fallback
+                .as_ref()
+                .unwrap()
+                .actor,
+            wire::ANONYMOUS_ACTOR
+        );
+        finish_pending(pending.id, "accepted_by_primary", true, None);
+        let broker = broker().lock().unwrap();
+        assert!(broker.pending.is_none() && broker.abort_fallback.is_none());
+    }
+    // `finish_revoked_at` itself still hands over to a held Abort, should a
+    // re-checked request ever end with one behind it.
     accounts(&state, true, &[]);
     let named = named_session(&state).await;
-    assert_eq!(
-        submit(&state, &named, Some("fixture-token"), abort())
-            .await
-            .status(),
-        StatusCode::ACCEPTED
+    let first = press_both(&state, &named).await;
+    finish_revoked_at(
+        &first,
+        ResumeAt {
+            session: first.session,
+            sequence: first.sequence,
+            created_at: first.created_at,
+        },
     );
-    assert_eq!(
-        submit(&state, &unnamed(), None, abort()).await.status(),
-        StatusCode::ACCEPTED
-    );
-    let first = broker().lock().unwrap().pending.clone().unwrap();
-    std::fs::write(state.auth.path(), b"{ not json").unwrap();
-    copy_step(&state).await;
     anonymous_resumed(&state, first.id).await;
+    state.request_shutdown();
+}
+
+#[tokio::test]
+async fn the_primary_still_authorizes_a_named_rrls_abort_on_receipt() {
+    if !child(
+        "command_proxy::anonymous_abort_tests::the_primary_still_authorizes_a_named_rrls_abort_on_receipt",
+        "primary",
+    ) {
+        return;
+    }
+    let (root, p, r) = super::tests::fixtures();
+    let mesh = configure();
+    let pv = {
+        let m = mesh.lock().unwrap();
+        m.command_proxy_transport(m.now()).unwrap()
+    };
+    let (mut primary, rr, rv) = clients(&p, &r, pv);
+    let mut seal = |id: u8| {
+        let bytes = rr
+            .request(
+                &r,
+                rv,
+                crate::station_mode::local_mode(),
+                [id; 16],
+                "operator".into(),
+                abort(),
+            )
+            .unwrap();
+        let Ok(Received::Execute(work)) =
+            primary.receive(&p, pv, crate::station_mode::local_mode(), &bytes)
+        else {
+            panic!("signed execution")
+        };
+        work
+    };
+    let mut state = crate::recording_export::tests::export_state(&root.0, false).await;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    Arc::get_mut(&mut state).unwrap().cmd_tx = tx;
+    // The primary's own account check: disabled, or without Abort, refuses.
+    operator_revoked(&state, true);
+    assert_eq!(
+        execute_primary(state.clone(), &seal(1)).await,
+        Outcome::Denied
+    );
+    operator_revoked(&state, false);
+    assert_eq!(
+        execute_primary(state.clone(), &seal(2)).await,
+        Outcome::Denied
+    );
+    assert!(state.manual_abort_intent.pending_epoch().is_none());
+    accounts(&state, false, &[]);
+    assert_eq!(
+        execute_primary(state.clone(), &seal(3)).await,
+        Outcome::Queued
+    );
+    assert!(state.manual_abort_intent.pending_epoch().is_some());
     state.request_shutdown();
 }
 
@@ -785,5 +911,98 @@ async fn a_primary_refusal_of_the_named_abort_resumes_the_held_anonymous_one() {
         assert_eq!(broker.pending.as_ref().unwrap().id, named_abort.id);
         assert!(broker.abort_fallback.is_some());
     }
+    state.request_shutdown();
+}
+
+#[tokio::test]
+async fn an_unknown_named_abort_visibly_discards_the_held_anonymous_press() {
+    if !child(
+        "command_proxy::anonymous_abort_tests::an_unknown_named_abort_visibly_discards_the_held_anonymous_press",
+        "rrls",
+    ) {
+        return;
+    }
+    let (_root, state) = listening_rrls().await;
+    accounts(&state, true, &[]);
+    for anonymous_first in [true, false] {
+        let named = named_session(&state).await;
+        if anonymous_first {
+            let _ = submit(&state, &unnamed(), None, abort()).await;
+        }
+        let _ = submit(&state, &named, Some("fixture-token"), abort()).await;
+        // The held press already did its local stop and radio egress at
+        // admission: the manual stop intent is raised by every press.
+        let before = state.manual_abort_intent.epoch();
+        if !anonymous_first {
+            let _ = submit(&state, &unnamed(), None, abort()).await;
+            assert!(state.manual_abort_intent.epoch() > before);
+        }
+        let named_request = broker().lock().unwrap().pending.clone().unwrap();
+        assert_eq!(named_request.actor, "operator");
+        let held = status().held.expect("the held press is shown");
+        assert_eq!(held.phase, "held_behind_named_abort");
+        assert!(
+            held.error
+                .unwrap()
+                .contains("resumes if the primary refuses the named one")
+        );
+        // The worker's lost-reply end of the named Abort (start.rs).
+        finish_pending(
+            named_request.id,
+            "unknown",
+            false,
+            Some(
+                "Primary response was not confirmed; inspect actual state before retrying.".into(),
+            ),
+        );
+        let now = status();
+        let discarded = now.held.expect("the discard is shown");
+        assert_eq!(discarded.phase, "discarded");
+        assert_eq!(discarded.request_id, held.request_id);
+        let text = discarded.error.unwrap();
+        assert!(text.contains("unknown outcome"), "{text}");
+        assert!(text.contains("was not sent"), "{text}");
+        assert!(text.contains("press ABORT again"), "{text}");
+        let last = now.last.unwrap();
+        assert_eq!(last.request_id, hex(&named_request.id));
+        assert_eq!(last.phase, "unknown");
+        let text = last.error.unwrap();
+        assert!(
+            text.starts_with("Primary response was not confirmed"),
+            "{text}"
+        );
+        assert!(
+            text.contains("An anonymous ABORT press held behind it was discarded and not sent"),
+            "{text}"
+        );
+        {
+            let broker = broker().lock().unwrap();
+            assert!(broker.pending.is_none() && broker.abort_fallback.is_none());
+        }
+        revoke_session(&state).await;
+    }
+    // An accepted named Abort discards the held press without a notice.
+    let named = named_session(&state).await;
+    let first = press_both(&state, &named).await;
+    finish_pending(first.id, "accepted_by_primary", true, None);
+    let now = status();
+    assert!(now.held.is_none());
+    assert!(now.last.unwrap().error.is_none());
+    // A notice left by a discard clears with the next request.
+    let second = press_both(&state, &named).await;
+    finish_pending(second.id, "unknown", false, None);
+    assert_eq!(status().held.unwrap().phase, "discarded");
+    assert_eq!(
+        submit(
+            &state,
+            &named,
+            Some("fixture-token"),
+            Operation::Command("ToggleAvBayUnderglow".into())
+        )
+        .await
+        .status(),
+        StatusCode::ACCEPTED
+    );
+    assert!(status().held.is_none());
     state.request_shutdown();
 }

@@ -793,11 +793,17 @@ Field in [frontend/api.md](frontend/api.md) (`GET /api/action_policy`).
   primary does, keeps its stop and forwards it under the reserved actor `(anonymous)`; the
   primary runs it only under its own anonymous access. Admission, a refusal (RRLS, at most
   one warning per 10 s with a count) and a primary refusal (with its reason) raise operator
-  warnings (information only). An admitted anonymous Abort's forward is never re-checked. A
-  named and an anonymous Abort are never sent at the same time: the named one is sent and the
-  anonymous one is held, resuming (restamped, full reply window) if the named request's
-  authorization ends or the primary refuses it (Denied). The primary may then see a second
-  manual ABORT press, which is harmless (it adds an intent epoch). Anonymous command
+  warnings (information only). An admitted manual Abort's forward, anonymous or named (Rylan,
+  2026-12-31), is never re-checked on the RRLS; the primary still authorizes it on receipt.
+  Other named requests are re-checked before each copy as before. A named and an anonymous
+  Abort are never sent at the same time: the named one is sent and the anonymous one is held,
+  resuming (restamped, full reply window) if the primary refuses the named one (Denied). The
+  primary may then see a second manual ABORT press, which is harmless (it adds an intent
+  epoch). `GET /api/rrls/control` (and `command_proxy` in the session status) has an optional
+  `held` request status: phase `held_behind_named_abort` while held, `discarded` (with a text to
+  check the primary and press ABORT again) when the named Abort ended unaccepted without a
+  refusal, e.g. outcome unknown; the named request's `last` text then mentions the discarded
+  press. Absent otherwise. Anonymous command
   permission off: 401 before admission, no warning. Permission on but Abort not allowed: 403
   and the warning. Unnamed session: 403. Other anonymous commands are unchanged.
   The username `(anonymous)` is reserved in any case: `POST /api/admin/users/create` and the
